@@ -4,8 +4,8 @@ The unit tests show what ``read_input`` does with the rows it is given. These sh
 query it builds gets those rows from the server: the newest point and the one before it, newest
 first, on both versions.
 
-Runs against each real InfluxDB ``conftest.py`` finds - 1.8 and, where one is set up, 2.7 - and a
-server that is not there is a skip rather than a failure. Excluded from the default run with the
+Runs against each real InfluxDB ``conftest.py`` finds, and a server that is not there is a skip
+rather than a failure. Excluded from the default run with the
 other integration tests (``pytest -m integration``).
 """
 

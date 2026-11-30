@@ -49,6 +49,8 @@ import threading
 
 
 from toinflux.controls import (
+    CLOCK_FIELDS,
+    CLOCK_SOURCE,
     CONTROL_EXAMPLES,
     TUNING_NOTES,
     actuators_owned,
@@ -445,7 +447,8 @@ def _usable_sources(settings):
         settings (dict): the parsed settings document
 
     Returns:
-        dict: the source names readable as inputs, and those able to actuate a device
+        dict: the source names readable as inputs, those able to actuate a device, and the
+        built-in input sources with their fields
     """
     from toinflux.exceptions import ConfigError as _ConfigError
     from toinflux.general import source_class
@@ -459,7 +462,13 @@ def _usable_sources(settings):
         readable.append(name)
         if getattr(handler, "MCP_ACTUATES_DEVICES", False):
             actuating.append(name)
-    return {"readable_as_inputs": readable, "can_switch_devices": actuating}
+    # Built in rather than collected, so not in the list above, which is what this
+    # installation stores; offered on every installation, with what each field means.
+    return {
+        "readable_as_inputs": readable,
+        "can_switch_devices": actuating,
+        "built_in_inputs": {CLOCK_SOURCE: dict(CLOCK_FIELDS)},
+    }
 
 
 def _control_state_result(name, settings_file=None, supervisor=None):
