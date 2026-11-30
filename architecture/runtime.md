@@ -370,9 +370,12 @@ this is how it is wired and what must not change.
   device keys and a tag cannot hold one.
 - **Which cycles are recorded is decided in `ControlProcess.cycle()`**: `active` after a window
   was spent, `fail_safe` where the cycle failed while the gate had it operating. A gate that
-  raises counts as operating, because `enable_when` is only evaluated once the control is
-  enabled and inside its period. A failure of the *closing edge's* command also takes the
-  fail-safe path, and is not recorded: that cycle is the first outside the period.
+  raises counts as operating, because its rules are only evaluated once the control is enabled:
+  `enable_when` inside its period, and `active_period.also_when` outside it, where the answer
+  decides whether it acts. A failure of the *closing edge's* command also takes the fail-safe
+  path, and is not recorded: that cycle is the first outside the period. Which inputs used a
+  `fallback` is logged, from what `gather()` reports through its `fallbacks` argument, and not
+  recorded.
 - **A write failure never reaches the cycle**, because the writer owns it: see
   "Writing to InfluxDB" in `architecture/collectors.md`. The writer's exit handler runs after the
   guard's, so posting what it can on the way out never stands between the devices and their safe
@@ -420,7 +423,14 @@ looked like Python but bound differently would be worse than one that looked not
   name is a `--check-config` failure rather than a surprise at three in the morning. A rule does
   **not** decide what gets fetched: `gather()` reads every input the document declares, whether a
   rule mentions it or not, so an input no rule reads is still fetched and a stale one fails the
-  whole cycle. A `Rule.referenced` set existed for a while and nothing ever read it; it was removed
+  whole cycle - unless it has a `fallback`, which `gather()` substitutes for a
+  `RuleEvaluationError` or `SourceConnectionError` and never for a `ConfigError` or a
+  `NeverWrittenError`. The second is raised by `inputs.read_input()` where a read found no point
+  at all and the measurement's field keys do not include the field - most likely a misspelling,
+  so a fallback must not hide it. It subclasses `SourceConnectionError`, so the cycle fails and
+  is retried rather than the control stopping. A `clock` input
+  is answered in `gather()` from `schedule.clock_reading()`; a forecast field and a `difference`
+  are read in `inputs.read_input()`, the forecast never live. A `Rule.referenced` set existed for a while and nothing ever read it; it was removed
   rather than left looking load-bearing.
 
 Keep `RuleSyntaxError` and `RuleEvaluationError` distinct. `RuleSyntaxError` is a `ConfigError`:

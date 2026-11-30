@@ -26,7 +26,7 @@ import tempfile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from toinflux.exceptions import ConfigError
-from toinflux.general import render_external, resolve_state_dir
+from toinflux.general import render_external, render_values, resolve_state_dir
 
 # Where control documents live inside the state directory.
 CONTROL_DIR_NAME = "controls"
@@ -103,12 +103,30 @@ BUILT_IN_SAFE_STATES = (SAFE_STATE_UNENERGISED, SAFE_STATE_ENERGISED, SAFE_STATE
 #
 # `parameters` is deliberately not here - its keys are the operator's own names - and
 # neither is a stage's `set`, whose keys are checked against the device list instead.
-INPUT_KEYS = frozenset({"source", "field", "instance", "max_age"})
+INPUT_KEYS = frozenset({"source", "field", "instance", "max_age", "difference", "fallback"})
 DEVICE_KEYS = frozenset({"source", "device", "instance", "min_transition_seconds", "parameter"})
 PID_KEYS = frozenset({"input", "setpoint", "kp", "ki", "kd", "starting_output"})
 OUTPUT_KEYS = frozenset({"cycle_seconds", "min_transition_seconds", "max_level", "stages"})
 STAGE_KEYS = frozenset({"level", "set"})
-ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state"})
+ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state", "also_when"})
+
+#: The input source built into a control rather than collected: the local time, in the
+#: control's own timezone. Not a `DataHandler`, and deliberately not a collector, because
+#: nothing about it is stored or fetched - so it is checked by name before any source lookup,
+#: and `tests/test_controls.py` fails if a collector of the same name ever appears.
+CLOCK_SOURCE = "clock"
+
+#: The fields the clock gives, and what each means. Numbers only, because a rule handles
+#: nothing else. Minutes rather than decimal hours because 05:20 is 5.333... as an hour and
+#: exactly 320 as a minute; ISO weekdays because conventions disagree on what day zero is.
+CLOCK_FIELDS = {
+    "minute_of_day": "the local time as minutes since midnight, 0 to 1439",
+    "day_of_week": "the local day, ISO 8601: 1 is Monday and 7 is Sunday",
+}
+
+#: The keys a clock input may carry. The others an input takes describe a reading that can
+#: be old, missing or from one of several producers, and the clock is none of those.
+CLOCK_INPUT_KEYS = frozenset({"source", "field"})
 
 CONTROL_KEYS = frozenset(
     {
@@ -137,7 +155,15 @@ CONTROL_KEY_HELP = {
     "enabled": "true or false; false keeps the document without running the loop",
     "timezone": "an IANA zone name for the active period; absent means this machine's local time",
     "parameters": "constants the rules may read, such as a target temperature, adjustable at runtime",
-    "inputs": "name -> {source, field, instance, max_age}: the readings the rules may use",
+    "inputs": (
+        "name -> {source, field, instance, max_age, difference, fallback}: the readings the rules "
+        "may use, including a collected forecast field such as temperature_2m_forecast_4h. "
+        "difference: true gives the newest value minus the one before it, sign kept. fallback: a "
+        "number the rules use where the reading is unusable, rather than failing the cycle; "
+        "refused on any input pid.input reads. Source "
+        f"{CLOCK_SOURCE!r} is built in and gives the local time, as field "
+        + " or ".join(repr(field) for field in CLOCK_FIELDS)
+    ),
     "pid": (
         "the loop itself: input and setpoint rules, the kp, ki and kd gains, and an optional "
         "starting_output rule giving the integral to start from when there is no memory to resume"
@@ -150,7 +176,11 @@ CONTROL_KEY_HELP = {
     ),
     "enable_when": "a rule gating actuation; the control acts only while it evaluates non-zero",
     "safe_state": "what the devices do at startup, on failure and at shutdown",
-    "active_period": "{from, to, end_state}: a daily wall-clock window in the control's own timezone",
+    "active_period": (
+        "{from, to, end_state, also_when}: a daily wall-clock window in the control's own timezone. "
+        "also_when is a rule: while it holds the control also acts outside the window, and it "
+        "returns to end_state when it stops holding"
+    ),
 }
 
 #: The name a rule reads to get the setpoint as evaluated this cycle. Reserved: no input or
@@ -167,6 +197,7 @@ _SETPOINT_REFUSED = {
         "setpoint rather than a measurement"
     ),
     "enable_when": "the gate decides it before the setpoint is worked out",
+    "active_period.also_when": "the gate decides it before the setpoint is worked out",
 }
 
 #: Every slot in a control document holding a rule expression: where it lives, the name to call
@@ -185,6 +216,7 @@ CONTROL_RULE_SLOTS = (
     (("pid", "starting_output"), "pid.starting_output", True, True),
     (("output", "max_level"), "output.max_level", True, True),
     (("enable_when",), "enable_when", True, False),
+    (("active_period", "also_when"), "active_period.also_when", True, False),
 )
 
 
@@ -449,6 +481,48 @@ CONTROL_EXAMPLES = {
             },
             "devices": {"mat": {"source": "hue", "device": "Propagator mat"}},
             "safe_state": "unenergised",
+        },
+    },
+    "with_a_fallback": {
+        "use_when": (
+            "an input only gates or shapes the control and has a value that errs safe when it "
+            "cannot be read. Give that input a `fallback` and an outage of its source leaves the "
+            "control running on that value; leave it off the input the loop steers on, which "
+            "still sends the devices to their safe state when it cannot be read"
+        ),
+        "tuning": (
+            "kp 2.0 against a ladder topping out at 1000 means a fully lit lamp at 500 lux short "
+            "of target, which suits a grow lamp hung close over a tray, where it moves the "
+            "reading by about that much at full. **Measure yours**, as for the dimming example: "
+            "the same lamp a metre higher moves it far less. See `tuning` in the schema"
+        ),
+        "document": {
+            "name": "grow_lamp",
+            "enabled": True,
+            "timezone": "Europe/London",
+            "parameters": {"target": 2000.0},
+            "inputs": {
+                # No fallback: the loop steers on this, so without a reading the lamp goes to
+                # its safe state, and the store refuses a fallback here anyway.
+                "light": {"source": "hue", "field": "light_level_seedlings", "max_age": 60},
+                # A fallback: an outage of the grid feed assumes a dirty grid, which keeps the
+                # lamp off through enable_when rather than failing the cycle.
+                "grid": {"source": "carbonintensity", "field": "intensity_actual", "max_age": 3600, "fallback": 300},
+            },
+            "pid": {"input": "light", "setpoint": "target", "kp": 2.0, "ki": 0.01, "kd": 0.0},
+            "output": {
+                "cycle_seconds": 60,
+                "min_transition_seconds": 60,
+                "stages": [
+                    {"level": 0, "set": {"lamp": 0}},
+                    {"level": 1000, "set": {"lamp": 100}},
+                ],
+            },
+            "devices": {"lamp": {"source": "hue", "device": "Seedling lamp", "parameter": "brightness_pct"}},
+            "enable_when": "grid < 250",
+            "safe_state": "unenergised",
+            # The seedlings' day: the lamp tops up daylight only inside it.
+            "active_period": {"from": "06:00", "to": "22:00", "end_state": "unenergised"},
         },
     },
 }
@@ -1008,6 +1082,8 @@ def _check_active_period(document, errors) -> None:
         errors.append(f"active_period: must be a mapping, got {type(period).__name__}")
         return
     _check_no_unknown_keys("active_period", period, ACTIVE_PERIOD_KEYS, errors)
+    if "also_when" in period and not isinstance(period["also_when"], str):
+        errors.append("active_period.also_when: must be a rule expression")
     for field in ("from", "to"):
         value = period.get(field)
         # fullmatch: `$` matches before a trailing newline, so "23:35\n" passed this and
@@ -1162,8 +1238,6 @@ def validate_control_sources(document, settings=None):
     Returns:
         list: human-readable problems, empty where every source named can do its job
     """
-    from toinflux.general import source_class
-
     errors = []
     for key, must_actuate in (("inputs", False), ("devices", True)):
         entries = document.get(key)
@@ -1175,55 +1249,97 @@ def validate_control_sources(document, settings=None):
             # key twice, in two different vocabularies.
             if not isinstance(entry_name, str) or not isinstance(entry, dict):
                 continue
-            source = entry.get("source")
-            if not isinstance(source, str) or not source.strip():
-                continue
-            where = f"{key}[{entry_name!r}]"
-            try:
-                handler = source_class(source)
-            except ConfigError:
-                errors.append(f"{where}: source {source!r} is not one this build collects from")
-                continue
-            if must_actuate and _check_actuation(where, entry, source, handler, errors):
-                continue
-            unusable = (None if must_actuate else _forecast_input_problem(entry, handler)) or (
-                _installation_problem(source, settings) if settings is not None else None
-            )
-            if unusable:
-                errors.append(f"{where}: {unusable}")
+            _check_entry_source(f"{key}[{entry_name!r}]", entry, must_actuate, settings, errors)
     return errors
 
 
-def _forecast_input_problem(entry, handler):
+def _check_entry_source(where, entry, must_actuate, settings, errors) -> None:
+    """Check one inputs or devices entry against the source it names.
+
+    Args:
+        where (str): the entry's position, for the message
+        entry (dict): the entry
+        must_actuate (bool): True for a devices entry, which has to switch something
+        settings (dict or None): the parsed settings, or None for the build-level checks only
+        errors (list): appended to with any problems found
+    """
+    from toinflux.general import source_class
+
+    source = entry.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return
+    if not must_actuate and is_clock_input(entry):
+        # Built in, so there is no class, section or `sources:` entry to check, and its own
+        # rules are the structural check's: `_check_clock_inputs`.
+        return
+    try:
+        handler = source_class(source)
+    except ConfigError:
+        errors.append(f"{where}: source {source!r} is not one this build collects from")
+        return
+    if must_actuate and _check_actuation(where, entry, source, handler, errors):
+        return
+    unusable = (_installation_problem(source, settings) if settings is not None else None) or (
+        None if must_actuate else _forecast_input_problem(entry, handler, settings)
+    )
+    if unusable:
+        errors.append(f"{where}: {unusable}")
+
+
+def _forecast_input_problem(entry, handler, settings):
     """Return why an input naming a forecast field cannot be read, or None.
 
-    An input reads its source's live measurement - the stored point first, then the source's
-    own ``get_data()`` - and a forecast field is in neither: it is written to the source's
-    forecast measurement. So such an input would never have a reading, and the control would
-    sit in its safe state from its first cycle with nothing in the document to say why. Said
-    here instead, where ``--check-config`` and a save over MCP both see it.
-
-    Making it readable would take an input that reads the forecast measurement, and a forecast
-    stamped at the time it is for is in the future until that time has passed, so it would
-    also have to read ahead rather than take the newest point.
+    A forecast is read from what the installation collects and never fetched by the control,
+    so everything a control acts on is in the history. A forecast this installation does not
+    collect would therefore never have a reading, and the control would sit unable to act
+    with nothing in the document to say why. Said here instead, where ``--check-config`` and
+    a save over MCP both see it, naming the setting that would collect it.
 
     Args:
         entry (dict): the input's entry in the document
         handler (type): the source's class
+        settings (dict or None): the parsed settings; None checks only what the build can
+            forecast, not what this installation collects
 
     Returns:
-        str or None: the problem, or None where the field is not a forecast
+        str or None: the problem, or None where the field is not a forecast or is collected
     """
-    from toinflux.influx import FORECAST_FIELD_RE
+    from toinflux.general import FORECAST_LEADS_KEY
+    from toinflux.influx import forecast_field_parts
 
     field = entry.get("field")
-    if handler.FORECAST_HEADER is None or not isinstance(field, str) or not FORECAST_FIELD_RE.fullmatch(field):
+    parts = forecast_field_parts(handler, field)
+    if parts is None:
         return None
-    measurement = handler.FORECAST_HEADER.split(",", 1)[0]
-    return (
-        f"field {field!r} is a forecast, kept in the {measurement!r} measurement to compare with what "
-        f"happened; a control input reads the source's live measurement, which does not hold it"
-    )
+    base, lead = parts
+    if handler.FORECAST_MAX_LEAD_HOURS is not None and lead > handler.FORECAST_MAX_LEAD_HOURS:
+        return (
+            f"field {field!r} is a forecast {lead} hours ahead, and {entry['source']!r} forecasts at "
+            f"most {handler.FORECAST_MAX_LEAD_HOURS}"
+        )
+    if settings is None:
+        return None
+    section = settings.get(entry["source"].lower())
+    if not isinstance(section, dict):
+        # The missing section is the installation check's to report, in its own words.
+        return None
+    leads = handler.forecast_lead_hours_for(section)
+    if lead not in leads:
+        return (
+            f"field {field!r} is a forecast {lead} hours ahead, which this installation does not "
+            f"collect: add {lead} to {entry['source'].lower()}.{FORECAST_LEADS_KEY} "
+            # Joined rather than rendered: render_values orders by repr, which puts 12 before 4,
+            # and these are integers validate_settings has already checked.
+            f"(now {', '.join(str(hours) for hours in leads) or 'none'}). A control reads only "
+            f"forecasts that are collected"
+        )
+    if base not in handler.forecast_fields_for(section):
+        return (
+            f"field {field!r} is a forecast of {base!r}, which this installation does not forecast: "
+            f"it forecasts {render_values(handler.forecast_fields_for(section))}. A control reads only "
+            f"forecasts that are collected"
+        )
+    return None
 
 
 def _installation_problem(source, settings):
@@ -1355,7 +1471,49 @@ def validate_control_rules(document):
             parse_rule(text, allowed_names=names + ((SETPOINT_NAME,) if reads_setpoint else ()))
         except RuleSyntaxError as exc:
             errors.append(f"{where}: {_setpoint_hint(text, names, where, reads_setpoint) or exc}")
+    _check_no_fallback_steers(document, names, errors)
     return errors
+
+
+def _check_no_fallback_steers(document, names, errors) -> None:
+    """Refuse a ``fallback`` on any input the ``pid.input`` rule reads.
+
+    A fallback is a guess, and steering on a guessed measurement of the very thing being
+    controlled is worse than stopping: the loop would drive the devices for as long as the
+    reading stayed unusable, against a value nobody measured. Every other input only shapes
+    the setpoint, a cap or a gate, where a value that errs safe is a sound answer.
+
+    Which inputs the rule reads is asked of the parser rather than worked out from the text:
+    the rule is parsed once without each input with a fallback, and a refusal means it reads
+    that one.
+
+    Args:
+        document (dict): the control document, whose rules already parse
+        names (tuple): the names the rules may read
+        errors (list): appended to with any problems found
+    """
+    from toinflux.rules import RuleSyntaxError, parse_rule
+
+    text = (document.get("pid") or {}).get("input")
+    if not isinstance(text, str):
+        return
+    try:
+        parse_rule(text, allowed_names=names)
+    except RuleSyntaxError:
+        # Reported above, as a broken rule; it reads nothing a fallback could matter to.
+        return
+    inputs = document.get("inputs") or {}
+    for name, spec in sorted(inputs.items(), key=lambda item: repr(item[0])):
+        if not (isinstance(spec, dict) and "fallback" in spec):
+            continue
+        try:
+            parse_rule(text, allowed_names=tuple(other for other in names if other != name))
+        except RuleSyntaxError:
+            errors.append(
+                f"inputs[{name!r}]: has a fallback, but pid.input reads it - steering on a guessed "
+                f"measurement of the thing being controlled is worse than stopping, so a reading "
+                f"the loop steers on goes to the safe state when it is unusable instead"
+            )
 
 
 def _setpoint_hint(text, names, where, reads_setpoint):
@@ -1431,6 +1589,8 @@ def validate_control_structure(name, document):
     _check_no_name_is_both_an_input_and_a_parameter(document, errors)
     _check_no_name_is_reserved(document, errors)
     _check_instances_are_names("inputs", inputs, errors)
+    _check_clock_inputs(inputs, errors)
+    _check_input_options(inputs, errors)
     _check_instances_are_names("devices", devices, errors)
     _check_one_key_per_actuator(document, devices, errors)
     _check_pid(document, errors)
@@ -1802,6 +1962,72 @@ def _check_instances_are_names(section, entries, errors) -> None:
                 f"{section}.{key}.instance: must be a non-empty name where it is given, got {instance!r} - "
                 f"omit it entirely to mean the first configured target"
             )
+
+
+def is_clock_input(spec):
+    """Whether an input declaration reads the built-in clock rather than a collected source.
+
+    Case-insensitive, as every other source name in this project is, so ``Clock`` is the
+    clock rather than an unknown source with a confusing complaint attached.
+
+    Args:
+        spec (object): one entry of a control's ``inputs``
+
+    Returns:
+        bool: True where it names :data:`CLOCK_SOURCE`
+    """
+    source = spec.get("source") if isinstance(spec, dict) else None
+    return isinstance(source, str) and source.strip().lower() == CLOCK_SOURCE
+
+
+def _check_clock_inputs(entries, errors) -> None:
+    """Refuse a clock input naming a field the clock does not give, or a key it cannot use.
+
+    ``max_age`` and ``instance`` are refused rather than ignored, for the reason every
+    unknown key is: an operator who wrote one believes it is doing something, and on the
+    clock it cannot be.
+
+    Args:
+        entries (dict or None): the ``inputs`` section, where it was usable
+        errors (list): appended to with any problems found
+    """
+    for key, spec in sorted((entries or {}).items(), key=lambda item: repr(item[0])):
+        if not is_clock_input(spec):
+            continue
+        field = spec.get("field")
+        if isinstance(field, str) and field not in CLOCK_FIELDS:
+            errors.append(
+                f"inputs[{key!r}]: the {CLOCK_SOURCE!r} source has no field {field!r} - it gives "
+                f"{_render_names(CLOCK_FIELDS)}"
+            )
+        refused = (set(spec) & INPUT_KEYS) - CLOCK_INPUT_KEYS
+        if refused:
+            errors.append(
+                f"inputs[{key!r}]: {_render_names(refused)} cannot apply to the {CLOCK_SOURCE!r} "
+                f"source, which is read from this machine's own clock every cycle"
+            )
+
+
+def _check_input_options(entries, errors) -> None:
+    """Refuse an input option of the wrong type.
+
+    ``fallback`` is a finite number, because it is handed to the rules as a reading would be,
+    and a nan there defeats every comparison a rule makes. ``difference`` is exactly true or
+    false. A quoted ``"true"`` is a string, and read as
+    truthy it would report a difference the operator may not have meant; read as false it
+    would report a counter's raw total to a rule written for its change.
+
+    Args:
+        entries (dict or None): the ``inputs`` section, where it was usable
+        errors (list): appended to with any problems found
+    """
+    for key, spec in sorted((entries or {}).items(), key=lambda item: repr(item[0])):
+        if not isinstance(spec, dict):
+            continue
+        if "difference" in spec and not isinstance(spec["difference"], bool):
+            errors.append(f"inputs[{key!r}]: difference must be true or false, got {spec['difference']!r}")
+        if "fallback" in spec and not _is_number(spec["fallback"]):
+            errors.append(f"inputs[{key!r}]: fallback must be a number, got {spec['fallback']!r}")
 
 
 def _check_one_key_per_actuator(document, devices, errors) -> None:

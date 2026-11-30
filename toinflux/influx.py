@@ -119,6 +119,29 @@ def forecast_field_name(field, lead_hours):
     return f"{field}_forecast_{lead_hours}h"
 
 
+def forecast_field_parts(handler, field):
+    """Return what a forecast field is a forecast of, and how far ahead, or None.
+
+    The one test of whether a control input names a forecast, shared by the validator and
+    the read so they cannot disagree. A field is a forecast only where its source has a
+    forecast measurement *and* the name has the forecast shape: a live field that happened to
+    end in ``_forecast_3h`` on a source with no forecasts is just a field.
+
+    Args:
+        handler (DataHandler or type): the source's handler, or its class
+        field (object): the field name from the control document
+
+    Returns:
+        tuple or None: ``(base field, lead hours)``, or None where it is not a forecast
+    """
+    if getattr(handler, "FORECAST_HEADER", None) is None or not isinstance(field, str):
+        return None
+    match = FORECAST_FIELD_RE.fullmatch(field)
+    if match is None:
+        return None
+    return match.group("field"), int(match.group("hours"))
+
+
 def forecast_slots(slot_times, now, lead_hours):
     """Choose, for each lead time, the forecast slot its value is stamped at.
 
@@ -789,8 +812,8 @@ def _quote_string_literal(value):
     return f"'{escaped}'"
 
 
-def _build_single_point_query(measurement, tag_filters, fields, order, group_by_tag=None):
-    """Build an InfluxQL SELECT for one point at either end of a measurement.
+def _build_single_point_query(measurement, tag_filters, fields, order, group_by_tag=None, limit=1):
+    """Build an InfluxQL SELECT for one point at either end of a measurement, or a few.
 
     Shared by :func:`build_latest_query` and :func:`build_edge_time_query` - kept as one
     implementation so the measurement/tag validation and quoting below cannot drift between
@@ -812,15 +835,21 @@ def _build_single_point_query(measurement, tag_filters, fields, order, group_by_
         order (str): ``"DESC"`` for the newest point, ``"ASC"`` for the oldest
         group_by_tag (str or None): a tag key to return one point per value of, or None for a
             single point across the whole measurement
+        limit (int): how many points to return, per series once grouped; one unless the
+            caller needs the points before the newest too
 
     Returns:
         str: the InfluxQL query
 
     Raises:
-        ValueError: ``order`` is neither ``"ASC"`` nor ``"DESC"``
+        ValueError: ``order`` is neither ``"ASC"`` nor ``"DESC"``, or ``limit`` is not a
+            positive integer
     """
     if order not in ("ASC", "DESC"):
         raise ValueError(f"order must be ASC or DESC, got {order!r}")
+    # Interpolated into the query as written, so checked whole like every other such value.
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError(f"limit must be a positive integer, got {limit!r}")
     _validate_identifier(measurement, "measurement")
     if fields is None:
         # Only for callers that read the timestamp and nothing else - see
@@ -842,13 +871,14 @@ def _build_single_point_query(measurement, tag_filters, fields, order, group_by_
         # 1.8, where this returned the newest point for each host in one round trip.
         _validate_identifier(group_by_tag, "tag")
         query += f" GROUP BY {_quote_identifier(group_by_tag)}"
-    return query + f" ORDER BY time {order} LIMIT 1"
+    return query + f" ORDER BY time {order} LIMIT {limit}"
 
 
-def build_latest_query(measurement, tag_filters, fields, group_by_tag=None):
-    """Build an InfluxQL SELECT for the single most recent point of a measurement.
+def build_latest_query(measurement, tag_filters, fields, group_by_tag=None, limit=1):
+    """Build an InfluxQL SELECT for the most recent point of a measurement, newest first.
 
-    The current-state read for a non-live source (see MCP_LIVE_STATE).
+    The current-state read for a non-live source (see MCP_LIVE_STATE), and a control input's
+    stored read, which asks for two points where it reports a difference.
 
     Args:
         measurement (str): the InfluxDB measurement name
@@ -856,11 +886,12 @@ def build_latest_query(measurement, tag_filters, fields, group_by_tag=None):
         fields (set): the field keys to select, non-empty
         group_by_tag (str or None): a tag key to return one point per value of, or None for a
             single point across the whole measurement
+        limit (int): how many of the newest points to return
 
     Returns:
         str: the InfluxQL query
     """
-    return _build_single_point_query(measurement, tag_filters, fields, "DESC", group_by_tag)
+    return _build_single_point_query(measurement, tag_filters, fields, "DESC", group_by_tag, limit)
 
 
 def build_edge_time_query(measurement, tag_filters, order, group_by_tag=None):

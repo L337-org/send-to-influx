@@ -33,9 +33,9 @@ import re
 import stat
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from toinflux.exceptions import ConfigError, SourceConnectionError, ToolParamError
+from toinflux.exceptions import ConfigError, NeverWrittenError, SourceConnectionError, ToolParamError
 from toinflux.general import (
     MAX_AGE_KEY,
     MINIMUM_INTERVAL_KEY,
@@ -50,7 +50,15 @@ from toinflux.general import (
     resolve_state_dir,
     source_class,
 )
-from toinflux.influx import InfluxWriteError, build_latest_query, resolve_db, run_query, single_series
+from toinflux.influx import (
+    InfluxWriteError,
+    discover_measurement_keys,
+    forecast_field_parts,
+    build_latest_query,
+    resolve_db,
+    run_query,
+    single_series,
+)
 
 #: A live read happens once per cycle per control that names the input, so a source that
 #: stays down would otherwise repeat its warning for as long as the service runs. Module
@@ -406,10 +414,41 @@ def handler_reading(session, settings, handler, field, now=None):
         ConfigError: where the field name cannot go into a query, or collides with the
             timestamp column
     """
+    points = handler_points(session, settings, handler, field, now)
+    return points[0] if points else None
+
+
+def handler_points(session, settings, handler, field, now=None, limit=1, lead_hours=None):
+    """Return the newest stored points for a field, newest first.
+
+    A forecast field is read from the source's forecast measurement, and its age judged
+    against the time it was forecast for: see :func:`forecast_lead_hours`.
+
+    Args:
+        session (requests.Session): the session to query through
+        settings (dict): the whole parsed settings document
+        handler (DataHandler): the source's handler, already scoped to the instance
+        field (str): the field key to read
+        now (float or None): the clock, for tests; defaults to time.time()
+        limit (int): how many of the newest points to ask for. Two where the caller reports
+            a difference, one otherwise
+        lead_hours (int or None): the lead time of a forecast field, from
+            :func:`forecast_lead_hours`; None for an ordinary one
+
+    Returns:
+        list: up to ``limit`` InputReadings, newest first. A row that is not a reading - no
+        time, no value, or a time that cannot be believed - is left out rather than
+        returned with a substituted age, so the list can be shorter than InfluxDB's answer
+
+    Raises:
+        SourceConnectionError: on a transport or parse failure
+        ConfigError: where the field name cannot go into a query, or collides with the
+            timestamp column
+    """
     _refuse_reserved_field(field)
-    measurement = handler.MCP_MEASUREMENT or handler.source
+    measurement = _measurement(handler, lead_hours)
     try:
-        query = build_latest_query(measurement, _read_filters(handler), {field})
+        query = build_latest_query(measurement, _read_filters(handler), {field}, limit=limit)
     except ToolParamError as exc:
         # Quoted, like every other exception this module reports: the message carries the
         # field name straight from a control document, so a newline in it would otherwise
@@ -423,26 +462,107 @@ def handler_reading(session, settings, handler, field, now=None):
         raise ConfigError(f"control input names an unusable field: {render_external(exc)}") from exc
     db = resolve_db(handler.source_settings, settings["influx"])
     columns, values = single_series(run_query(session, settings["influx"], db, query))
-    if not values:
-        return None
-    row = values[0]
     index = {name: position for position, name in enumerate(columns)}
-    stamp, value = _cell(row, index, TIME_COLUMN), _cell(row, index, field)
-    if stamp is None or value is None:
-        # A row that carries no time, or no value for the field asked for, is not a
-        # reading. Returning it with a substituted age would make a point that does not
-        # exist look like a fresh one.
-        return None
     moment = time.time() if now is None else now
-    age = _usable_age(float(stamp), moment, handler.source, field)
-    if age is None:
-        return None
-    return InputReading(
-        value=_as_reading_value(value, handler.source, field),
-        timestamp=float(stamp),
-        age=age,
-        live=False,
-    )
+    # A forecast is stamped at the time it is for. The newest one should be for about now
+    # plus its lead time, so that is the moment its age is measured from: one collected two
+    # hours ago is for two hours short of the lead, and reads as two hours old. One stamped
+    # past that moment is simply fresh - a slot starts at or after it - so a forecast is not
+    # refused for being ahead, only for a timestamp that is not a time at all.
+    forecast = lead_hours is not None
+    target = moment + lead_hours * 3600 if forecast else moment
+    points = []
+    for row in values[:limit]:
+        stamp, value = _cell(row, index, TIME_COLUMN), _cell(row, index, field)
+        if stamp is None or value is None:
+            # A row that carries no time, or no value for the field asked for, is not a
+            # reading. Returning it with a substituted age would make a point that does not
+            # exist look like a fresh one.
+            continue
+        age = _usable_age(float(stamp), target, handler.source, field, future_ok=forecast)
+        if age is None:
+            continue
+        points.append(
+            InputReading(
+                value=_as_reading_value(value, handler.source, field),
+                timestamp=float(stamp),
+                age=age,
+                live=False,
+            )
+        )
+    return points
+
+
+def _measurement(handler, lead_hours):
+    """Return the measurement an input's field is read from.
+
+    Args:
+        handler (DataHandler): the source's handler
+        lead_hours (int or None): a forecast field's lead time, or None for a live one
+
+    Returns:
+        str: the measurement name
+    """
+    if lead_hours is None:
+        return handler.MCP_MEASUREMENT or handler.source
+    # The forecast measurement, never the live one: see DataHandler.FORECAST_HEADER.
+    return handler.FORECAST_HEADER.split(",", 1)[0]
+
+
+#: Fields known to have been written, as (database, measurement, field). Only the positive
+#: answer is kept: it cannot become untrue while the process runs in any way that matters,
+#: whereas "never written" stops being true the moment a new source's first point lands.
+_WRITTEN_FIELDS: set = set()
+
+
+def _refuse_never_written(session, settings, handler, field, lead_hours, failure) -> None:
+    """Raise where a field with no point at all has never been written to its measurement.
+
+    Asked only once a read has found no point and nothing else gave a value, so an ordinary
+    cycle never pays for it. Distinguishes a misspelt field from a source that is merely down:
+    InfluxDB keeps a measurement's field keys whether or not a recent point exists.
+
+    Args:
+        session (requests.Session): the session to query through
+        settings (dict): the whole parsed settings document
+        handler (DataHandler): the source's handler
+        field (str): the field the input names
+        lead_hours (int or None): a forecast field's lead time, or None
+        failure (SourceConnectionError): why no value was available, kept as the cause
+
+    Raises:
+        NeverWrittenError: where the measurement has never held the field
+
+    Note:
+        Where the field keys cannot be read, that is logged and this returns, so the caller
+        re-raises ``failure`` - why the read itself had no value - rather than the lookup's
+        error, and the input is treated as unreadable, as it would have been without this.
+    """
+    measurement = _measurement(handler, lead_hours)
+    db = resolve_db(handler.source_settings, settings["influx"])
+    if (db, measurement, field) in _WRITTEN_FIELDS:
+        return
+    try:
+        keys = discover_measurement_keys(session, settings["influx"], db, measurement)
+    except SourceConnectionError as exc:
+        # Tolerated: not knowing is not evidence of a misspelling, and the read's own failure
+        # is the one to report. Said here because nothing else will say it.
+        logging.warning(
+            "Could not check whether %r has ever been written to %r in %r: %s",
+            field,
+            measurement,
+            db,
+            render_external(exc),
+        )
+        return
+    if field in keys.field_types:
+        _WRITTEN_FIELDS.add((db, measurement, field))
+        return
+    raise NeverWrittenError(
+        f"control input field {field!r} has never been written to {measurement!r} in {db!r}, so it "
+        f"is probably misspelt - or {handler.source!r} has not yet collected it. A fallback does not "
+        f"cover this; the cycle is retried, and works once a point arrives"
+    ) from failure
 
 
 # How far ahead of now a stored point may be stamped and still be believed. Clock skew
@@ -452,7 +572,7 @@ def handler_reading(session, settings, handler, field, now=None):
 FUTURE_TOLERANCE_SECONDS = 60.0
 
 
-def _usable_age(stamp, moment, source, field):
+def _usable_age(stamp, moment, source, field, future_ok=False):
     """Return how old a stored point is, or None where its timestamp cannot be believed.
 
     **Every freshness check in this subsystem is an upper bound**, so a reading whose age is
@@ -476,6 +596,8 @@ def _usable_age(stamp, moment, source, field):
         moment (float): now, unix seconds
         source (str): the source, for the log line
         field (str): the field, for the log line
+        future_ok (bool): True for a forecast, which is stamped ahead by design and is fresh
+            while it is; the non-finite check still applies
 
     Returns:
         float or None: the age in seconds, or None where the timestamp is unusable
@@ -489,7 +611,7 @@ def _usable_age(stamp, moment, source, field):
             stamp,
         )
         return None
-    if age < -FUTURE_TOLERANCE_SECONDS:
+    if not future_ok and age < -FUTURE_TOLERANCE_SECONDS:
         logging.warning(
             "Ignoring the stored point for %r on %r: it is stamped %.0fs in the future, so its "
             "age cannot be judged and every freshness check would accept it",
@@ -811,38 +933,123 @@ def read_input(session, settings, spec, settings_file=None, now=None):
     minimum = resolve_minimum_interval(source, settings)
     max_age = input_max_age(spec, settings)
     trigger = max(max_age, minimum)
+    difference = spec.get("difference") is True
     # One handler for the whole call, closed on the way out. Every path here needs one -
     # even the stored read, for the measurement, tags and database - and each build opens a
     # session nothing closes.
     with source_handler(
         source, enabled_sources(settings), settings_file=settings_file, instance=spec.get("instance")
     ) as handler:
-        stored = handler_reading(session, settings, handler, field, now)
-        if stored is not None and stored.age <= trigger:
-            return stored
-        if not handler.MCP_LIVE_STATE:
-            # Nothing to gain: this source's live read is no fresher than what is stored.
-            return _require(stored, source, field, "it has no live read and InfluxDB holds no point for it")
-        # Through the same door as the floor, so one piece of code decides what a duration
-        # is. A non-finite budget stops fetch_lock's wait loop ever reaching its deadline.
-        budget = _as_seconds(handler.source_settings.get("timeout", 5), f"{source}.timeout")
-        with fetch_lock(source, budget, settings_file) as held:
-            if not held:
-                logging.warning(
-                    "Gave up waiting %.1fs for the %r fetch lock reading %r; falling back to "
-                    "the stored value if there is one",
-                    budget,
-                    source,
-                    field,
-                )
-                return _require(stored, source, field, "the fetch lock was busy and InfluxDB holds no point for it")
-            # The holder we were waiting behind has almost certainly just written the value,
-            # so look again before touching the device. The lock is held across the
-            # write-back for this to be true.
-            fresh = handler_reading(session, settings, handler, field, now)
-            if fresh is not None and fresh.age <= trigger:
-                return fresh
-            return _live_reading(handler, source, field, spec.get("instance"), stored, now)
+        # Two points where a difference is wanted, in the same round trip as the newest: the
+        # previous one is needed whether or not the newest turns out fresh enough.
+        depth = 2 if difference else 1
+        forecast = forecast_field_parts(handler, field)
+        lead = None if forecast is None else forecast[1]
+        seen = handler_points(session, settings, handler, field, now, depth, lead)
+        try:
+            if lead is None:
+                reading = _current_reading(session, settings, handler, spec, seen, trigger, settings_file, now, depth)
+            else:
+                # **Never fetched live.** A control acts only on what the installation
+                # collects, so everything it acted on is in the history and can be read back;
+                # a stale forecast is the caller's to judge from its age, like any other.
+                reading = _require(seen[0] if seen else None, source, field, "InfluxDB holds no forecast point for it")
+        except SourceConnectionError as exc:
+            if not seen:
+                # No point at all: a source that is down, or a field that does not exist.
+                _refuse_never_written(session, settings, handler, field, lead, exc)
+            raise
+    return _difference(reading, seen, source, field) if difference else reading
+
+
+def _current_reading(session, settings, handler, spec, seen, trigger, settings_file, now, depth):
+    """Return the newest value of an input: the stored one where it will do, otherwise live.
+
+    The body of :func:`read_input`, apart so the difference can be taken from whatever this
+    settles on without every return below having to know about it.
+
+    Args:
+        session (requests.Session): the session to read through
+        settings (dict): the whole parsed settings document
+        handler (DataHandler): the source's handler, already scoped to the instance
+        spec (dict): the input declaration
+        seen (list): the stored points already read, newest first; any read again here is
+            added, so the caller can find the point before whichever one this returns
+        trigger (float): the age past which a live fetch is wanted
+        settings_file (str or None): the settings path the caller was started with
+        now (float or None): the clock, for tests
+        depth (int): how many stored points each read asks for
+
+    Returns:
+        InputReading: the newest value available, whose ``age`` the caller must judge
+
+    Raises:
+        SourceConnectionError: where no value could be obtained at all
+        ConfigError: for anything about the configuration that no retry would fix
+    """
+    source, field = spec["source"], spec["field"]
+    stored = seen[0] if seen else None
+    if stored is not None and stored.age <= trigger:
+        return stored
+    if not handler.MCP_LIVE_STATE:
+        # Nothing to gain: this source's live read is no fresher than what is stored.
+        return _require(stored, source, field, "it has no live read and InfluxDB holds no point for it")
+    # Through the same door as the floor, so one piece of code decides what a duration
+    # is. A non-finite budget stops fetch_lock's wait loop ever reaching its deadline.
+    budget = _as_seconds(handler.source_settings.get("timeout", 5), f"{source}.timeout")
+    with fetch_lock(source, budget, settings_file) as held:
+        if not held:
+            logging.warning(
+                "Gave up waiting %.1fs for the %r fetch lock reading %r; falling back to "
+                "the stored value if there is one",
+                budget,
+                source,
+                field,
+            )
+            return _require(stored, source, field, "the fetch lock was busy and InfluxDB holds no point for it")
+        # The holder we were waiting behind has almost certainly just written the value,
+        # so look again before touching the device. The lock is held across the
+        # write-back for this to be true.
+        again = handler_points(session, settings, handler, field, now, depth)
+        seen.extend(again)
+        fresh = again[0] if again else None
+        if fresh is not None and fresh.age <= trigger:
+            return fresh
+        return _live_reading(handler, source, field, spec.get("instance"), stored, now)
+
+
+def _difference(reading, seen, source, field):
+    """Return a reading whose value is its change from the point before it, sign kept.
+
+    InfluxQL's ``difference()`` rather than ``non_negative_difference()``: a counter that
+    restarts reads negative for one cycle, which a rule testing ``> 0`` takes as not rising,
+    and a value that is not a counter reads negative while it falls, which is information.
+
+    The previous point is the newest stored one older than ``reading``, however old: only
+    the newest is subject to ``max_age``, and the caller judges that from the age carried
+    here. Where ``reading`` was fetched live, that is the newest stored point.
+
+    Args:
+        reading (InputReading): the newest value, stored or live
+        seen (list): every stored point read on the way to it
+        source (str): the source, for the message
+        field (str): the field, for the message
+
+    Returns:
+        InputReading: ``reading`` with its value replaced by the difference
+
+    Raises:
+        SourceConnectionError: where there is no earlier point to take it from, which makes
+            the input as unreadable as one with no point at all
+    """
+    earlier = [point for point in seen if point.timestamp < reading.timestamp]
+    if not earlier:
+        raise SourceConnectionError(
+            f"no difference available for {field!r} from source {source!r}: it needs a point "
+            f"before the newest, and InfluxDB holds none"
+        )
+    previous = max(earlier, key=lambda point: point.timestamp)
+    return replace(reading, value=reading.value - previous.value)
 
 
 def _live_reading(handler, source, field, instance, stored, now):

@@ -1694,23 +1694,57 @@ class TestStartingOutputAndTheSetpointName:
         assert any(error.startswith(f"{section}: 'setpoint' is reserved") for error in errors), errors
 
 
-class TestAForecastIsNotAnInput:
-    """An input reads its source's live measurement, and a forecast field is written to the
-    forecast measurement instead, so a control reading one would sit in its safe state from its
-    first cycle with nothing in the document saying why. Refused where --check-config and a
-    save over MCP both see it."""
+class TestAForecastInput:
+    """A forecast field can be an input, provided the installation collects it: a control
+    never fetches a forecast itself, so everything it acts on is in the history."""
 
-    def test_a_forecast_field_on_a_forecasting_source_is_refused(self):
+    @staticmethod
+    def _settings(**openmeteo):
+        return {
+            "sources": ["hue", "openmeteo", "carbonintensity"],
+            "hue": {},
+            "openmeteo": openmeteo,
+            "carbonintensity": {"forecast_hours": [2]},
+        }
+
+    @staticmethod
+    def _with(source, field):
         document = a_valid_control()
-        name, spec = next((n, s) for n, s in document["inputs"].items() if s["source"] == "openmeteo")
-        spec["field"] = "temperature_2m_forecast_3h"
-        (error,) = validate_control_sources(document)
-        assert f"inputs[{name!r}]" in error
-        assert "'temperature_2m_forecast_3h' is a forecast" in error
-        assert "'weather_forecast' measurement" in error
-        assert "live measurement, which does not hold it" in error
+        document["inputs"]["ahead"] = {"source": source, "field": field, "max_age": 3600}
+        document["enable_when"] = "outside < 15 and ahead < 10"
+        return document
 
-    def test_the_live_intensity_forecast_is_still_an_input(self):
+    def test_a_collected_forecast_is_accepted(self):
+        document = self._with("openmeteo", "temperature_2m_forecast_4h")
+        assert validate_control("conservatory", document, self._settings(forecast_hours=[4, 12])) == []
+
+    def test_a_grid_forecast_is_accepted_too(self):
+        document = self._with("carbonintensity", "intensity_forecast_2h")
+        assert validate_control("conservatory", document, self._settings(forecast_hours=[4])) == []
+
+    def test_a_lead_time_not_collected_is_refused_naming_the_setting(self):
+        document = self._with("openmeteo", "temperature_2m_forecast_6h")
+        (error,) = validate_control("conservatory", document, self._settings(forecast_hours=[4, 12]))
+        assert "inputs['ahead']" in error and "6 hours ahead" in error
+        assert "add 6 to openmeteo.forecast_hours" in error and "(now 4, 12)" in error
+
+    def test_no_forecast_collected_at_all_is_refused(self):
+        document = self._with("openmeteo", "temperature_2m_forecast_4h")
+        (error,) = validate_control("conservatory", document, self._settings())
+        assert "add 4 to openmeteo.forecast_hours" in error and "(now none)" in error
+
+    def test_a_field_not_forecast_is_refused_naming_those_that_are(self):
+        document = self._with("openmeteo", "rain_forecast_4h")
+        settings = self._settings(forecast_hours=[4], fields=["temperature_2m", "dew_point_2m"])
+        (error,) = validate_control("conservatory", document, settings)
+        assert "a forecast of 'rain'" in error and "'dew_point_2m', 'temperature_2m'" in error
+
+    def test_beyond_what_the_source_can_forecast_is_refused_without_settings(self):
+        """The one part answerable from the build alone."""
+        (error,) = validate_control_sources(self._with("carbonintensity", "intensity_forecast_72h"))
+        assert "72 hours ahead" in error and "at most 47" in error
+
+    def test_the_live_intensity_forecast_is_still_an_ordinary_input(self):
         """intensity_forecast is the current half-hour's forecast on the live measurement."""
         document = a_valid_control()
         document["inputs"]["grid"] = {"source": "carbonintensity", "field": "intensity_forecast"}
@@ -1720,3 +1754,131 @@ class TestAForecastIsNotAnInput:
         document = a_valid_control()
         document["inputs"]["odd"] = {"source": "hue", "field": "Garden_forecast_3h"}
         assert validate_control_sources(document) == []
+
+
+class TestTheClockInput:
+    """`source: clock` is built in: no class, no settings section, no `sources:` entry."""
+
+    @staticmethod
+    def _with_clock(**spec):
+        document = a_valid_control()
+        document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day", **spec}
+        document["enable_when"] = "outside < 15 and (time >= 23*60 + 30 or time < 5*60 + 30)"
+        return document
+
+    def test_both_fields_are_accepted_with_no_settings_for_it(self):
+        settings = {
+            "sources": ["hue", "openmeteo", "carbonintensity"],
+            "hue": {},
+            "openmeteo": {},
+            "carbonintensity": {},
+        }
+        for field in ("minute_of_day", "day_of_week"):
+            document = self._with_clock()
+            document["inputs"]["time"]["field"] = field
+            assert validate_control("conservatory", document, settings) == [], field
+
+    def test_any_case_is_the_clock(self):
+        document = self._with_clock()
+        document["inputs"]["time"]["source"] = "Clock"
+        assert validate_control("conservatory", document) == []
+
+    def test_a_field_it_does_not_give_is_refused_naming_the_ones_it_does(self):
+        document = self._with_clock(field="hour")
+        (error,) = validate_control("conservatory", document)
+        assert "inputs['time']" in error and "'hour'" in error
+        assert "'day_of_week'" in error and "'minute_of_day'" in error
+
+    @pytest.mark.parametrize("key, value", [("max_age", 60), ("instance", "kitchen")])
+    def test_a_key_that_cannot_apply_to_it_is_refused(self, key, value):
+        """Refused rather than ignored: an operator who wrote it believes it does something."""
+        (error,) = validate_control("conservatory", self._with_clock(**{key: value}))
+        assert "inputs['time']" in error and repr(key) in error and "cannot apply" in error
+
+    def test_no_collector_is_called_clock(self):
+        """The name is checked before any source lookup, so a collector of the same name
+        would be unreachable from a control. Fails here rather than silently."""
+        from toinflux.controls import CLOCK_SOURCE
+        from toinflux.general import known_sources
+
+        assert CLOCK_SOURCE not in known_sources()
+
+    def test_the_schema_describes_it(self):
+        from toinflux.controls import CONTROL_KEY_HELP
+
+        assert "'clock'" in CONTROL_KEY_HELP["inputs"]
+        assert "'minute_of_day'" in CONTROL_KEY_HELP["inputs"] and "'day_of_week'" in CONTROL_KEY_HELP["inputs"]
+
+
+class TestADifferenceInput:
+    def test_true_and_false_are_accepted(self):
+        for value in (True, False):
+            document = a_valid_control()
+            document["inputs"]["grid_co2"]["difference"] = value
+            assert validate_control("conservatory", document) == [], value
+
+    @pytest.mark.parametrize("value", ["true", 1, None])
+    def test_anything_else_is_refused(self, value):
+        """A quoted "true" is a string; read as truthy it is a difference nobody meant, and
+        read as false it hands a counter's raw total to a rule written for its change."""
+        document = a_valid_control()
+        document["inputs"]["grid_co2"]["difference"] = value
+        (error,) = validate_control("conservatory", document)
+        assert "inputs['grid_co2']" in error and "difference must be true or false" in error
+
+    def test_the_clock_refuses_it(self):
+        document = a_valid_control()
+        document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day", "difference": True}
+        document["enable_when"] = "outside < 15 and time > 0"
+        (error,) = validate_control("conservatory", document)
+        assert "'difference'" in error and "cannot apply" in error
+
+
+class TestAFallbackInput:
+    def test_a_number_is_accepted_on_an_input_the_loop_does_not_steer_on(self):
+        document = a_valid_control()
+        document["inputs"]["grid_co2"]["fallback"] = 300
+        document["inputs"]["outside"]["fallback"] = -5.5
+        assert validate_control("conservatory", document) == []
+
+    @pytest.mark.parametrize("value", ["0", True, float("nan"), None])
+    def test_anything_but_a_finite_number_is_refused(self, value):
+        """A nan handed to the rules defeats every comparison they make."""
+        document = a_valid_control()
+        document["inputs"]["grid_co2"]["fallback"] = value
+        (error,) = validate_control("conservatory", document)
+        assert "inputs['grid_co2']" in error and "fallback must be a number" in error
+
+    @pytest.mark.parametrize("rule", ["inside", "inside - 0.5", "max(inside, dew)"])
+    def test_an_input_pid_input_reads_is_refused_one(self, rule):
+        """Steering on a guessed measurement of the thing being controlled is worse than
+        stopping - however the rule reads it."""
+        document = a_valid_control()
+        document["pid"]["input"] = rule
+        document["inputs"]["inside"]["fallback"] = 18
+        errors = validate_control("conservatory", document)
+        assert any("inputs['inside']" in e and "pid.input reads it" in e for e in errors), errors
+
+    def test_only_the_inputs_pid_input_reads_are_refused(self):
+        document = a_valid_control()
+        document["pid"]["input"] = "max(inside, dew)"
+        document["inputs"]["dew"]["fallback"] = 0
+        document["inputs"]["outside"]["fallback"] = 0
+        errors = validate_control("conservatory", document)
+        assert [e for e in errors if "pid.input reads it" in e] == [errors[0]] and "inputs['dew']" in errors[0], errors
+
+    def test_the_clock_refuses_it(self):
+        document = a_valid_control()
+        document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day", "fallback": 0}
+        document["enable_when"] = "outside < 15 and time > 0"
+        (error,) = validate_control("conservatory", document)
+        assert "'fallback'" in error and "cannot apply" in error
+
+    def test_changing_it_keeps_the_loop_s_memory(self):
+        """It says what to assume when there is no reading, not what the loop measures."""
+        from toinflux.controller import Controller
+
+        document = a_valid_control()
+        before = Controller(document).fingerprint
+        document["inputs"]["grid_co2"]["fallback"] = 300
+        assert Controller(document).fingerprint == before

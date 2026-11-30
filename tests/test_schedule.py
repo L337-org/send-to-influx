@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from toinflux.exceptions import ConfigError
-from toinflux.schedule import control_zone, is_inside, parse_active_period
+from toinflux.schedule import clock_reading, control_zone, is_inside, parse_active_period
 
 LONDON = ZoneInfo("Europe/London")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -246,3 +246,53 @@ class TestTheMachineSOwnZoneFollowsDaylightSaving:
         one of them wrong for months - the hour of drift this module claims not to have.
         """
         assert self._readings() == ["True", "True"]
+
+
+class TestTheClockInput:
+    """The built-in `clock` input, read the way the active period is so the two agree."""
+
+    def test_minute_of_day_runs_from_midnight_to_1439(self):
+        midnight = datetime.datetime(2026, 1, 15, 0, 0, tzinfo=LONDON).timestamp()
+        assert clock_reading("minute_of_day", midnight, LONDON) == 0.0
+        assert clock_reading("minute_of_day", midnight + 86399, LONDON) == 1439.0
+        assert clock_reading("minute_of_day", midnight + 5 * 3600 + 20 * 60, LONDON) == 320.0
+
+    def test_day_of_week_is_iso_and_changes_at_local_midnight(self):
+        """1 is Monday and 7 Sunday. 2026-01-18 is a Sunday; in Tokyo the next day has
+        already begun at 15:00 UTC, so the change follows the control's zone, not UTC."""
+        sunday = datetime.datetime(2026, 1, 18, 12, 0, tzinfo=datetime.timezone.utc).timestamp()
+        assert clock_reading("day_of_week", sunday, LONDON) == 7.0
+        assert clock_reading("day_of_week", sunday + 86400, LONDON) == 1.0
+        tokyo = ZoneInfo("Asia/Tokyo")
+        assert clock_reading("day_of_week", sunday + 3 * 3600, LONDON) == 7.0
+        assert clock_reading("day_of_week", sunday + 3 * 3600, tokyo) == 1.0
+
+    def test_the_hour_the_clocks_skip_never_occurs(self):
+        """Walked in real minutes across the spring change: the local minutes 60 to 119 are
+        not read at all, exactly as an active period over them never opens."""
+        spring = _transitions(2026, LONDON)[0][0]
+        start = datetime.datetime(spring.year, spring.month, spring.day, tzinfo=datetime.timezone.utc).timestamp()
+        seen = [clock_reading("minute_of_day", start + 60 * m, LONDON) for m in range(4 * 60)]
+        assert not set(range(60, 120)) & set(seen)
+        assert len(seen) == len(set(seen)), "no minute should repeat on the spring day"
+
+    def test_the_hour_the_clocks_repeat_occurs_twice(self):
+        autumn = _transitions(2026, LONDON)[1][0]
+        start = datetime.datetime(autumn.year, autumn.month, autumn.day, tzinfo=datetime.timezone.utc).timestamp()
+        seen = [clock_reading("minute_of_day", start + 60 * m, LONDON) for m in range(4 * 60)]
+        assert all(seen.count(float(minute)) == 2 for minute in range(60, 120))
+
+    def test_it_agrees_with_the_active_period_on_both_transitions(self):
+        """A rule over the clock and an active period over the same hours must not disagree on
+        the two days a year they could, or a schedule moved from one to the other changes."""
+        window = _period("01:15", "01:45")
+        for day, _, _ in _transitions(2026, LONDON):
+            start = datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc)
+            for m in range(4 * 60):
+                moment = start + datetime.timedelta(minutes=m)
+                by_rule = 75 <= clock_reading("minute_of_day", moment.timestamp(), LONDON) < 105
+                assert by_rule == is_inside(window, moment), moment
+
+    def test_a_field_the_clock_does_not_give_is_a_config_error(self):
+        with pytest.raises(ConfigError, match="the clock has no field 'hour'"):
+            clock_reading("hour", 0.0, LONDON)

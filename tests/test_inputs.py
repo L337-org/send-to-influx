@@ -40,6 +40,7 @@ from toinflux.inputs import (
     _read_filters,
     fetch_lock,
     fetch_lock_path,
+    handler_points,
     handler_reading,
     read_input,
     resolve_max_age,
@@ -47,6 +48,33 @@ from toinflux.inputs import (
     source_handler,
     stored_reading,
 )
+
+
+class _EveryField(dict):
+    """A field-type map that has every field: the ordinary case, where a field has been written."""
+
+    def __contains__(self, key):
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _fields_have_been_written(monkeypatch):
+    """Let a read that finds no point see its field as one that exists, unless a test says not.
+
+    The never-written check asks InfluxDB, which these tests do not run; most of them are
+    about something else and want the original "no point" failure.
+    """
+    from toinflux.influx import MeasurementKeys
+
+    monkeypatch.setattr(
+        "toinflux.inputs.discover_measurement_keys",
+        lambda *a, **k: MeasurementKeys(field_types=_EveryField(), tag_keys=frozenset()),
+    )
+
+
+def _listed(reading):
+    """Return a stored read as ``handler_points`` gives it: newest first, empty for none."""
+    return [] if reading is None else [reading]
 
 
 @contextmanager
@@ -222,7 +250,7 @@ class TestAStoredReadIsScopedToItsInstance:
         producing."""
         seen = {}
 
-        def fake_build(measurement, filters, fields):
+        def fake_build(measurement, filters, fields, limit=1):
             seen.update(filters=dict(filters))
             return "SELECT 1"
 
@@ -253,7 +281,7 @@ class TestASourceWhoseLiveReadCoversEveryInstance:
     def _nuki(self, monkeypatch, tmp_path, data, instance):
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data=data, instance_tag="device", covers_all=True)
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: None)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         spec = {"source": "nuki", "field": "stateValue", "max_age": 900}
         if instance is not None:
@@ -343,7 +371,7 @@ class TestTheValueIsAlwaysANumber:
         """And through read_input, because the live read is a second way in."""
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"status": "locked"})
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: None)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(ConfigError, match="which a control cannot act on"):
             read_input(None, SETTINGS, {"source": "hue", "field": "status", "max_age": 900})
@@ -383,7 +411,7 @@ class TestTheDefaultMaxAge:
         the class."""
         stored = InputReading(value=1.0, timestamp=0.0, age=200.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         settings = {**SETTINGS, "carbonintensity": {"interval": 1800, "db": "x", "max_age": 100}}
         spec = {"source": "carbonintensity", "field": "intensity_actual", "max_age": 5000}
@@ -656,6 +684,7 @@ def _handler(live=True, timeout=5, data=None, fails=None, timestamp=None, instan
     handler.MCP_LIVE_STATE = live
     handler.MCP_INSTANCE_TAG = instance_tag
     handler.MCP_LIVE_STATE_COVERS_ALL_INSTANCES = covers_all
+    handler.FORECAST_HEADER = None
     handler.source_settings = {"timeout": timeout}
     handler.timestamp = timestamp
     if fails is not None:
@@ -740,7 +769,7 @@ class TestReadInput:
     def test_a_fresh_stored_value_never_touches_the_device(self, monkeypatch):
         stored = InputReading(value=19.5, timestamp=1000.0, age=100.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         assert read_input(None, SETTINGS, SPEC) is stored
         handler.get_data.assert_not_called()
@@ -751,7 +780,7 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(data={"temperature": 21.0, "humidity": 55.0})
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         reading = read_input(None, SETTINGS, SPEC, now=9999.0)
         # Age 0 because this handler set no timestamp of its own; see the two tests below.
@@ -764,7 +793,7 @@ class TestReadInput:
         which every other control's source is polled."""
         stored = InputReading(value=19.5, timestamp=0.0, age=120.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         # 120s old and the control wants 60s, but carbonintensity's floor is 900: the grid
         # publishes half-hourly, so asking sooner spends someone else's capacity for nothing.
@@ -781,7 +810,7 @@ class TestReadInput:
         fresh = InputReading(value=21.0, timestamp=9990.0, age=9.0, live=False)
         handler = _handler()
         readings = iter([stale, fresh])
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: next(readings))
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(next(readings)))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         assert read_input(None, SETTINGS, SPEC) is fresh
         handler.get_data.assert_not_called()
@@ -792,7 +821,7 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         monkeypatch.setattr("toinflux.inputs.fetch_lock", lambda *a, **k: _never_held())
         with caplog.at_level("WARNING"):
@@ -805,7 +834,7 @@ class TestReadInput:
         something and return nothing fresher."""
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(live=False)
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         assert read_input(None, SETTINGS, SPEC) is stored
         handler.get_data.assert_not_called()
@@ -816,7 +845,7 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(fails=SourceConnectionError("bridge unreachable"))
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         with caplog.at_level("WARNING"):
             assert read_input(None, SETTINGS, SPEC) is stored
@@ -827,7 +856,7 @@ class TestReadInput:
         "no reading" indistinguishable from a reading of zero at the call site."""
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(fails=SourceConnectionError("bridge unreachable"))
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: None)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(SourceConnectionError, match="no value available for 'temperature'"):
             read_input(None, SETTINGS, SPEC)
@@ -842,7 +871,7 @@ class TestReadInput:
         """
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"temperature": 21.0}, timestamp=6000)
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: None)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         reading = read_input(None, SETTINGS, SPEC, now=9600.0)
         assert (reading.timestamp, reading.age, reading.live) == (6000.0, 3600.0, True)
@@ -858,7 +887,7 @@ class TestReadInput:
         """
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"temperature": 21.0})
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: None)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         reading = read_input(None, SETTINGS, SPEC, now=9600.5)
         written_at = handler.send_data.call_args.kwargs["timestamp"]
@@ -869,7 +898,7 @@ class TestReadInput:
         """The ordinary case: the handler read the device and the point is the moment."""
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"temperature": 21.0}, timestamp=None)
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: None)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         reading = read_input(None, SETTINGS, SPEC, now=9600.0)
         assert (reading.timestamp, reading.age) == (9600.0, 0.0)
@@ -883,7 +912,7 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(timeout=float("nan"))
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(ConfigError, match="'hue.timeout' must be a finite number"):
             read_input(None, SETTINGS, SPEC)
@@ -899,7 +928,7 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"temperature": 21.0})
         handler.send_data.side_effect = InfluxWriteError("cannot contain a newline")
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: None)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         with caplog.at_level("WARNING"):
             reading = read_input(None, SETTINGS, SPEC, now=9600.0)
@@ -916,7 +945,7 @@ class TestReadInput:
         """
         stored = InputReading(value=1.0, timestamp=0.0, age=100.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         settings = {**SETTINGS, "nuki": {"interval": 300, "db": "x"}}
         assert read_input(None, settings, {"source": "nuki", "field": "Front_Door_stateValue"}) is stored
@@ -929,7 +958,7 @@ class TestReadInput:
         for."""
         stored = InputReading(value=19.5, timestamp=0.0, age=120.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         # 120s old against carbonintensity's 900s floor: inside it, so no live read.
         settings = {**SETTINGS, "carbonintensity": {"interval": 1800, "db": "x"}}
@@ -944,7 +973,7 @@ class TestReadInput:
         refreshed however old it actually gets - the failure mode being that the control
         goes on acting on days-old data without ever falling to its safe state."""
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: None)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(ConfigError, match="max_age for input .temperature."):
             read_input(None, SETTINGS, {**SPEC, "max_age": bad})
@@ -967,7 +996,7 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(fails=ConfigError("no such bridge 'bridge9'"))
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: stored)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(ConfigError, match="bridge9"):
             read_input(None, SETTINGS, SPEC)
@@ -992,7 +1021,7 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         reading = InputReading(value=19.5, timestamp=0.0, age=age, live=False)
         handler = _handler(live=live, data={"temperature": 21.0}, fails=fails)
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: reading)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(reading))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         read_input(None, SETTINGS, SPEC)
         handler.session.close.assert_called_once()
@@ -1000,7 +1029,7 @@ class TestReadInput:
     def test_a_live_read_missing_the_field_raises_rather_than_inventing_one(self, monkeypatch, tmp_path):
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"humidity": 55.0})
-        monkeypatch.setattr("toinflux.inputs.handler_reading", lambda *a, **k: None)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
         monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(SourceConnectionError, match="no such field"):
             read_input(None, SETTINGS, SPEC)
@@ -1370,3 +1399,254 @@ class TestADisabledSourceIsNeverBuilt:
         text = "def source_handler(source, enabled):\n    return get_class(source)\n"
         assert _handler_builds_outside_source_handler(text, "inputs") == []
         assert _handler_builds_outside_source_handler(text, "supervision") == [2]
+
+
+#: A counter rather than a temperature: what a difference is for. Hue is only the transport.
+COUNTER = {"source": "hue", "field": "litres_pumped", "max_age": 900, "difference": True}
+
+
+def _point(value, timestamp, now=10000.0):
+    return InputReading(value=value, timestamp=timestamp, age=now - timestamp, live=False)
+
+
+class TestADifference:
+    """`difference: true` reports the newest value minus the one before it, sign kept."""
+
+    def _stored(self, monkeypatch, points, handler=None):
+        asked = []
+
+        def fake_points(*args, **kwargs):
+            asked.append(kwargs.get("limit", args[5] if len(args) > 5 else 1))
+            return list(points)
+
+        monkeypatch.setattr("toinflux.inputs.handler_points", fake_points)
+        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler or _handler())
+        return asked
+
+    def test_a_rising_counter_reads_its_rise(self, monkeypatch):
+        asked = self._stored(monkeypatch, [_point(130.0, 9900.0), _point(100.0, 9600.0)])
+        reading = read_input(None, SETTINGS, COUNTER, now=10000.0)
+        assert reading.value == 30.0
+        # The newest point's age and time, because that is what max_age judges.
+        assert (reading.timestamp, reading.age, reading.live) == (9900.0, 100.0, False)
+        assert asked == [2], "both points come from one read"
+
+    def test_the_sign_is_kept(self, monkeypatch):
+        """A counter that restarted reads negative for one cycle, which `> 0` treats as not
+        rising; a level that falls reads negative too, which is information. InfluxQL's
+        difference(), not non_negative_difference()."""
+        self._stored(monkeypatch, [_point(2.0, 9900.0), _point(5000.0, 9600.0)])
+        assert read_input(None, SETTINGS, COUNTER, now=10000.0).value == -4998.0
+
+    def test_the_previous_point_is_used_however_old(self, monkeypatch):
+        """Only the newest is subject to max_age: a pump that ran last week and again now has
+        a rise, and refusing the older point would make every first run unreadable."""
+        self._stored(monkeypatch, [_point(130.0, 9900.0), _point(100.0, 10000.0 - 7 * 86400)])
+        assert read_input(None, SETTINGS, COUNTER, now=10000.0).value == 30.0
+
+    @pytest.mark.parametrize("points", [[], [_point(130.0, 9900.0)]], ids=["no-point", "one-point"])
+    def test_fewer_than_two_points_is_unreadable(self, monkeypatch, points):
+        self._stored(monkeypatch, points, handler=_handler(live=False))
+        with pytest.raises(SourceConnectionError) as raised:
+            read_input(None, SETTINGS, COUNTER, now=10000.0)
+        message = str(raised.value)
+        assert "'litres_pumped'" in message and "'hue'" in message
+        if points:
+            assert "no difference available" in message and "a point before the newest" in message
+
+    def test_after_a_live_fetch_it_is_the_live_value_less_the_newest_stored(self, monkeypatch, tmp_path):
+        """The stored point is too old, so the device is read: the change is from the last
+        thing stored to what the device says now, not between two stored points."""
+        monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+        handler = _handler(data={"litres_pumped": 145.0})
+        self._stored(monkeypatch, [_point(130.0, 5000.0), _point(100.0, 4000.0)], handler=handler)
+        reading = read_input(None, SETTINGS, COUNTER, now=10000.0)
+        assert (reading.value, reading.live, reading.timestamp) == (15.0, True, 10000.0)
+
+    def test_without_it_the_value_is_the_raw_reading(self, monkeypatch):
+        asked = self._stored(monkeypatch, [_point(130.0, 9900.0)])
+        spec = {key: value for key, value in COUNTER.items() if key != "difference"}
+        assert read_input(None, SETTINGS, spec, now=10000.0).value == 130.0
+        assert asked == [1], "no second point is asked for when none is needed"
+
+
+class TestReadingSeveralStoredPoints:
+    """`handler_points` is what asks InfluxDB for the point before the newest."""
+
+    def _rows(self, monkeypatch, rows):
+        seen = {}
+
+        def fake_build(measurement, filters, fields, limit=1):
+            seen["limit"] = limit
+            return "SELECT 1"
+
+        monkeypatch.setattr("toinflux.inputs.build_latest_query", fake_build)
+        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: (["time", "litres_pumped"], rows))
+        handler = _handler()
+        handler.MCP_MEASUREMENT = None
+        handler.source = "hue"
+        handler.mcp_tag_filters.return_value = {}
+        return seen, handler
+
+    def test_two_rows_come_back_newest_first(self, monkeypatch):
+        seen, handler = self._rows(monkeypatch, [[9900, 130.0], [9600, 100.0]])
+        points = handler_points(None, SETTINGS | {"influx": {}}, handler, "litres_pumped", now=10000.0, limit=2)
+        assert [(p.value, p.timestamp) for p in points] == [(130.0, 9900.0), (100.0, 9600.0)]
+        assert seen["limit"] == 2
+
+    def test_a_row_that_is_not_a_reading_is_left_out(self, monkeypatch):
+        """The same rule the single read follows: no time, no value or an unbelievable time
+        is not a point, rather than a point with an invented age."""
+        _seen, handler = self._rows(monkeypatch, [[9900, None], [9600, 100.0], [float("nan"), 1.0]])
+        points = handler_points(None, SETTINGS | {"influx": {}}, handler, "litres_pumped", now=10000.0, limit=3)
+        assert [p.value for p in points] == [100.0]
+
+
+#: Four hours ahead, the shape `forecast_field_name` builds; a pump planner's view of the sky.
+FORECAST = {"source": "hue", "field": "solar_forecast_4h", "max_age": 3600}
+
+
+class TestAForecastInput:
+    """A forecast is read from the forecast measurement and dated by the time it is for."""
+
+    def _stored(self, monkeypatch, stamp, now=100_000.0):
+        seen = {}
+
+        def fake_build(measurement, filters, fields, limit=1):
+            seen["measurement"] = measurement
+            return "SELECT 1"
+
+        handler = _handler(data={"solar_forecast_4h": 999.0})
+        handler.FORECAST_HEADER = "sky_forecast,source=somewhere "
+        handler.MCP_MEASUREMENT = "sky"
+        handler.source = "hue"
+        handler.mcp_tag_filters.return_value = {}
+        handler.source_settings = {"db": "x", "timeout": 5}
+        rows = [] if stamp is None else [[stamp, 420.0]]
+        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("toinflux.inputs.build_latest_query", fake_build)
+        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: (["time", "solar_forecast_4h"], rows))
+        return seen, handler
+
+    def test_a_fresh_forecast_is_read_from_the_forecast_measurement(self, monkeypatch):
+        """Stamped half an hour past now plus four hours, as a slot after the lead is: fresh."""
+        now = 100_000.0
+        seen, handler = self._stored(monkeypatch, now + 4 * 3600 + 1800, now)
+        reading = read_input(None, SETTINGS, FORECAST, now=now)
+        assert (reading.value, reading.age, reading.live) == (420.0, 0.0, False)
+        assert seen["measurement"] == "sky_forecast"
+        handler.get_data.assert_not_called()
+
+    def test_one_short_of_its_lead_is_as_old_as_the_shortfall(self, monkeypatch):
+        """Collected three hours ago, the newest four-hour forecast is for one hour from now:
+        three hours short of the lead, so three hours old, and gather will refuse it."""
+        now = 100_000.0
+        _seen, handler = self._stored(monkeypatch, now + 3600, now)
+        reading = read_input(None, SETTINGS, FORECAST, now=now)
+        assert reading.age == 3 * 3600
+        handler.get_data.assert_not_called()
+
+    def test_a_stale_forecast_is_never_fetched_live(self, monkeypatch, tmp_path):
+        """A control acts only on what is collected, so the history holds everything it used."""
+        monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+        now = 100_000.0
+        _seen, handler = self._stored(monkeypatch, now - 86400, now)
+        reading = read_input(None, SETTINGS, FORECAST, now=now)
+        assert reading.value == 420.0 and reading.age > 86400
+        handler.get_data.assert_not_called()
+
+    def test_no_forecast_point_is_unreadable(self, monkeypatch):
+        _seen, handler = self._stored(monkeypatch, None)
+        with pytest.raises(
+            SourceConnectionError, match="no value available for 'solar_forecast_4h'.*no forecast point"
+        ):
+            read_input(None, SETTINGS, FORECAST, now=100_000.0)
+        handler.get_data.assert_not_called()
+
+    def test_one_stamped_further_ahead_is_simply_fresh(self, monkeypatch):
+        """No limit on how far ahead: the newest forecast is read whatever slot it landed on."""
+        now = 100_000.0
+        self._stored(monkeypatch, now + 4 * 3600 + 3 * 3600, now)
+        assert read_input(None, SETTINGS, FORECAST, now=now).age == 0.0
+
+    def test_one_whose_time_is_not_a_time_is_still_refused(self, monkeypatch):
+        self._stored(monkeypatch, float("nan"))
+        with pytest.raises(SourceConnectionError, match="no forecast point"):
+            read_input(None, SETTINGS, FORECAST, now=100_000.0)
+
+
+class TestAFieldNeverWritten:
+    """No point at all is either a source that is down or a field that does not exist; the
+    measurement's field keys tell them apart, and only the first is covered by a fallback."""
+
+    def _reading_with_keys(self, monkeypatch, keys, calls=None):
+        from toinflux.influx import MeasurementKeys
+
+        def discover(session, influx, db, measurement):
+            if calls is not None:
+                calls.append((db, measurement))
+            if isinstance(keys, Exception):
+                raise keys
+            return MeasurementKeys(field_types={key: "float" for key in keys}, tag_keys=frozenset())
+
+        handler = _handler(live=False)
+        handler.MCP_MEASUREMENT = None
+        handler.source = "hue"
+        handler.source_settings = {"db": "hue_db", "timeout": 5}
+        monkeypatch.setattr("toinflux.inputs.discover_measurement_keys", discover)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: [])
+        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        return {"source": "hue", "field": "solar_surplas", "max_age": 900}
+
+    def test_one_the_measurement_never_held_is_refused_as_probably_misspelt(self, monkeypatch):
+        from toinflux.exceptions import NeverWrittenError
+
+        spec = self._reading_with_keys(monkeypatch, ["solar_surplus"])
+        with pytest.raises(NeverWrittenError) as raised:
+            read_input(None, SETTINGS, spec)
+        message = str(raised.value)
+        assert "'solar_surplas' has never been written to 'hue' in 'hue_db'" in message
+        assert "probably misspelt" in message and "A fallback does not cover this" in message
+        assert isinstance(raised.value.__cause__, SourceConnectionError), "why there was no value is kept"
+
+    def test_one_that_exists_keeps_the_ordinary_failure(self, monkeypatch):
+        from toinflux.exceptions import NeverWrittenError
+
+        spec = self._reading_with_keys(monkeypatch, ["solar_surplas"])
+        with pytest.raises(SourceConnectionError) as raised:
+            read_input(None, SETTINGS, spec)
+        assert not isinstance(raised.value, NeverWrittenError)
+        assert "no value available for 'solar_surplas'" in str(raised.value)
+
+    def test_a_field_known_to_exist_is_not_asked_about_again(self, monkeypatch):
+        calls = []
+        spec = self._reading_with_keys(monkeypatch, ["solar_surplas"], calls)
+        for _ in range(3):
+            with pytest.raises(SourceConnectionError):
+                read_input(None, SETTINGS, spec)
+        assert calls == [("hue_db", "hue")]
+
+    def test_keys_that_cannot_be_read_leave_the_input_unreadable_not_misspelt(self, monkeypatch, caplog):
+        """An InfluxDB outage is not evidence of a misspelling, and the read's own failure is
+        the one reported."""
+        from toinflux.exceptions import NeverWrittenError
+
+        spec = self._reading_with_keys(monkeypatch, SourceConnectionError("InfluxDB unreachable"))
+        with caplog.at_level(logging.WARNING), pytest.raises(SourceConnectionError) as raised:
+            read_input(None, SETTINGS, spec)
+        assert not isinstance(raised.value, NeverWrittenError)
+        assert "no value available for 'solar_surplas'" in str(raised.value)
+        assert "Could not check whether 'solar_surplas' has ever been written" in caplog.text
+
+    def test_a_stale_point_is_never_asked_about(self, monkeypatch):
+        """A point exists, so the field exists: the check costs an ordinary cycle nothing."""
+        calls = []
+        spec = self._reading_with_keys(monkeypatch, [], calls)
+        old = InputReading(value=1.0, timestamp=0.0, age=99999.0, live=False)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: [old])
+        assert read_input(None, SETTINGS, spec) is old
+        assert calls == []

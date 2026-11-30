@@ -372,8 +372,17 @@ class TestTheControlSchema:
         read. Falling back to "every source this build knows" would describe a different
         installation, and a control written from it would fail at its first read."""
         schema = _control_schema_result({"controls": {"enabled": True}})
-        assert schema["sources"] == {"readable_as_inputs": [], "can_switch_devices": []}
+        assert schema["sources"]["readable_as_inputs"] == [] and schema["sources"]["can_switch_devices"] == []
         assert _control_schema_result({"sources": "hue", "controls": {}})["sources"]["readable_as_inputs"] == []
+
+    def test_the_clock_is_offered_on_every_installation_with_its_fields(self):
+        """Built in, so offered even where nothing is collected, and kept out of the list of
+        what this installation stores."""
+        from toinflux.controls import CLOCK_FIELDS
+
+        sources = _control_schema_result({"controls": {"enabled": True}})["sources"]
+        assert sources["built_in_inputs"] == {"clock": CLOCK_FIELDS}
+        assert "clock" not in sources["readable_as_inputs"]
 
     def test_a_source_named_in_any_case_is_reported_lowercased(self):
         """The same list the collectors run and the other MCP tools expose, so the name a

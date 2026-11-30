@@ -18,6 +18,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import time
 
 import pytest
 import requests
@@ -350,6 +351,28 @@ class TestGathering:
             with pytest.raises(RuleEvaluationError, match="past the"):
                 with requests.Session() as session:
                     gather(conservatory(), installation.settings, session, settings_file=installation.settings_file)
+
+    def test_a_clock_input_reads_the_control_s_own_zone_and_touches_nothing(self, installation, influx):
+        """Built in: no query, no fetch, and no settings for it. A Tokyo control on a London
+        clock must still see Tokyo's time, so the zone is the document's, not the machine's."""
+        from zoneinfo import ZoneInfo
+
+        document = conservatory(timezone="Asia/Tokyo")
+        document["inputs"] = {
+            "time": {"source": "clock", "field": "minute_of_day"},
+            "weekday": {"source": "clock", "field": "day_of_week"},
+        }
+        document["pid"]["input"] = "time"
+        now = datetime.datetime(2026, 1, 18, 20, 30, tzinfo=datetime.timezone.utc).timestamp()
+        before = len(influx.contacts())
+        with requests.Session() as session:
+            bindings = gather(
+                document, installation.settings, session, settings_file=installation.settings_file, now=now
+            )
+        local = datetime.datetime.fromtimestamp(now, ZoneInfo("Asia/Tokyo"))
+        assert bindings["time"] == local.hour * 60 + local.minute == 330
+        assert bindings["weekday"] == local.isoweekday() == 1
+        assert len(influx.contacts()) == before
 
     def test_the_parameters_are_there_for_the_rules_to_read(self, installation):
         with requests.Session() as session:
@@ -1447,7 +1470,19 @@ class TestTheRecordOfEachCycle:
         (point,) = _recorded_points(influx)
         assert point.startswith("control,control=conservatory ")
         fields = _fields(point)
-        assert set(fields) == {"input", "setpoint", "demand", "p", "i", "d", "kp", "ki", "kd", "delivered", "state"}
+        assert set(fields) == {
+            "input",
+            "setpoint",
+            "demand",
+            "p",
+            "i",
+            "d",
+            "kp",
+            "ki",
+            "kd",
+            "delivered",
+            "state",
+        }
         assert fields["state"] == '"active"'
         terms = recorded.controller.last_step
         assert float(fields["demand"]) == pytest.approx(terms.demand)
@@ -1759,3 +1794,295 @@ class TestItSaysWhatTheLoopStartedFrom:
             process.close()
         assert "started from pid.starting_output (integral 600)" in caplog.text
         assert process.transitions.loop["started_from"] == "starting_output"
+
+
+class TestAFallback:
+    """An input with a `fallback` gives the rules that number instead of failing the cycle.
+
+    A solar surplus and a car-charging signal rather than a temperature: the inputs a fallback
+    is for are the ones that enable cheap running, where "unknown" has an obvious safe answer.
+    """
+
+    @staticmethod
+    def _gathering(installation, monkeypatch, outcome, spec_extra=None, max_age=900.0):
+        """Run gather with `surplus` reading as `outcome` - a value or an exception to raise.
+
+        Returns:
+            tuple: (bindings, the fallbacks gather reported)
+        """
+        from types import SimpleNamespace
+
+        document = conservatory()
+        document["inputs"] = {
+            "inside": {"source": "hue", "field": "conservatory_temperature"},
+            "surplus": {"source": "hue", "field": "solar_surplus", "fallback": 0, **(spec_extra or {})},
+        }
+
+        def read(session, settings, spec, **kwargs):
+            if spec["field"] != "solar_surplus":
+                return SimpleNamespace(value=16.0, timestamp=0.0, age=0.0, live=False)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr("toinflux.control_process.read_input", read)
+        monkeypatch.setattr("toinflux.control_process.input_max_age", lambda *a, **k: max_age)
+        fallbacks = {}
+        bindings = gather(
+            document, installation.settings, None, settings_file=installation.settings_file, fallbacks=fallbacks
+        )
+        return bindings, fallbacks
+
+    @pytest.mark.parametrize(
+        "outcome, why",
+        [
+            (SourceConnectionError("no value available for 'solar_surplus': InfluxDB holds no point"), "no point"),
+            (SourceConnectionError("no value available: the live read failed (bridge unreachable)"), "unreachable"),
+            (SourceConnectionError("no difference available for 'solar_surplus'"), "difference"),
+        ],
+        ids=["no-point", "unreachable", "one-point-difference"],
+    )
+    def test_an_unreadable_input_takes_its_fallback(self, installation, monkeypatch, outcome, why):
+        bindings, fallbacks = self._gathering(installation, monkeypatch, outcome)
+        assert bindings["surplus"] == 0.0 and bindings["inside"] == 16.0
+        assert fallbacks == {"surplus": outcome}
+
+    def test_a_stale_input_takes_its_fallback(self, installation, monkeypatch):
+        from types import SimpleNamespace
+
+        stale = SimpleNamespace(value=2500.0, timestamp=0.0, age=7200.0, live=False)
+        bindings, fallbacks = self._gathering(installation, monkeypatch, stale)
+        assert bindings["surplus"] == 0.0
+        assert "is 7200s old" in str(fallbacks["surplus"])
+
+    def test_a_non_finite_input_takes_its_fallback(self, installation, monkeypatch):
+        from types import SimpleNamespace
+
+        bad = SimpleNamespace(value=float("nan"), timestamp=0.0, age=0.0, live=False)
+        bindings, fallbacks = self._gathering(installation, monkeypatch, bad)
+        assert bindings["surplus"] == 0.0 and "not a value a control can act on" in str(fallbacks["surplus"])
+
+    def test_a_usable_reading_is_used_and_reports_nothing(self, installation, monkeypatch):
+        from types import SimpleNamespace
+
+        good = SimpleNamespace(value=1200.0, timestamp=0.0, age=10.0, live=False)
+        bindings, fallbacks = self._gathering(installation, monkeypatch, good)
+        assert bindings["surplus"] == 1200.0 and fallbacks == {}
+
+    def test_a_configuration_fault_is_never_covered(self, installation, monkeypatch):
+        """A misspelt field given a fallback would be hidden for ever."""
+        with pytest.raises(ConfigError, match="unusable field"):
+            self._gathering(installation, monkeypatch, ConfigError("control input names an unusable field"))
+
+    def test_without_one_the_cycle_still_fails(self, installation, monkeypatch):
+        document = conservatory()
+        document["inputs"]["outside"]["field"] = "nowhere"
+        monkeypatch.setattr(
+            "toinflux.control_process.read_input",
+            unittest.mock.MagicMock(side_effect=SourceConnectionError("no value available")),
+        )
+        with pytest.raises(SourceConnectionError):
+            gather(document, installation.settings, None, settings_file=installation.settings_file)
+
+
+@pytest.fixture
+def with_a_surplus(state_directory, influx, monkeypatch):
+    """Yield a recorded control reading a solar surplus whose collector has stopped, with a fallback.
+
+    The surplus was written once, an hour ago, so the field exists and its reading is stale.
+    The stub bridge answers commands but models no sensor read, so the live read that follows
+    a stale stored read is made to fail the way an unreachable bridge's does.
+
+    Yields:
+        ControlProcess: the control, closed afterwards
+    """
+    from toinflux.philipshue import Hue
+
+    def unreachable(self):
+        raise SourceConnectionError("Hue bridge unreachable")
+
+    monkeypatch.setattr(Hue, "get_data", unreachable)
+    influx.write_reading("solar_surplus", 1500.0, at=time.time() - 3600)
+    influx.frozen = True
+    installation = state_directory
+    installation.set_settings("controls", db="control_db")
+    document = conservatory()
+    document["inputs"]["surplus"] = {"source": "hue", "field": "solar_surplus", "fallback": 0, "max_age": 600}
+    document["enable_when"] = "surplus >= 0"
+    installation.write_control(document)
+    process = ControlProcess("conservatory", settings_file=installation.settings_file)
+    try:
+        yield process
+    finally:
+        process.guard.close()
+        process.close()
+
+
+class TestAFallbackInACycle:
+    def test_the_cycle_runs_and_is_recorded_as_active(self, with_a_surplus, influx, bridge):
+        """Against the stub bridge and InfluxDB: `solar_surplus` is an hour old, so the read
+        fails for real, and the cycle acts on the fallback instead of going safe."""
+        decision = with_a_surplus.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        assert decision is not None and decision.actuating
+        (point,) = _recorded_points(influx)
+        fields = _fields(point)
+        assert fields["state"] == '"active"'
+        assert "inputs_on_fallback" not in fields, "the log says it; the history does not carry it"
+
+    def test_it_is_said_once_when_it_starts_and_once_when_it_ends(self, with_a_surplus, influx, bridge, caplog):
+        with caplog.at_level(logging.DEBUG):
+            for _ in range(3):
+                with_a_surplus.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        started = [r for r in caplog.records if r.levelno == logging.WARNING and "fallback" in r.getMessage()]
+        assert len(started) == 1, [r.getMessage() for r in started]
+        message = started[0].getMessage()
+        assert "'conservatory'" in message and "'surplus'" in message and "fallback 0" in message
+        assert "solar_surplus" in message, "the reason must say what could not be read"
+        caplog.clear()
+        influx.write_reading("solar_surplus", 850.0)
+        with caplog.at_level(logging.INFO):
+            for _ in range(2):
+                with_a_surplus.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        recovered = [
+            r.getMessage() for r in caplog.records if "usable reading for input 'surplus' again" in r.getMessage()
+        ]
+        assert len(recovered) == 1, recovered
+
+
+@pytest.fixture
+def widened(state_directory):
+    """Yield the conservatory, also acting outside its window while it is mild outside.
+
+    Yields:
+        ControlProcess: the control, closed afterwards
+    """
+    installation = state_directory
+    installation.set_settings("controls", db="control_db")
+    document = conservatory()
+    document["active_period"]["also_when"] = "outside > 5"
+    installation.write_control(document)
+    process = ControlProcess("conservatory", settings_file=installation.settings_file)
+    try:
+        yield process
+    finally:
+        process.guard.close()
+        process.close()
+
+
+class TestActingOutsideTheActivePeriod:
+    def test_it_acts_by_day_while_the_rule_holds_and_stops_when_it_does_not(self, widened, bridge, influx, caplog):
+        """Against the stub bridge and InfluxDB, through the real cycle: the edge opens outside
+        the window, the loop runs and is recorded, and when the rule stops holding the devices
+        go to the end state, as they would when the window closed."""
+        with caplog.at_level(logging.INFO):
+            decision = widened.cycle(dt=60, moment=DAY, sleep=_never_sleep)
+        assert decision.actuating is True
+        assert any(bridge.energised().values()), "a cold room got no heat while the rule held"
+        assert "outside its active period, because active_period.also_when holds" in caplog.text
+        assert _fields(_recorded_points(influx)[-1])["state"] == '"active"'
+
+        influx.write_reading("temperature_2m", 4.0)
+        recorded = len(_recorded_points(influx))
+        decision = widened.cycle(dt=60, moment=DAY, sleep=_never_sleep)
+        assert (decision.edge, decision.actuating) == ("closed", False)
+        assert bridge.energised() == {"far": False, "near": False}
+        assert len(_recorded_points(influx)) == recorded, "nothing is recorded while not acting"
+
+    def test_without_it_the_same_cycle_reads_nothing(self, control, influx):
+        """The cost the rule brings: outside the window it has to read its inputs."""
+        influx.clear()
+        control.cycle(dt=60, moment=DAY, sleep=_never_sleep)
+        assert influx.requests == []
+
+
+@pytest.fixture
+def pump(state_directory):
+    """Yield a control whose safe state is on and whose end state is off, widened by a rule.
+
+    The case `Gate.starting_state()` was written for: a pump that must not be left running in
+    its failure state through normal scheduled downtime.
+
+    Yields:
+        ControlProcess: the control, closed afterwards
+    """
+    installation = state_directory
+    document = conservatory(safe_state="energised")
+    document["active_period"]["also_when"] = "outside > 30"
+    installation.write_control(document)
+    process = ControlProcess("conservatory", settings_file=installation.settings_file)
+    try:
+        yield process
+    finally:
+        process.guard.close()
+        process.close()
+
+
+class TestAFailedCycleIsFollowedByTheStateItShouldBeIn:
+    """After a fail-safe, the next cycle that is not acting must apply the closing state.
+
+    The failure put the devices in `safe_state`; the gate still believed it was not acting,
+    so the next not-acting cycle was no edge, and the devices stayed in their failure state
+    until the window next opened and closed.
+    """
+
+    def test_outside_the_window_a_failure_then_not_acting_returns_to_the_end_state(self, pump, bridge, monkeypatch):
+        assert pump.cycle(dt=60, moment=DAY, sleep=_never_sleep).actuating is False
+        assert bridge.energised() == {"far": False, "near": False}
+        real = pump._gather
+        monkeypatch.setattr(pump, "_gather", unittest.mock.MagicMock(side_effect=SourceConnectionError("gone")))
+        assert pump.cycle(dt=60, moment=DAY, sleep=_never_sleep) is None
+        assert bridge.energised() == {"far": True, "near": True}, "the failure applies the safe state"
+        monkeypatch.setattr(pump, "_gather", real)
+        decision = pump.cycle(dt=60, moment=DAY, sleep=_never_sleep)
+        assert (decision.actuating, decision.edge) == (False, "closed")
+        assert bridge.energised() == {"far": False, "near": False}
+
+    def test_inside_the_window_a_failure_then_gated_off_applies_the_end_state(
+        self, state_directory, bridge, monkeypatch
+    ):
+        """The same gap existed before `also_when`, inside the window with `enable_when`."""
+        document = conservatory(safe_state="energised", enable_when="outside < 0")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            real = process._gather
+            monkeypatch.setattr(process, "_gather", unittest.mock.MagicMock(side_effect=SourceConnectionError("gone")))
+            assert process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep) is None
+            assert bridge.energised() == {"far": True, "near": True}
+            monkeypatch.setattr(process, "_gather", real)
+            decision = process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            assert (decision.actuating, decision.edge) == (False, "closed")
+            assert bridge.energised() == {"far": False, "near": False}
+        finally:
+            process.guard.close()
+            process.close()
+
+
+class TestAFieldNeverWritten:
+    """A field its measurement has never held is most likely misspelt, so no fallback covers it."""
+
+    def test_the_cycle_fails_safe_instead_of_running_on_the_fallback(
+        self, state_directory, influx, bridge, caplog, monkeypatch
+    ):
+        from toinflux.philipshue import Hue
+
+        def no_such_field(self):
+            # What a reachable bridge answers: its readings, none of them the misspelt one.
+            # The header is what the real get_data sets before the write-back uses it.
+            self.influx_header = "hue,host=stub "
+            return {"conservatory_temperature": 16.0}
+
+        monkeypatch.setattr(Hue, "get_data", no_such_field)
+        document = conservatory(safe_state="unenergised")
+        document["inputs"]["surplus"] = {"source": "hue", "field": "solar_surplas", "fallback": 0}
+        document["enable_when"] = "surplus >= 0"
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.ERROR):
+                assert process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep) is None
+        finally:
+            process.guard.close()
+            process.close()
+        assert "NeverWrittenError" in caplog.text and "'solar_surplas' has never been written" in caplog.text
+        assert bridge.energised() == {"far": False, "near": False}

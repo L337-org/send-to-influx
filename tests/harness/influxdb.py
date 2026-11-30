@@ -97,6 +97,8 @@ class StubInflux(StubEndpoint):
         if not request.path.endswith("/query"):
             return 404, {"error": f"no endpoint at {request.path}"}
         query = request.query.get("q", "")
+        if query.startswith("SHOW FIELD KEYS"):
+            return 200, self._field_keys()
         match = _SELECT.search(query)
         if not match:
             # A query this stub does not model answers with no series rather than an error:
@@ -106,6 +108,21 @@ class StubInflux(StubEndpoint):
         fields = [f.replace('""', '"') for f in _IDENTIFIER.findall(match.group(1))]
         measurement = match.group(2).replace('""', '"')
         return 200, {"results": [{"statement_id": 0, "series": self._series(measurement, fields)}]}
+
+    def _field_keys(self):
+        """Answer key discovery as InfluxDB does: field keys, then tag keys, one statement each.
+
+        Every field this stub holds, whatever measurement was asked about, because it keeps
+        one value per field rather than per measurement. The shape is the one
+        ``discover_measurement_keys`` documents as verified against 1.8 and 2.7.
+
+        Returns:
+            dict: the two-statement response body
+        """
+        with self.lock:
+            fields = sorted(self._values)
+        series = [{"name": "stub", "columns": ["fieldKey", "fieldType"], "values": [[f, "float"] for f in fields]}]
+        return {"results": [{"statement_id": 0, "series": series if fields else []}, {"statement_id": 1}]}
 
     def _series(self, measurement, fields):
         """Return the series for a SELECT, or an empty list where nothing is stored.

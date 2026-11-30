@@ -2343,6 +2343,16 @@ class TestDataRangeResult:
         # Same measurement/tag validation and quoting, since all of them share one builder.
         assert '"hue"' in earliest
 
+    def test_the_latest_query_can_ask_for_the_points_before_the_newest(self):
+        """A control's difference input needs the newest point and the one before it."""
+        assert build_latest_query("hue", {}, {"lamp"}, limit=2).endswith("ORDER BY time DESC LIMIT 2")
+
+    @pytest.mark.parametrize("limit", [0, -1, True, 1.5, "2"])
+    def test_a_limit_that_is_not_a_positive_integer_is_refused(self, limit):
+        """Interpolated into the query as written, so checked whole."""
+        with pytest.raises(ValueError, match="limit must be a positive integer"):
+            build_latest_query("hue", {}, {"lamp"}, limit=limit)
+
     def test_the_edge_time_query_does_not_enumerate_fields(self):
         """It travels in a GET parameter, and only the `time` column is ever read.
 

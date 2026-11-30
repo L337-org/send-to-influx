@@ -64,11 +64,11 @@ The document
 
 | Key | Required | What it is |
 | --- | --- | --- |
-| `active_period` | no | {from, to, end_state}: a daily wall-clock window in the control's own timezone |
+| `active_period` | no | {from, to, end_state, also_when}: a daily wall-clock window in the control's own timezone, and a rule that widens it |
 | `devices` | yes | name -> {source, device, instance, min_transition_seconds, parameter}: what the control drives |
 | `enable_when` | no | a rule gating actuation; the control acts only while it evaluates non-zero |
 | `enabled` | no | true or false; false keeps the document and runs no process for it at all |
-| `inputs` | yes | name -> {source, field, instance, max_age}: the readings the rules may use |
+| `inputs` | yes | name -> {source, field, instance, max_age, difference, fallback}: the readings the rules may use, including collected forecasts; source `clock` is built in and gives the local time |
 | `name` | no | the control's own name, which must match the file it is stored as |
 | `output` | yes | cycle_seconds, min_transition_seconds, an optional max_level rule, and the stage ladder |
 | `parameters` | no | constants the rules may read, such as a target temperature, adjustable at runtime |
@@ -107,10 +107,12 @@ actually looks like.
 How old an input may be
 -----------------------
 
-Each input reads the newest stored point of its field. Where that point is older than the
+Each input reads the newest stored point of its field (and the one before it, for a
+`difference`). Where that point is older than the
 larger of the input's `max_age` and the source's `minimum_interval`, the control asks the
 source live, and a reading still older than `max_age` is not acted on: the cycle is
-`fail_safe` and the devices go to their `safe_state`. An input with no `max_age` takes the
+`fail_safe` and the devices go to their `safe_state` - unless the input has a `fallback`,
+below. An input with no `max_age` takes the
 source section's `max_age` where the settings set one, and otherwise the source's own
 default, its class's `DEFAULT_MAX_AGE`, which the commented `max_age` line in each source's
 section of `example_settings.yaml` also shows.
@@ -130,9 +132,143 @@ better than stopping? The answer differs by input:
   default suits both, which is why the sources' defaults stay modest and the choice is the
   control's.
 
-A forecast field (`<field>_forecast_<N>h`) cannot be an input, and a control naming one is
-refused. An input reads its source's live measurement, and forecasts are kept in a
-measurement of their own. See [UNITS.md](UNITS.md#forecasts).
+When a reading is unusable
+--------------------------
+
+Without a fallback, an input that cannot give a usable reading fails the cycle and sends the
+devices to their safe state, so every input a control adds is another way to stop it.
+`fallback: <number>` is the value the rules use instead:
+
+```yaml
+inputs:
+  surplus:
+    source: zappi
+    field: gen
+    max_age: 600
+    fallback: 0            # a solar diverter: no reading means no surplus
+  charging:
+    source: zappi
+    field: che
+    difference: true
+    fallback: 0            # a car charger signal: no reading means not charging
+  outside:
+    source: openmeteo
+    field: temperature_2m
+    fallback: -5           # a frost-protection pump: assume it is cold
+```
+
+Choose the value that errs safe for the devices: a cold outside temperature for a heater or a
+frost pump, a hot one for a cooler, no surplus for a solar diverter, not charging for a car.
+
+* **It covers an unusable reading**: one older than `max_age` even after a live fetch, no
+  point at all for a field that has been written before, a source that cannot be reached, a
+  `difference` with fewer than two points, and a value that is not a finite number. The
+  cycle then runs normally on the fallback.
+* **It never covers a configuration fault**, which still stops the control, **nor a misspelt
+  field**, which a fallback would hide for ever. Where an input has no point at all, the
+  control asks InfluxDB whether its measurement has ever held that field. If it never has,
+  the cycle fails and the devices go to their `safe_state`, with an error naming the field
+  as probably misspelt; the cycle is retried, so a new source starts working as soon as its
+  first point arrives. Until then, on a fresh install, the control waits in its safe state.
+* **It is refused on any input `pid.input` reads.** Steering on a guessed measurement of the
+  thing being controlled is worse than stopping, so the loop's own reading still goes to the
+  safe state when it is unusable.
+* **It is said once when it starts and once when it ends**, in the log, naming the input, why
+  it had no reading and the value used. The control's history does not record it: a fallback
+  happens because the input's own source has a gap, and that gap is in the source's history.
+* Holding the last good value instead was considered and rejected: for a signal that enables
+  cheap or free running, such as a surplus or a charging state, it errs the dangerous way,
+  keeping the devices running at full price after the signal has gone.
+
+Reading a forecast
+------------------
+
+An input can name a forecast field (`<field>_forecast_<N>h`) that the installation collects,
+and reads it from the source's forecast measurement:
+
+```yaml
+inputs:
+  outside_4h:
+    source: openmeteo
+    field: temperature_2m_forecast_4h   # a pump: start before a frost, not during it
+  grid_2h:
+    source: carbonintensity
+    field: intensity_forecast_2h        # a charger: wait for a cleaner hour
+```
+
+**A forecast must be collected to be used.** A control never fetches one itself, so
+everything it acts on is in the history and can be read back. Collecting it is the source's
+`forecast_hours` setting (see [UNITS.md](UNITS.md#forecasts)), and a control naming a lead
+time or a field that is not collected is refused, with a message naming the setting to change.
+
+**How old a forecast is** is judged against the time it is for, because that is how it is
+stamped. The newest four-hour forecast collected just now is for about four hours from now,
+and reads as fresh. One whose newest point is for only one hour from now was collected about
+three hours ago, reads as three hours old, and past its `max_age` is not acted on, like any
+other stale reading. A forecast is never fetched live, however old it is.
+
+Reporting a change
+------------------
+
+`difference: true` makes an input report its field's newest value minus the one before it,
+with the sign kept. A cumulative counter only means something as a change: energy delivered,
+energy exported, litres pumped, the number of times a door has opened.
+
+```yaml
+inputs:
+  charging:
+    source: zappi
+    field: che        # energy delivered this charging session
+    difference: true  # above zero while a car is charging
+```
+
+A zappi's `che` rising means a car is charging now, which on some tariffs makes the half-hour
+cheap; no single collected zappi field says that on its own. A pump's litre count rising means
+it is running, and a door counter rising means somebody came in.
+
+* **The sign is kept.** This is InfluxQL's `difference()`, not `non_negative_difference()`.
+  A counter that restarts reads negative for one cycle, which a rule testing `> 0` treats as
+  not rising, so no special handling is needed. A value that is not a counter, such as a
+  temperature, reads negative while it falls, which is useful in its own right.
+* **It is a difference, not a rate.** Its size depends on the gap between the two points, and
+  that gap varies: a control's live fetch writes its value back between the collector's own
+  writes. Write rules that test its sign, `charging > 0`, rather than its size.
+* **Only the newest point is held to `max_age`.** The one before it is used however old it is,
+  so the first run of a pump that last ran a week ago still reads as a rise.
+* **After a live fetch** the difference is between the value the device gave and the newest
+  stored point.
+* **Fewer than two points** makes the input unreadable, exactly as no point at all does.
+
+The clock
+---------
+
+`source: clock` is built in rather than collected: the local time in the control's own
+`timezone`, as numbers, because a rule handles numbers only.
+
+```yaml
+inputs:
+  time:
+    source: clock
+    field: minute_of_day   # 0 to 1439, midnight is 0, never 24
+  weekday:
+    source: clock
+    field: day_of_week     # ISO 8601: 1 is Monday, 7 is Sunday
+```
+
+* `minute_of_day` is exact for every minute, and a window reads naturally in a rule:
+  `time >= 23*60 + 30 or time < 5*60 + 30` for half past eleven until half past five.
+  Decimal hours were not used because most minutes are not exact fractions of one (05:20 is
+  5.333...), and separate hour and minute fields make a window clumsy to write.
+* `day_of_week` changes at local midnight, so a weekend is `weekday >= 6`. There is no zero,
+  because conventions disagree on whether day zero is Sunday or Monday.
+* Both follow the wall clock through daylight saving exactly as `active_period` does: the
+  minutes in the hour the clocks skip do not occur that day, and those in the hour they repeat
+  occur twice.
+
+Any fixed schedule can be written this way - a cheap tariff window, quiet hours for a noisy
+pump, a weekday-only timer for an office lamp - so it stays in the document rather than in
+code. The clock needs no settings section and no entry in `sources:`, it is never stale, and
+it takes no `max_age` or `instance`; a document giving either is refused.
 
 The rule language
 -----------------
@@ -146,6 +282,7 @@ These slots hold an expression:
 | `pid.starting_output` | optional, and may be a plain number | yes |
 | `output.max_level` | optional | yes |
 | `enable_when` | optional | no |
+| `active_period.also_when` | optional | no |
 
 Rules are **parsed, never evaluated as code**. The grammar is arithmetic over numbers and
 nothing else: no strings, no attribute access, no indexing, no assignment. There is no path
@@ -159,7 +296,8 @@ The one exception is `setpoint`, which is the value `pid.setpoint` produced this
 than a copy of its text, so a rule reading it follows the setpoint when the setpoint rule is
 edited. Only `pid.starting_output` and `output.max_level` can read it. `pid.setpoint` would be
 defined in terms of itself; `pid.input` would make the error a function of the setpoint rather
-than a measurement; and `enable_when` is decided before the setpoint is worked out. The name is
+than a measurement; and `enable_when` and `active_period.also_when` are decided before the
+setpoint is worked out. The name is
 reserved, so an input or parameter called `setpoint` is refused.
 
 | Function | |
@@ -263,7 +401,40 @@ restart; disabling a running one stops it and puts its devices in their safe sta
 
 A control actuates when `enabled` **and** inside the active period **and** `enable_when`
 holds. Any falling edge applies the end state and holds the loop; any rising edge resumes it
-without the integral jumping.
+without the integral jumping. A cycle that fails puts the devices in their `safe_state`, and
+counts as acting for this: the next cycle that is not acting applies the end state again, so a
+failure never leaves them in the safe state through time the control should be idle.
+
+### Acting outside the active period
+
+Every condition above narrows; `active_period.also_when` is the one that widens. It is a rule,
+and while it holds the control also acts outside its daily window, returning to its
+`end_state` when it stops holding, exactly as it does when the window closes:
+
+```yaml
+active_period:
+  from: "23:30"
+  to: "05:30"
+  end_state: unenergised
+  also_when: surplus > 0 or charging > 0   # spare solar power, or a car charging cheaply
+```
+
+A pool pump that runs overnight on a cheap tariff can also run whenever there is spare solar
+power; a water heater can also heat while a car's charging makes the half-hour cheap.
+
+* `enable_when` still applies to every cycle, extended or not.
+* It sits inside `active_period` because it widens that window, so a control without one
+  cannot have it: `active_period` needs its `from` and `to`.
+* It is read only outside the window, which means a control that has it reads its inputs
+  every cycle by day as well as by night. One without it reads nothing outside its window.
+* A control that starts outside its window starts in its `end_state` without asking it, for
+  the reason `enable_when` is not asked either; it acts from its first cycle that finds the
+  rule holding, and the log says when it begins acting outside its window.
+* A rule that cannot be evaluated - an input with no usable reading and no `fallback` - fails
+  the cycle like any other, and the devices go to their `safe_state` for that cycle. The next
+  cycle that finds the rule not holding returns them to the `end_state`. Give the inputs it
+  reads a `fallback` that means "not now", and an outage keeps the control in its `end_state`
+  throughout instead.
 
 The stage ladder
 ----------------
@@ -691,6 +862,60 @@ devices:
 safe_state: unenergised
 ```
 
+### With a fallback
+
+An input that only gates or shapes the control, with a value that errs safe when it cannot be
+read. A grow lamp tops up daylight over a seed tray during the seedlings' day, but only while
+the grid is reasonably clean. `grid` has a `fallback` of 300: if the carbon-intensity feed is
+down, the control assumes a dirty grid, `enable_when` keeps the lamp off, and the cycle is not
+a failure. `light`, the reading the loop steers on, has no fallback - the store refuses one
+there - so if the sensor cannot be read the lamp goes to its safe state instead.
+
+```yaml
+name: grow_lamp
+enabled: true
+timezone: Europe/London
+parameters:
+  target: 2000.0
+inputs:
+  light:
+    source: hue
+    field: light_level_seedlings
+    max_age: 60
+  grid:
+    source: carbonintensity
+    field: intensity_actual
+    max_age: 3600
+    fallback: 300
+pid:
+  input: light
+  setpoint: target
+  kp: 2.0
+  ki: 0.01
+  kd: 0.0
+output:
+  cycle_seconds: 60
+  min_transition_seconds: 60
+  stages:
+  - level: 0
+    set:
+      lamp: 0
+  - level: 1000
+    set:
+      lamp: 100
+devices:
+  lamp:
+    source: hue
+    device: Seedling lamp
+    parameter: brightness_pct
+enable_when: grid < 250
+safe_state: unenergised
+active_period:
+  from: '06:00'
+  to: '22:00'
+  end_state: unenergised
+```
+
 Watching one run
 ----------------
 
@@ -752,14 +977,14 @@ both where the switched devices put the window and where a held lamp would, so i
 first.
 
 **`state` is `active`** for a cycle that ran the loop, and **`fail_safe`** for a cycle inside
-the active period that could not - an input too old or unreadable, a rule that could not be
+the active period, or outside it deciding whether `also_when` held, that could not - an input too old or unreadable, a rule that could not be
 evaluated - and put the devices in their safe state instead. A `fail_safe` point carries
 `state` alone, because none of the rest was worked out. It is recorded so that a dip in the
 history is explained rather than read as the loop misbehaving. Not `held`, which already means
 a device inside its `min_transition_seconds`.
 
-**Nothing is written while a control is not acting**: disabled, outside its active period, or
-gated off by `enable_when`. Which of those it was can be read from the document, and points
+**Nothing is written while a control is not acting**: disabled, outside its active period (and
+not widened by `also_when`), or gated off by `enable_when`. Which of those it was can be read from the document, and points
 while nothing is happening would say nothing.
 
 **Recording never affects control.** Each control process writes its points to a buffer on disk

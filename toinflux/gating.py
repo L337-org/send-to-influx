@@ -6,6 +6,11 @@ they answer different questions - keep a ruleset without running it, run it only
 run it only when it is cold - and one combined condition because a device does not care
 which of them closed.
 
+The active period is the one condition that can be widened: ``active_period.also_when`` is a
+rule under which the control also acts outside its window - while there is spare solar power,
+say. It widens the window and nothing else, so ``enable_when`` still applies, and when it stops
+holding the control stops acting exactly as it does when the window closes.
+
 **Every falling edge applies a state and holds.** That is the whole point of unifying them:
 one edge handler rather than three, so "what happens when this stops" has a single answer
 and a single place to be wrong.
@@ -39,7 +44,7 @@ from toinflux.controls import (
     SAFE_STATE_UNENERGISED,
 )
 from toinflux.exceptions import ConfigError
-from toinflux.general import render_values
+from toinflux.general import render_external, render_values
 from toinflux.controls import rule_names
 from toinflux.rules import RuleEvaluationError, parse_rule
 from toinflux.schedule import is_inside, parse_active_period, require_aware
@@ -85,8 +90,8 @@ class Gate:
             document (dict): the control document
 
         Raises:
-            ConfigError: where the period, the safe states or the ``enable_when`` rule are
-                unusable
+            ConfigError: where the period, the safe states, or the ``enable_when`` or
+                ``active_period.also_when`` rule are unusable
         """
         self.enabled = document.get("enabled", True)
         if not isinstance(self.enabled, bool):
@@ -102,6 +107,13 @@ class Gate:
         names = rule_names(document)
         text = document.get("enable_when")
         self._enable_when = None if text is None else parse_rule(str(text), allowed_names=names)
+        # Inside the active period because it widens that window, so a control with no period
+        # has none: the store refuses `active_period` without `from` and `to`.
+        widen = (document.get("active_period") or {}).get("also_when")
+        self._also_when = None if widen is None else parse_rule(str(widen), allowed_names=names)
+        #: Whether the last assessment found the control acting only because `also_when` held,
+        #: so the loop can say why it started acting outside its window.
+        self.extended = False
         # None rather than False, so the first cycle is not read as an edge. A control
         # starting up has not *become* inactive, and commanding the safe state because of a
         # transition that did not happen would be indistinguishable from one that did.
@@ -122,8 +134,9 @@ class Gate:
             Decision: the answer for this cycle
 
         Raises:
-            RuleEvaluationError: where ``enable_when`` could not be evaluated this cycle, or
-                produced something that is not an answer
+            RuleEvaluationError: where ``enable_when``, or ``active_period.also_when`` outside
+                the window, could not be evaluated this cycle, or produced something that is
+                not an answer
             ConfigError: where the moment is naive
         """
         # Checked here rather than only inside `is_inside`, which is where it used to live:
@@ -160,6 +173,17 @@ class Gate:
         """
         self._acting = False
 
+    def failed(self) -> None:
+        """Record that a cycle failed and the devices were put in their safe state.
+
+        The devices are no longer in whatever state the gate last decided, so the gate is
+        marked as acting: the next cycle that is not acting is then a closing edge, and
+        applies the closing state rather than leaving the devices in their safe state through
+        time the control should be idle. A next cycle that is acting needs nothing further:
+        the loop commands the devices itself.
+        """
+        self._acting = True
+
     def _assess(self, bindings, moment):
         """Return whether the three conditions all hold, and which one did not.
 
@@ -176,10 +200,15 @@ class Gate:
         Returns:
             tuple: ``(acting, reason)``, the reason None when acting
         """
+        self.extended = False
         if not self.enabled:
             return False, "the control is disabled"
         if not is_inside(self.period, moment):
-            return False, "outside the active period"
+            # Read only here, outside the window: inside it the answer would change nothing, and
+            # a control should not pay for a sensor read to be told what the clock already says.
+            if self._also_when is None or not _holds(self._also_when, _resolve(bindings), "active_period.also_when"):
+                return False, "outside the active period"
+            self.extended = True
         if self._enable_when is not None and not _holds(self._enable_when, _resolve(bindings)):
             # Quoted: the rule text is whatever the control document says, and this reason
             # reaches a log line and an operator's screen.
@@ -207,9 +236,12 @@ class Gate:
         morning. The gate does not report a closing edge for it either, and correctly so: the
         control did not *become* inactive, it started that way.
 
-        ``enable_when`` deliberately does not participate. Answering it needs a sensor read,
-        and the whole point of the startup assertion is that it happens before anything is
-        read; the active period needs only the clock, so it costs nothing to get right.
+        ``enable_when`` and ``active_period.also_when`` deliberately do not participate, so a
+        control restarted outside its window starts in its end state even where ``also_when``
+        holds, and acts from its first cycle once that rule is read. Answering either needs a
+        sensor read, and the whole point of the startup assertion is that it happens before
+        anything is read; the active period needs only the clock, so it costs nothing to get
+        right.
 
         Args:
             moment (datetime.datetime): an aware moment, for the active period
@@ -299,7 +331,7 @@ def _resolve(bindings):
     return bindings() if callable(bindings) else bindings
 
 
-def _holds(rule, bindings):
+def _holds(rule, bindings, where="enable_when"):
     """Whether a gate rule is true this cycle.
 
     The value has to be checked before it is read as a truth, and the direction of the
@@ -312,8 +344,9 @@ def _holds(rule, bindings):
     the other is a cycle that failed.
 
     Args:
-        rule (Rule): the parsed ``enable_when``
+        rule (Rule): the parsed gate rule
         bindings (dict): name -> value
+        where (str): the rule's slot, for the message
 
     Returns:
         bool: whether the gate is open
@@ -321,11 +354,16 @@ def _holds(rule, bindings):
     Raises:
         RuleEvaluationError: where the rule produced something that is not a finite number
     """
-    value = rule.evaluate(bindings)
+    try:
+        value = rule.evaluate(bindings)
+    except RuleEvaluationError as exc:
+        # Named, because the evaluator's own message says where in the rule and not which
+        # rule: "division by zero at offset 8" leaves a control with two gates ambiguous.
+        raise RuleEvaluationError(f"{where} could not be evaluated: {render_external(exc)}") from exc
     if isinstance(value, bool):
         return value
     if not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise RuleEvaluationError(f"enable_when evaluated to {value!r}, which is not an answer to act on")
+        raise RuleEvaluationError(f"{where} evaluated to {value!r}, which is not an answer to act on")
     return bool(value)
 
 

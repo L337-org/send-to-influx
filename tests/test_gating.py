@@ -872,3 +872,91 @@ class TestSafeStatesForADeviceSetToAValue:
         document = conservatory()
         document["safe_state"] = bad
         assert any("safe_state" in error for error in validate_control("conservatory", document))
+
+
+class TestActingOutsideTheActivePeriod:
+    """`active_period.also_when` widens the window while it holds, and nothing else.
+
+    A pump that runs on spare solar power, and a charger signal, rather than a heater: the
+    rule is for running when energy is cheap or free, whatever the device.
+    """
+
+    @staticmethod
+    def _widened(also_when="surplus > 0", **overrides):
+        document = _document(**overrides)
+        document["inputs"] = {"surplus": {"source": "zappi", "field": "gen"}, "outside": document["inputs"]["outside"]}
+        document["active_period"] = {**document["active_period"], "also_when": also_when}
+        return document
+
+    def test_it_acts_outside_the_window_while_the_rule_holds(self):
+        gate = Gate(self._widened())
+        decision = gate.decide({"surplus": 1200.0, "outside": 5.0}, DAY)
+        assert decision.actuating is True and gate.extended is True
+
+    def test_it_does_not_act_outside_the_window_when_the_rule_does_not_hold(self):
+        gate = Gate(self._widened())
+        decision = gate.decide({"surplus": 0.0, "outside": 5.0}, DAY)
+        assert decision.actuating is False and "outside the active period" in decision.reason
+
+    def test_it_returns_to_its_end_state_when_the_rule_stops_holding(self):
+        gate = Gate(self._widened(active_period={"from": "23:35", "to": "05:25", "end_state": "energised"}))
+        assert gate.decide({"surplus": 0.0, "outside": 5.0}, DAY).actuating is False
+        assert gate.decide({"surplus": 900.0, "outside": 5.0}, DAY).edge == "opened"
+        closing = gate.decide({"surplus": 0.0, "outside": 5.0}, DAY)
+        assert (closing.edge, closing.apply) == ("closed", "energised")
+
+    def test_enable_when_still_applies_to_an_extended_cycle(self):
+        decision = Gate(self._widened()).decide({"surplus": 1200.0, "outside": 20.0}, DAY)
+        assert decision.actuating is False and "enable_when" in decision.reason
+
+    def test_inside_the_window_it_is_not_read(self):
+        """A control should not pay for a sensor read to be told what the clock already says."""
+        reads = []
+
+        def bindings():
+            reads.append(1)
+            return {"surplus": 0.0, "outside": 5.0}
+
+        gate = Gate(self._widened(enable_when=None))
+        assert gate.decide(bindings, NIGHT).actuating is True
+        assert reads == [] and gate.extended is False
+
+    def test_a_rule_that_cannot_be_answered_fails_the_cycle_naming_its_slot(self):
+        gate = Gate(self._widened(also_when="surplus / surplus > 0"))
+        with pytest.raises(RuleEvaluationError, match="active_period.also_when"):
+            gate.decide({"surplus": 0.0, "outside": 5.0}, DAY)
+
+    def test_starting_outside_the_window_starts_in_the_end_state_whatever_it_says(self):
+        """The startup assertion reads nothing, so it cannot ask the rule."""
+        gate = Gate(self._widened(safe_state="energised"))
+        assert gate.starting_state(DAY) == "unenergised"
+
+
+class TestValidatingAlsoWhen:
+    def _document(self, period):
+        document = conservatory()
+        document["active_period"] = period
+        return document
+
+    def test_a_rule_over_declared_names_is_accepted(self):
+        period = {"from": "23:35", "to": "05:25", "also_when": "outside > 20 and target > 0"}
+        assert validate_control("conservatory", self._document(period)) == []
+
+    @pytest.mark.parametrize(
+        "rule, expected",
+        [
+            ("surplus > 0", "active_period.also_when"),
+            ("setpoint > 18", "only pid.starting_output, output.max_level can read"),
+            (5, "active_period.also_when: must be a rule expression"),
+        ],
+        ids=["undeclared-name", "reads-setpoint", "not-text"],
+    )
+    def test_a_bad_rule_is_refused(self, rule, expected):
+        errors = validate_control("conservatory", self._document({"from": "23:35", "to": "05:25", "also_when": rule}))
+        assert any(expected in error for error in errors), errors
+
+    def test_it_is_refused_without_a_window_to_widen(self):
+        """It lives inside active_period, which needs both ends."""
+        errors = validate_control("conservatory", self._document({"also_when": "outside > 20"}))
+        assert any("active_period.from" in error for error in errors), errors
+        assert any("active_period.to" in error for error in errors), errors

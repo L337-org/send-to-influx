@@ -55,7 +55,8 @@ PARAMETER_TAG = "parameter"
 #: ``state`` for a cycle that ran the loop.
 ACTIVE = "active"
 
-#: ``state`` for a cycle inside the active period that could not run the loop - an input
+#: ``state`` for a cycle inside the active period, or outside it deciding whether
+#: ``active_period.also_when`` held, that could not run the loop - an input
 #: stale or unreadable, a rule that could not be evaluated - and fell to the safe state.
 #: Not ``held``: that word already means a device inside its ``min_transition_seconds``, in
 #: the ``-v`` line and in ``get_control_state``, and one word with two meanings in the same
@@ -190,7 +191,8 @@ class ControlRecord(DataHandler):
         "state": {
             "kind": "state",
             "description": "Whether the loop ran: 'active' where it did this cycle, 'fail_safe' where the "
-            "cycle was inside the active period but could not run the loop (an input stale or unreadable, "
+            "cycle was inside the active period, or outside it deciding whether active_period.also_when held, "
+            "but could not run the loop (an input stale or unreadable, "
             "or a rule that could not be evaluated), so the devices went to their safe state and no other "
             "field was written. No point at all is written while a control is disabled, outside its active "
             "period or gated off by enable_when.",
