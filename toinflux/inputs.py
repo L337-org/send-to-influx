@@ -35,7 +35,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
-from toinflux.exceptions import ConfigError, SourceConnectionError, ToolParamError
+from toinflux.exceptions import ConfigError, NeverWrittenError, SourceConnectionError, ToolParamError
 from toinflux.general import (
     MAX_AGE_KEY,
     MINIMUM_INTERVAL_KEY,
@@ -52,6 +52,7 @@ from toinflux.general import (
 )
 from toinflux.influx import (
     InfluxWriteError,
+    discover_measurement_keys,
     forecast_field_parts,
     build_latest_query,
     resolve_db,
@@ -445,11 +446,7 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
             timestamp column
     """
     _refuse_reserved_field(field)
-    if lead_hours is None:
-        measurement = handler.MCP_MEASUREMENT or handler.source
-    else:
-        # The forecast measurement, never the live one: see DataHandler.FORECAST_HEADER.
-        measurement = handler.FORECAST_HEADER.split(",", 1)[0]
+    measurement = _measurement(handler, lead_hours)
     try:
         query = build_latest_query(measurement, _read_filters(handler), {field}, limit=limit)
     except ToolParamError as exc:
@@ -494,6 +491,63 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
             )
         )
     return points
+
+
+def _measurement(handler, lead_hours):
+    """Return the measurement an input's field is read from.
+
+    Args:
+        handler (DataHandler): the source's handler
+        lead_hours (int or None): a forecast field's lead time, or None for a live one
+
+    Returns:
+        str: the measurement name
+    """
+    if lead_hours is None:
+        return handler.MCP_MEASUREMENT or handler.source
+    # The forecast measurement, never the live one: see DataHandler.FORECAST_HEADER.
+    return handler.FORECAST_HEADER.split(",", 1)[0]
+
+
+#: Fields known to have been written, as (database, measurement, field). Only the positive
+#: answer is kept: it cannot become untrue while the process runs in any way that matters,
+#: whereas "never written" stops being true the moment a new source's first point lands.
+_WRITTEN_FIELDS: set = set()
+
+
+def _refuse_never_written(session, settings, handler, field, lead_hours, failure) -> None:
+    """Raise where a field with no point at all has never been written to its measurement.
+
+    Asked only once a read has found no point and nothing else gave a value, so an ordinary
+    cycle never pays for it. Distinguishes a misspelt field from a source that is merely down:
+    InfluxDB keeps a measurement's field keys whether or not a recent point exists.
+
+    Args:
+        session (requests.Session): the session to query through
+        settings (dict): the whole parsed settings document
+        handler (DataHandler): the source's handler
+        field (str): the field the input names
+        lead_hours (int or None): a forecast field's lead time, or None
+        failure (SourceConnectionError): why no value was available, kept as the cause
+
+    Raises:
+        NeverWrittenError: where the measurement has never held the field
+        SourceConnectionError: where the field keys could not be read; the caller then
+            treats the input as unreadable, as it would have without this check
+    """
+    measurement = _measurement(handler, lead_hours)
+    db = resolve_db(handler.source_settings, settings["influx"])
+    if (db, measurement, field) in _WRITTEN_FIELDS:
+        return
+    keys = discover_measurement_keys(session, settings["influx"], db, measurement)
+    if field in keys.field_types:
+        _WRITTEN_FIELDS.add((db, measurement, field))
+        return
+    raise NeverWrittenError(
+        f"control input field {field!r} has never been written to {measurement!r} in {db!r}, so it "
+        f"is probably misspelt - or {handler.source!r} has not yet collected it. A fallback does not "
+        f"cover this; the cycle is retried, and works once a point arrives"
+    ) from failure
 
 
 # How far ahead of now a stored point may be stamped and still be believed. Clock skew
@@ -877,13 +931,19 @@ def read_input(session, settings, spec, settings_file=None, now=None):
         forecast = forecast_field_parts(handler, field)
         lead = None if forecast is None else forecast[1]
         seen = handler_points(session, settings, handler, field, now, depth, lead)
-        if lead is None:
-            reading = _current_reading(session, settings, handler, spec, seen, trigger, settings_file, now, depth)
-        else:
-            # **Never fetched live.** A control acts only on what the installation collects,
-            # so everything it acted on is in the history and can be read back; a stale
-            # forecast is the caller's to judge from its age, like any other old reading.
-            reading = _require(seen[0] if seen else None, source, field, "InfluxDB holds no forecast point for it")
+        try:
+            if lead is None:
+                reading = _current_reading(session, settings, handler, spec, seen, trigger, settings_file, now, depth)
+            else:
+                # **Never fetched live.** A control acts only on what the installation
+                # collects, so everything it acted on is in the history and can be read back;
+                # a stale forecast is the caller's to judge from its age, like any other.
+                reading = _require(seen[0] if seen else None, source, field, "InfluxDB holds no forecast point for it")
+        except SourceConnectionError as exc:
+            if not seen:
+                # No point at all: a source that is down, or a field that does not exist.
+                _refuse_never_written(session, settings, handler, field, lead, exc)
+            raise
     return _difference(reading, seen, source, field) if difference else reading
 
 

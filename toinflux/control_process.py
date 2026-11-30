@@ -40,7 +40,7 @@ from toinflux.controls import (
     load_control,
     validate_control,
 )
-from toinflux.exceptions import ConfigError, SourceConnectionError, ToolParamError
+from toinflux.exceptions import ConfigError, NeverWrittenError, SourceConnectionError, ToolParamError
 from toinflux.gating import DeviceGuard, Gate, commands_for, static_full_scale
 from toinflux.general import (
     RepeatingProblem,
@@ -77,9 +77,10 @@ def gather(document, settings, session, settings_file=None, now=None, fallbacks=
     point, a source that cannot be reached, a difference short of two points, a value that is
     not finite: each would otherwise send the devices to their safe state, so every input a
     control adds would be another way to stop it. The author's value is used instead, chosen
-    to err safe for their devices. A configuration fault is never covered - a misspelt field
-    given a fallback would be hidden for ever - and the store refuses a fallback on anything
-    ``pid.input`` reads.
+    to err safe for their devices. A configuration fault is never covered, and nor is a field
+    its measurement has never held (``NeverWrittenError``), which is most likely misspelt: a
+    fallback would hide that for ever. The store refuses a fallback on anything ``pid.input``
+    reads.
 
     Args:
         document (dict): the control document
@@ -115,6 +116,9 @@ def gather(document, settings, session, settings_file=None, now=None, fallbacks=
             continue
         try:
             bindings[name] = _usable_reading(name, spec, settings, session, settings_file, now)
+        except NeverWrittenError:
+            # A field never written is most likely misspelt; a fallback would hide that.
+            raise
         except (RuleEvaluationError, SourceConnectionError) as exc:
             if "fallback" not in spec:
                 raise

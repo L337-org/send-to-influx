@@ -50,6 +50,31 @@ from toinflux.inputs import (
 )
 
 
+class _EveryField(dict):
+    """A field-type map that has every field: the ordinary case, where a field has been written."""
+
+    def __contains__(self, key):
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _fields_have_been_written(monkeypatch):
+    """Let a read that finds no point see its field as one that exists, unless a test says not.
+
+    The never-written check asks InfluxDB, which these tests do not run; most of them are
+    about something else and want the original "no point" failure. The cache of fields
+    known to exist is module state, so it is emptied for each test.
+    """
+    from toinflux.influx import MeasurementKeys
+    import toinflux.inputs
+
+    toinflux.inputs._WRITTEN_FIELDS.clear()
+    monkeypatch.setattr(
+        "toinflux.inputs.discover_measurement_keys",
+        lambda *a, **k: MeasurementKeys(field_types=_EveryField(), tag_keys=frozenset()),
+    )
+
+
 def _listed(reading):
     """Return a stored read as ``handler_points`` gives it: newest first, empty for none."""
     return [] if reading is None else [reading]
@@ -1555,3 +1580,73 @@ class TestAForecastInput:
         self._stored(monkeypatch, float("nan"))
         with pytest.raises(SourceConnectionError, match="no forecast point"):
             read_input(None, SETTINGS, FORECAST, now=100_000.0)
+
+
+class TestAFieldNeverWritten:
+    """No point at all is either a source that is down or a field that does not exist; the
+    measurement's field keys tell them apart, and only the first is covered by a fallback."""
+
+    def _reading_with_keys(self, monkeypatch, keys, calls=None):
+        from toinflux.influx import MeasurementKeys
+
+        def discover(session, influx, db, measurement):
+            if calls is not None:
+                calls.append((db, measurement))
+            if isinstance(keys, Exception):
+                raise keys
+            return MeasurementKeys(field_types={key: "float" for key in keys}, tag_keys=frozenset())
+
+        handler = _handler(live=False)
+        handler.MCP_MEASUREMENT = None
+        handler.source = "hue"
+        handler.source_settings = {"db": "hue_db", "timeout": 5}
+        monkeypatch.setattr("toinflux.inputs.discover_measurement_keys", discover)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: [])
+        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        return {"source": "hue", "field": "solar_surplas", "max_age": 900}
+
+    def test_one_the_measurement_never_held_is_refused_as_probably_misspelt(self, monkeypatch):
+        from toinflux.exceptions import NeverWrittenError
+
+        spec = self._reading_with_keys(monkeypatch, ["solar_surplus"])
+        with pytest.raises(NeverWrittenError) as raised:
+            read_input(None, SETTINGS, spec)
+        message = str(raised.value)
+        assert "'solar_surplas' has never been written to 'hue' in 'hue_db'" in message
+        assert "probably misspelt" in message and "A fallback does not cover this" in message
+        assert isinstance(raised.value.__cause__, SourceConnectionError), "why there was no value is kept"
+
+    def test_one_that_exists_keeps_the_ordinary_failure(self, monkeypatch):
+        from toinflux.exceptions import NeverWrittenError
+
+        spec = self._reading_with_keys(monkeypatch, ["solar_surplas"])
+        with pytest.raises(SourceConnectionError) as raised:
+            read_input(None, SETTINGS, spec)
+        assert not isinstance(raised.value, NeverWrittenError)
+        assert "no value available for 'solar_surplas'" in str(raised.value)
+
+    def test_a_field_known_to_exist_is_not_asked_about_again(self, monkeypatch):
+        calls = []
+        spec = self._reading_with_keys(monkeypatch, ["solar_surplas"], calls)
+        for _ in range(3):
+            with pytest.raises(SourceConnectionError):
+                read_input(None, SETTINGS, spec)
+        assert calls == [("hue_db", "hue")]
+
+    def test_keys_that_cannot_be_read_leave_the_input_unreadable_not_misspelt(self, monkeypatch):
+        """An InfluxDB outage is not evidence of a misspelling."""
+        from toinflux.exceptions import NeverWrittenError
+
+        spec = self._reading_with_keys(monkeypatch, SourceConnectionError("InfluxDB unreachable"))
+        with pytest.raises(SourceConnectionError) as raised:
+            read_input(None, SETTINGS, spec)
+        assert not isinstance(raised.value, NeverWrittenError)
+
+    def test_a_stale_point_is_never_asked_about(self, monkeypatch):
+        """A point exists, so the field exists: the check costs an ordinary cycle nothing."""
+        calls = []
+        spec = self._reading_with_keys(monkeypatch, [], calls)
+        old = InputReading(value=1.0, timestamp=0.0, age=99999.0, live=False)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: [old])
+        assert read_input(None, SETTINGS, spec) is old
+        assert calls == []

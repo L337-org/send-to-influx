@@ -40,6 +40,16 @@ class SourceConnectionError(ToInfluxError):
     """
 
 
+class NeverWrittenError(SourceConnectionError):
+    """A control input names a field its measurement has never held.
+
+    Most likely a misspelling, though it is also what a source looks like before its first
+    point lands. A ``SourceConnectionError``, so the cycle fails and is retried, which lets a
+    new source start working without a restart; a type of its own, so a control input's
+    ``fallback`` does not cover it, which would hide a misspelling for ever.
+    """
+
+
 class ToolParamError(ToInfluxError, ValueError):
     """An MCP tool was called with an invalid parameter.
 

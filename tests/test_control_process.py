@@ -18,6 +18,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import time
 
 import pytest
 import requests
@@ -1885,11 +1886,12 @@ class TestAFallback:
 
 
 @pytest.fixture
-def with_a_surplus(state_directory, monkeypatch):
-    """Yield a recorded control reading a solar surplus nothing collects, with a fallback.
+def with_a_surplus(state_directory, influx, monkeypatch):
+    """Yield a recorded control reading a solar surplus whose collector has stopped, with a fallback.
 
+    The surplus was written once, an hour ago, so the field exists and its reading is stale.
     The stub bridge answers commands but models no sensor read, so the live read that follows
-    an empty stored read is made to fail the way an unreachable bridge's does.
+    a stale stored read is made to fail the way an unreachable bridge's does.
 
     Yields:
         ControlProcess: the control, closed afterwards
@@ -1900,6 +1902,8 @@ def with_a_surplus(state_directory, monkeypatch):
         raise SourceConnectionError("Hue bridge unreachable")
 
     monkeypatch.setattr(Hue, "get_data", unreachable)
+    influx.write_reading("solar_surplus", 1500.0, at=time.time() - 3600)
+    influx.frozen = True
     installation = state_directory
     installation.set_settings("controls", db="control_db")
     document = conservatory()
@@ -1916,7 +1920,7 @@ def with_a_surplus(state_directory, monkeypatch):
 
 class TestAFallbackInACycle:
     def test_the_cycle_runs_and_is_recorded_as_active(self, with_a_surplus, influx, bridge):
-        """Against the stub bridge and InfluxDB: nothing holds `solar_surplus`, so the read
+        """Against the stub bridge and InfluxDB: `solar_surplus` is an hour old, so the read
         fails for real, and the cycle acts on the fallback instead of going safe."""
         decision = with_a_surplus.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         assert decision is not None and decision.actuating
@@ -2052,3 +2056,33 @@ class TestAFailedCycleIsFollowedByTheStateItShouldBeIn:
         finally:
             process.guard.close()
             process.close()
+
+
+class TestAFieldNeverWritten:
+    """A field its measurement has never held is most likely misspelt, so no fallback covers it."""
+
+    def test_the_cycle_fails_safe_instead_of_running_on_the_fallback(
+        self, state_directory, influx, bridge, caplog, monkeypatch
+    ):
+        from toinflux.philipshue import Hue
+
+        def no_such_field(self):
+            # What a reachable bridge answers: its readings, none of them the misspelt one.
+            # The header is what the real get_data sets before the write-back uses it.
+            self.influx_header = "hue,host=stub "
+            return {"conservatory_temperature": 16.0}
+
+        monkeypatch.setattr(Hue, "get_data", no_such_field)
+        document = conservatory(safe_state="unenergised")
+        document["inputs"]["surplus"] = {"source": "hue", "field": "solar_surplas", "fallback": 0}
+        document["enable_when"] = "surplus >= 0"
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.ERROR):
+                assert process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep) is None
+        finally:
+            process.guard.close()
+            process.close()
+        assert "NeverWrittenError" in caplog.text and "'solar_surplas' has never been written" in caplog.text
+        assert bridge.energised() == {"far": False, "near": False}

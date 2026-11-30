@@ -104,3 +104,21 @@ def test_a_forecast_collected_hours_ago_reads_as_that_old(weather):
     reading = _read(settings_file, settings, {"source": "openmeteo", "field": "temperature_2m_forecast_4h"})
     assert reading.age == pytest.approx(now + 4 * 3600 - slot, abs=5)
     assert reading.age > 2 * 3600
+
+
+def test_a_field_never_written_is_told_apart_from_one_with_no_recent_point(weather, monkeypatch):
+    """Key discovery against the real server: a field written once, long ago, exists; a
+    misspelling of it does not, and only that one is refused as probably misspelt."""
+    from toinflux.exceptions import NeverWrittenError
+
+    def unreachable(self):
+        raise SourceConnectionError("Open-Meteo unreachable")
+
+    # With no stored point the read goes live first; this suite never reaches the real API.
+    monkeypatch.setattr(OpenMeteo, "get_data", unreachable)
+    settings_file, settings = weather
+    _write(settings_file, [(int(time.time()) - 30 * 86400, {"rain": 1.0})])
+    with pytest.raises(NeverWrittenError, match="'rian' has never been written to 'weather'"):
+        _read(settings_file, settings, {"source": "openmeteo", "field": "rian", "max_age": FRESH})
+    reading = _read(settings_file, settings, {"source": "openmeteo", "field": "rain", "max_age": 999999999})
+    assert reading.value == 1.0

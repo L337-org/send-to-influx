@@ -424,7 +424,11 @@ looked like Python but bound differently would be worse than one that looked not
   **not** decide what gets fetched: `gather()` reads every input the document declares, whether a
   rule mentions it or not, so an input no rule reads is still fetched and a stale one fails the
   whole cycle - unless it has a `fallback`, which `gather()` substitutes for a
-  `RuleEvaluationError` or `SourceConnectionError` and never for a `ConfigError`. A `clock` input
+  `RuleEvaluationError` or `SourceConnectionError` and never for a `ConfigError` or a
+  `NeverWrittenError`. The second is raised by `inputs.read_input()` where a read found no point
+  at all and the measurement's field keys do not include the field - most likely a misspelling,
+  so a fallback must not hide it. It subclasses `SourceConnectionError`, so the cycle fails and
+  is retried rather than the control stopping. A `clock` input
   is answered in `gather()` from `schedule.clock_reading()`; a forecast field and a `difference`
   are read in `inputs.read_input()`, the forecast never live. A `Rule.referenced` set existed for a while and nothing ever read it; it was removed
   rather than left looking load-bearing.
