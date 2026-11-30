@@ -13,6 +13,18 @@ pytest_plugins = ["tests.harness.fixtures"]
 
 
 @pytest.fixture(autouse=True)
+def _forget_written_fields():
+    """Empty the module cache of fields known to have been written, before every test.
+
+    Module state, so without this a field one test writes is "known" to the next one in the
+    same worker, and a test expecting it to be never written passes or fails by test order.
+    """
+    from toinflux import inputs
+
+    inputs._WRITTEN_FIELDS.clear()
+
+
+@pytest.fixture(autouse=True)
 def _influx_writer(tmp_path, monkeypatch):
     """Give every test a writer of its own: inline, with its spool in the test's directory.
 

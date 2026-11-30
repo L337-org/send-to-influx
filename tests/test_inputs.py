@@ -62,13 +62,10 @@ def _fields_have_been_written(monkeypatch):
     """Let a read that finds no point see its field as one that exists, unless a test says not.
 
     The never-written check asks InfluxDB, which these tests do not run; most of them are
-    about something else and want the original "no point" failure. The cache of fields
-    known to exist is module state, so it is emptied for each test.
+    about something else and want the original "no point" failure.
     """
     from toinflux.influx import MeasurementKeys
-    import toinflux.inputs
 
-    toinflux.inputs._WRITTEN_FIELDS.clear()
     monkeypatch.setattr(
         "toinflux.inputs.discover_measurement_keys",
         lambda *a, **k: MeasurementKeys(field_types=_EveryField(), tag_keys=frozenset()),
@@ -1633,14 +1630,17 @@ class TestAFieldNeverWritten:
                 read_input(None, SETTINGS, spec)
         assert calls == [("hue_db", "hue")]
 
-    def test_keys_that_cannot_be_read_leave_the_input_unreadable_not_misspelt(self, monkeypatch):
-        """An InfluxDB outage is not evidence of a misspelling."""
+    def test_keys_that_cannot_be_read_leave_the_input_unreadable_not_misspelt(self, monkeypatch, caplog):
+        """An InfluxDB outage is not evidence of a misspelling, and the read's own failure is
+        the one reported."""
         from toinflux.exceptions import NeverWrittenError
 
         spec = self._reading_with_keys(monkeypatch, SourceConnectionError("InfluxDB unreachable"))
-        with pytest.raises(SourceConnectionError) as raised:
+        with caplog.at_level(logging.WARNING), pytest.raises(SourceConnectionError) as raised:
             read_input(None, SETTINGS, spec)
         assert not isinstance(raised.value, NeverWrittenError)
+        assert "no value available for 'solar_surplas'" in str(raised.value)
+        assert "Could not check whether 'solar_surplas' has ever been written" in caplog.text
 
     def test_a_stale_point_is_never_asked_about(self, monkeypatch):
         """A point exists, so the field exists: the check costs an ordinary cycle nothing."""

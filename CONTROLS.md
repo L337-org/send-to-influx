@@ -161,8 +161,8 @@ Choose the value that errs safe for the devices: a cold outside temperature for 
 frost pump, a hot one for a cooler, no surplus for a solar diverter, not charging for a car.
 
 * **It covers an unusable reading**: one older than `max_age` even after a live fetch, no
-  point at all, a source that cannot be reached, a `difference` with fewer than two points,
-  and a value that is not a finite number. The cycle then runs normally on the fallback.
+  point at all for a field that has been written before, a source that cannot be reached, a
+  `difference` with fewer than two points, and a value that is not a finite number. The cycle then runs normally on the fallback.
 * **It never covers a configuration fault**, which still stops the control, **nor a misspelt
   field**, which a fallback would hide for ever. Where an input has no point at all, the control
   asks InfluxDB whether its measurement has ever held that field. If it never has, the cycle

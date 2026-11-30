@@ -532,14 +532,29 @@ def _refuse_never_written(session, settings, handler, field, lead_hours, failure
 
     Raises:
         NeverWrittenError: where the measurement has never held the field
-        SourceConnectionError: where the field keys could not be read; the caller then
-            treats the input as unreadable, as it would have without this check
+
+    Note:
+        Where the field keys cannot be read, that is logged and this returns, so the caller
+        re-raises ``failure`` - why the read itself had no value - rather than the lookup's
+        error, and the input is treated as unreadable, as it would have been without this.
     """
     measurement = _measurement(handler, lead_hours)
     db = resolve_db(handler.source_settings, settings["influx"])
     if (db, measurement, field) in _WRITTEN_FIELDS:
         return
-    keys = discover_measurement_keys(session, settings["influx"], db, measurement)
+    try:
+        keys = discover_measurement_keys(session, settings["influx"], db, measurement)
+    except SourceConnectionError as exc:
+        # Tolerated: not knowing is not evidence of a misspelling, and the read's own failure
+        # is the one to report. Said here because nothing else will say it.
+        logging.warning(
+            "Could not check whether %r has ever been written to %r in %r: %s",
+            field,
+            measurement,
+            db,
+            render_external(exc),
+        )
+        return
     if field in keys.field_types:
         _WRITTEN_FIELDS.add((db, measurement, field))
         return
