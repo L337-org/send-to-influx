@@ -162,10 +162,11 @@ frost pump, a hot one for a cooler, no surplus for a solar diverter, not chargin
 
 * **It covers an unusable reading**: one older than `max_age` even after a live fetch, no
   point at all for a field that has been written before, a source that cannot be reached, a
-  `difference` with fewer than two points, and a value that is not a finite number. The cycle then runs normally on the fallback.
+  `difference` with fewer than two points, and a value that is not a finite number. The
+  cycle then runs normally on the fallback.
 * **It never covers a configuration fault**, which still stops the control, **nor a misspelt
-  field**, which a fallback would hide for ever. Where an input has no point at all, the control
-  asks InfluxDB whether its measurement has ever held that field. If it never has, the cycle
+  field**, which a fallback would hide for ever. Where an input has no point at all, the
+  control asks InfluxDB whether its measurement has ever held that field. If it never has, the cycle
   fails and the devices go to their `safe_state`, with an error naming the field as probably
   misspelt; the cycle is retried, so a new source starts working as soon as its first point
   arrives. Until then, on a fresh install, the control waits in its safe state.
