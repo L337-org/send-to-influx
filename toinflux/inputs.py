@@ -55,6 +55,7 @@ from toinflux.influx import (
     discover_measurement_keys,
     forecast_field_parts,
     build_latest_query,
+    build_range_query,
     resolve_db,
     run_query,
     single_series,
@@ -490,6 +491,52 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
                 live=False,
             )
         )
+    return points
+
+
+def history_points(session, settings, handler, field, start, end, limit):
+    """Return every stored point of an input's field between two times, oldest first.
+
+    Read from the same measurement and with the same producer filters as a control's own read
+    of that field, so a history read and a cycle's read cannot disagree about which series an
+    input means: a forecast field from the source's forecast measurement, an instanced source's
+    field from its one producer.
+
+    Args:
+        session (requests.Session): the session to query through
+        settings (dict): the whole parsed settings document
+        handler (DataHandler): the source's handler, already scoped to the instance
+        field (str): the field key to read
+        start (str): the first time to include, RFC3339
+        end (str): the last time to include, RFC3339
+        limit (int): the most points to return
+
+    Returns:
+        list: ``(unix seconds, value)`` tuples, oldest first. A row with no time or no value is
+        left out, so the list can be shorter than InfluxDB's answer
+
+    Raises:
+        SourceConnectionError: on a transport or parse failure
+        ConfigError: where the field name cannot go into a query, collides with the timestamp
+            column, or holds something other than a number
+    """
+    _refuse_reserved_field(field)
+    forecast = forecast_field_parts(handler, field)
+    measurement = _measurement(handler, None if forecast is None else forecast[1])
+    try:
+        query = build_range_query(measurement, _read_filters(handler), {field}, start, end, limit)
+    except ToolParamError as exc:
+        # The field came from a control document, as in handler_points.
+        raise ConfigError(f"control input names an unusable field: {render_external(exc)}") from exc
+    db = resolve_db(handler.source_settings, settings["influx"])
+    columns, values = single_series(run_query(session, settings["influx"], db, query))
+    index = {name: position for position, name in enumerate(columns)}
+    points = []
+    for row in values:
+        stamp, value = _cell(row, index, TIME_COLUMN), _cell(row, index, field)
+        if stamp is None or value is None or not math.isfinite(float(stamp)):
+            continue
+        points.append((float(stamp), _as_reading_value(value, handler.source, field)))
     return points
 
 

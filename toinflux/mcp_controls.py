@@ -279,6 +279,7 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
         return await anyio.to_thread.run_sync(_control_state_result, name, settings_file, supervisor)
 
     _register_device_summary(server, settings, settings_file)
+    _register_model_fit(server, settings, settings_file)
 
     @register_tool(
         server,
@@ -625,6 +626,104 @@ def _register_device_summary(server, settings, settings_file):
             set, or InfluxDB cannot be reached. Reads InfluxDB and changes nothing.
             """
             return await anyio.to_thread.run_sync(_control_devices_result, name, start, end, settings_file)
+
+
+def _register_model_fit(server, settings, settings_file):
+    """Register the tool that fits a model of a control's plant from its recorded history.
+
+    Registered under the read switch, and only where ``controls.db`` is set: the fit reads
+    nothing else, so without the record every call could only refuse.
+
+    Args:
+        server (MCPServer): the MCPServer instance
+        settings (dict): the parsed settings document
+        settings_file (str or None): the settings path the process was started with
+    """
+    from mcp.types import ToolAnnotations
+
+    import anyio
+
+    if record_destination(settings):
+
+        @register_tool(
+            server,
+            title="Fit Control Plant Model",
+            annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+        )
+        async def fit_control_model(  # noqa: DOC101,DOC103,DOC108,DOC201
+            name: str,
+            start: str = "-14d",
+            end: str = "now",
+            fields: list[str] | None = None,
+            extra_inputs: dict[str, dict] | None = None,
+        ) -> dict:
+            """Fit a model of how a control's reading responds to its devices and inputs, from
+            its recorded cycles, and measure how well it predicts.
+
+            Per hour: rate = model_constant + model_self * reading + sum(model_device_<device> *
+            output) + sum(model_input_<input> * value). Output is a switched device's share of
+            the cycle on (0 to 1), or a driven one's value. A positive device coefficient raises
+            the reading, a negative one lowers it; `rungs` gives each rung's rate. The returned
+            `parameters` go in the control's `parameters`; nothing is written.
+
+            `fields`: declared input names to fit against; default every input except the
+            clock and what `pid.input` reads. `extra_inputs`: name -> input declaration, for an
+            undeclared field. `start`/`end`: `now`, an offset such as `-14d`, or ISO 8601.
+
+            The last quarter is held out: `prediction` gives the one-step and free-run error
+            there, in the reading's units, beside a no-change baseline a useful model beats
+            by far. `evidence: false` in `terms` marks a term to drop.
+
+            Refuses, saying what is missing: `controls.db` unset, too few cycles that ran the
+            loop, a device or input that never varied or moved in step with another, an input
+            with no history. Raw cycles: `query_history`; device shares: `get_control_devices`.
+            Reads InfluxDB and changes nothing.
+            """
+            return await anyio.to_thread.run_sync(
+                _fit_model_result, name, start, end, fields, extra_inputs, settings_file
+            )
+
+
+def _fit_model_result(name, start, end, fields=None, extra_inputs=None, settings_file=None):
+    """Fit a control's plant model over a period, off the event loop.
+
+    Args:
+        name (str): the control
+        start (str): the period's start, as ``parse_time_bound`` reads it
+        end (str): the period's end
+        fields (list or None): declared input names to fit against, or None for the default
+        extra_inputs (dict or None): name -> input declaration for undeclared fields
+        settings_file (str or None): the settings path the process was started with
+
+    Returns:
+        dict: the fit, with the control and the period it covers
+
+    Raises:
+        ToolParamError: the name or period is invalid, or the history cannot support a fit
+        ConfigError: the control does not exist or its document cannot be read
+    """
+    from toinflux.mcp_read import _rfc3339, parse_time_bound
+    from toinflux.plant_model import fit_control_model
+
+    try:
+        require_valid_control_name(name)
+    except ConfigError as exc:
+        raise ToolParamError(render_external(exc)) from exc
+    settings = load_settings(settings_file)
+    if not record_destination(settings):
+        # Also refused at registration; this is for a settings file edited since startup.
+        raise ToolParamError(f"no control's history is recorded: set {RECORD_SOURCE}.db in the settings to keep it")
+    if extra_inputs is not None and not isinstance(extra_inputs, dict):
+        raise ToolParamError(f"extra_inputs must map a name to an input declaration, got {extra_inputs!r}")
+    document = load_control(name, settings_file)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    start_at, end_at = parse_time_bound(start, now=now), parse_time_bound(end, now=now)
+    if start_at >= end_at:
+        raise ToolParamError(f"start ({_rfc3339(start_at)}) must be before end ({_rfc3339(end_at)})")
+    result = fit_control_model(
+        name, document, settings, settings_file, start_at.timestamp(), end_at.timestamp(), fields, extra_inputs
+    )
+    return {"control": name, "start": _rfc3339(start_at), "end": _rfc3339(end_at), **result}
 
 
 def _control_devices_result(name, start, end, settings_file=None):

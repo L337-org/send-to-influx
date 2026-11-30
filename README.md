@@ -943,14 +943,16 @@ a child that was killed or lost power did not get the chance.
 **Each control's PID history can be kept for tuning.** Set `controls.db`, as for any source, and
 every cycle writes its input, setpoint, demand and P, I and D terms to the `control` measurement,
 readable through the MCP read tools as source `controls`, and what each device was commanded to the
-`control_device` measurement, which `get_control_devices` summarises. CONTROLS.md says what each
-field means and how to read it.
+`control_device` measurement, which `get_control_devices` summarises. From the same history,
+`fit_control_model` fits a model of how the controlled reading responds to each device and to the
+other inputs, and says how well it predicts. CONTROLS.md says what each field means and how to read
+it.
 
 **[CONTROLS.md](CONTROLS.md) is the reference**: the document format key by key, the rule language
 and the things about it that bite, safe states and the active period, the stage ladder, a worked
-example, recording the PID history, and what `--check-config` checks. The same reference is
-available at runtime from the `get_control_schema` MCP tool, built from the same constants, so a
-connected model composing a control is not guessing.
+example, recording the PID history, fitting a model of the plant, and what `--check-config` checks.
+The same reference is available at runtime from the `get_control_schema` MCP tool, built from the
+same constants, so a connected model composing a control is not guessing.
 
 Usage
 -----

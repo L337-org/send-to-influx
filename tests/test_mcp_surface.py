@@ -82,6 +82,8 @@ SIBLINGS = {
     "get_control_state": {"get_control", "list_controls"},
     # The two it is confused with: the loop's own history, and what the device is doing now.
     "get_control_devices": {"get_control_state", "query_history", "get_current_state"},
+    # Read from the same history as both of these, which return it raw where this fits it.
+    "fit_control_model": {"query_history", "get_control_devices"},
     # A write tool's confusable neighbours are the other ways to change the same control.
     # The narrow one is named from the broad one deliberately: rewriting a whole document
     # to switch a control off is how a misremembered stage ladder reaches the heaters.
@@ -119,6 +121,9 @@ NON_TOOL_IDENTIFIERS = {
     "panel_type",
     "value_mappings",
     "avoid_aggregations",
+    # The fitted model's parameter names and the fit's own arguments and result keys.
+    "model_self",
+    "extra_inputs",
 }
 
 # Words that describe how a call fails. A description mentioning none of them is
@@ -205,11 +210,17 @@ WRITE_EFFECT_PHRASES = {
 # keep a device still and it moved anyway, which is the thing worth finding. The pointer is
 # for an agent reading the controls history, which otherwise never learns the summary exists.
 # A deliberate choice of less friction for the tuning agent over the bytes.
-MAX_TOOL_BYTES = 20_950
+# **Raised 20,950 -> 22,200 (total 23,800 -> 25,100) for `fit_control_model`.** A model of the
+# plant cannot be read off any other tool: the history tools return the raw cycles, and turning
+# those into coefficients a planner can use, with an error measured on data the fit never saw,
+# is arithmetic a client would otherwise do by hand in context, without the held-out check. The
+# description carries the model's formula because the returned parameters mean nothing without
+# it; what the result keys mean is in CONTROLS.md.
+MAX_TOOL_BYTES = 22_200
 MAX_SINGLE_TOOL_BYTES = 2_100
 MAX_PROMPT_BYTES = 600
 MAX_BYTES_PER_RESOURCE = 400
-MAX_TOTAL_BYTES = 23_800
+MAX_TOTAL_BYTES = 25_100
 
 SETTINGS = {
     "sources": ["hue", "speedtest"],

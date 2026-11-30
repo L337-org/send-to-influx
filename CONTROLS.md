@@ -1152,6 +1152,174 @@ Start low. Too low costs settling time, which is what having no starting output 
 overshoots the setpoint before the loop can take it back. `get_control_state` reports which
 start a control actually used, and the log says so once each time it starts afresh.
 
+Fitting a model of the plant
+----------------------------
+
+A control's recorded history says how its reading responds to its devices and to whatever else
+moves it. The `fit_control_model` MCP tool reads that history and fits a model of it: numbers to
+check a plant is predictable at all, to choose a `starting_output`, and to give a planner
+something based on evidence rather than guesses. It needs `controls.db`, and it reads only: it
+proposes values, and you approve them by putting them in the document yourself.
+
+### The model
+
+How fast the reading changes, in its own units per hour:
+
+```
+rate = model_constant
+     + model_self * reading
+     + model_device_<device> * output of that device     (one term per device)
+     + model_input_<input> * value of that input         (one term per input fitted)
+```
+
+* **A device's output** is the share of the cycle it was on, 0 to 1, for a switched device, and
+  the value it was set to, on its `parameter`'s scale, for a driven one. So a device coefficient
+  is how fast that device moves the reading at full output: positive where it raises the reading
+  (a heater, a humidifier), negative where it lowers it (a cooler, a fridge's compressor, a
+  dehumidifier). Nothing assumes which: the sign comes from the history.
+* **`model_self`** is how the rate depends on the reading itself. Negative means the reading
+  settles toward a balance, as a room drifts toward the temperature outside; the result's
+  `time_constant_hours`, `-1 / model_self`, is roughly how long it takes to get most of the way
+  there.
+* **An input's coefficient** is its effect per unit. A loss toward the outside shows as a
+  positive `model_input_outside` of about the same size as a negative `model_self`.
+* **`model_constant`** is what is left over: heat from people, a fridge's own leak, an offset
+  between two sensors.
+
+One model per device rather than per rung, because a rung's level is a number on the author's
+own scale, not a measure of effect: on a ladder of the far heater at 500, the near one at 750 and
+both at 1000, the level is not proportional to the heat. The result's `rungs` adds the device
+terms up for each rung instead, so the effect of each rung on the rate is there to read.
+
+### Calling it
+
+| Argument | What it is |
+|---|---|
+| `name` | the control |
+| `start`, `end` | the period, `-14d` to `now` by default |
+| `fields` | declared input names to fit terms for; by default every declared input except the clock and whatever `pid.input` reads |
+| `extra_inputs` | name -> an input declaration (`source`, `field`, `instance`, `max_age`, `difference`) for a field the document does not declare |
+
+**What it reads.** Every pair of consecutive cycles that both ran the loop (`state` `active`),
+no further apart than one and a half times the first one's window, is one step. The reading at
+each end gives the rate; `control_device` gives each device's output over the step; and each
+input is read at the start of the step: the newest point at or before then, no older than the
+input's `max_age`, its change from the point before for a `difference` input, and the clock in
+the control's time zone. That is what the control saw, except for a forecast field: a cycle reads
+the newest forecast, for a lead time ahead, while the fit reads the forecast stamped for the step
+itself, which is the value a plan would use for it. A forecast input whose `max_age` is shorter
+than the forecast's slot spacing therefore loses steps in a fit. A step missing any of that is
+left out, and `skipped` says how many and why.
+
+The pid input is not a term: it is the reading being modelled. The clock is left out by default
+because minute of day is a sawtooth that a straight-line term only fits by accident; name it in
+`fields` to try it.
+
+### What comes back
+
+* **`parameters`**: the fitted values, named as they would sit in the control's `parameters`.
+* **`terms`**, one per parameter: its `coefficient` and `standard_error`; its `typical_effect`,
+  the coefficient times how much the term varied, in the reading's units per hour; its
+  `holdout_error_without`, the one-step error below with the model refitted without it; and
+  `evidence`, false where the coefficient is within two standard errors of zero.
+* **`prediction`**, measured on the last quarter of the period, which the fit never saw:
+  * `one_step_error` - the root mean square error, in the reading's units, of predicting each
+    cycle's reading from the one before, with `one_step_error_no_change` for predicting no
+    change at all;
+  * `free_run_error` - the same, but predicting each unbroken run from its first reading alone,
+    using the recorded outputs and inputs, with `free_run_error_no_change` and
+    `longest_free_run_hours`. This is the planner's question - where will the reading be in a
+    few hours - and the one to judge a model by: a one-step error is small on any slow plant.
+* **`rungs`**: each rung's `level` and its devices' combined effect on the rate.
+* **`samples`**, **`skipped`**, **`inputs`**: how many steps were fitted and held out, why
+  others were left out, and what each fitted input read.
+
+### Reading it
+
+* **A model worth using beats no change by a wide margin** in `free_run_error`. Where it does not,
+  something that moves the reading is missing from the fit, or the plant does not behave
+  linearly over the period.
+* **A term with `evidence: false`** and a `holdout_error_without` no worse than `one_step_error`
+  explains nothing: drop it and fit again.
+* **Check the signs against the plant.** A heater with a negative coefficient, or an outside
+  temperature that cools a room as it rises, is a fit to something else that moved with it -
+  two devices switched together, a sunny afternoon that is also a warm one. Fit a period where
+  they varied apart.
+* **Plants change with the seasons.** Fit again from recent history rather than trusting last
+  winter's numbers in summer.
+
+### Examples
+
+**A heated room**, with a heater, the outside temperature and solar radiation declared as
+inputs, fitted against both:
+
+```yaml
+parameters:
+  model_constant: 0.12
+  model_self: -0.21          # settles toward balance in about five hours
+  model_device_heater: 1.6   # degrees an hour at full output
+  model_input_outside: 0.19  # about -model_self: a loss toward the outside
+  model_input_solar: 0.004   # degrees an hour per W/m2
+```
+
+The values also give a `starting_output` for an ordinary PID: holding the setpoint needs a rate
+of zero, so the heater's share of the cycle is
+`-(model_constant + model_self*setpoint + model_input_outside*outside) / model_device_heater`,
+and on a one-device ladder whose top rung is level 1000, that share times 1000 is the level:
+
+```yaml
+pid:
+  starting_output: -1000 * (model_constant + model_self*setpoint + model_input_outside*outside) / model_device_heater
+```
+
+**A fridge**, whose compressor lowers the reading, against the room temperature and a door
+contact counter read as a `difference`, so a door opening in the cycle reads as one:
+
+```yaml
+parameters:
+  model_constant: -0.3
+  model_self: -0.08
+  model_device_compressor: -9.5   # negative: it cools
+  model_input_room: 0.08
+  model_input_door_opened: 0.6    # degrees an hour per opening
+```
+
+**A dehumidifier**, on a relative humidity reading, against the outside dew point named in
+`extra_inputs` because the control does not declare it:
+
+```yaml
+parameters:
+  model_constant: 1.1
+  model_self: -0.05
+  model_device_dehumidifier: -4.0   # negative: it dries
+  model_input_dew_outside: 0.4
+```
+
+The result notes that `dew_outside` is undeclared: declare it under `inputs` with that name
+before anything uses its term.
+
+### When it refuses
+
+Rather than return numbers the history cannot support, it refuses and says what is missing:
+
+* `controls.db` is not set, or the control recorded no cycles in the period;
+* too few usable steps: ten for each term to fit on, plus a quarter of the period, at least ten,
+  held back to measure the error on. The refusal says how many it needs, and why any steps were
+  left out, since a longer period does not help where an input is too sparse for its `max_age`;
+* a device or input that never varied, or moved in step with another, so its effect cannot be
+  told apart from theirs - the refusal names it;
+* an input with no history in the period;
+* a device in the record that the document no longer has, a device recorded switched that is now
+  driven or the other way round, one recorded on another `parameter` or on two, or a device the
+  record holds no points for: what acted on the reading then is not what the document describes
+  now, so choose a period after the edit;
+* more than 100,000 points of any one series: choose a shorter period.
+
+**Accepted limitations.** The model is first order and linear: a plant with a long delay, such
+as underfloor heating, or one whose effect depends on the reading, fits less well, and the
+prediction error says so. A device's output is its share of the cycle, not when in the cycle it
+was on.
+
 What is checked, and when
 -------------------------
 
@@ -1171,11 +1339,13 @@ capability a stage asks for. Those need the far end, and they fail that control 
 Reading them over MCP
 ---------------------
 
-With `controls.enabled` and the MCP server both on, five read-only tools appear:
+With `controls.enabled` and the MCP server both on, the read-only tools appear:
 `list_controls` (names, enabled, devices, cycle length, and whether each process is running),
 `get_control` (one document as stored), `get_control_state` (what a running control has since
 worked out), `get_control_devices` (each device's share of a period, from the recorded
-history, and offered only where `controls.db` is set) and `get_control_schema` (this format).
+history), `fit_control_model` (a model of the plant, fitted from the recorded history - see
+*Fitting a model of the plant*) and `get_control_schema` (this format). The two that read the
+history are offered only where `controls.db` is set.
 They are not behind any write flag: a control document holds no secrets, and being able to
 ask what is being controlled and whether it is running should not require granting the
 ability to change it.

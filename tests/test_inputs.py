@@ -1650,3 +1650,57 @@ class TestAFieldNeverWritten:
         monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: [old])
         assert read_input(None, SETTINGS, spec) is old
         assert calls == []
+
+
+class TestHistoryPoints:
+    """An input's history is read from where a cycle reads it: the same measurement and producer."""
+
+    def _read(self, monkeypatch, rows, field="temperature", forecast=False, columns=None):
+        from toinflux.inputs import history_points
+
+        seen = {}
+
+        def fake_build(measurement, filters, fields, start, end, limit, group_by_tags=()):
+            seen.update(measurement=measurement, filters=filters, fields=fields, start=start, end=end, limit=limit)
+            return "SELECT 1"
+
+        handler = _handler(instance_tag="host")
+        handler.source = "hue"
+        handler.instance = "bridge1"
+        handler.MCP_MEASUREMENT = "sky"
+        handler.FORECAST_HEADER = "sky_forecast,source=somewhere " if forecast else None
+        handler.mcp_tag_filters.return_value = {}
+        handler.source_settings = {"db": "x"}
+        monkeypatch.setattr("toinflux.inputs.build_range_query", fake_build)
+        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: (columns or ["time", field], rows))
+        return history_points(None, SETTINGS, handler, field, "A", "B", 7), seen
+
+    def test_points_come_back_oldest_first_as_numbers(self, monkeypatch):
+        points, seen = self._read(monkeypatch, [[100, 1], [200, True]])
+        assert points == [(100.0, 1.0), (200.0, 1.0)]
+        assert seen == {
+            "measurement": "sky",
+            "filters": {"host": "bridge1"},
+            "fields": {"temperature"},
+            "start": "A",
+            "end": "B",
+            "limit": 7,
+        }
+
+    def test_a_forecast_field_is_read_from_the_forecast_measurement(self, monkeypatch):
+        _, seen = self._read(monkeypatch, [], field="solar_forecast_4h", forecast=True)
+        assert seen["measurement"] == "sky_forecast"
+
+    def test_a_row_with_no_time_or_no_value_is_left_out(self, monkeypatch):
+        points, _ = self._read(monkeypatch, [[None, 1.0], [100, None], [float("nan"), 2.0], [200, 3.0]])
+        assert points == [(200.0, 3.0)]
+
+    def test_a_field_holding_a_string_is_a_configuration_fault(self, monkeypatch):
+        with pytest.raises(ConfigError, match="'temperature' of source 'hue' holds str"):
+            self._read(monkeypatch, [[100, "warm"]])
+
+    def test_a_field_named_time_is_refused_before_any_query(self, monkeypatch):
+        with pytest.raises(ConfigError, match="named 'time'"):
+            self._read(monkeypatch, [], field="time")

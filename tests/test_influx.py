@@ -525,3 +525,42 @@ class TestSendingAForecast:
             handler = DataHandler(source="hue")
         handler.send_forecast([(1, {"x": 1})])
         assert toinflux_writer.current().pending() == 0
+
+
+class TestBuildRangeQuery:
+    """A stretch of history, oldest first, bounded, with the same quoting as the point reads."""
+
+    def test_the_query_selects_the_fields_between_the_times_oldest_first(self):
+        from toinflux.influx import build_range_query
+
+        query = build_range_query("control", {"control": "conservatory"}, {"state", "input"}, "A", "B", 11)
+        assert query == (
+            'SELECT "input", "state" FROM "control" WHERE time >= \'A\' AND time <= \'B\' '
+            "AND \"control\" = 'conservatory' ORDER BY time ASC LIMIT 11"
+        )
+
+    def test_it_groups_by_every_tag_asked_for(self):
+        from toinflux.influx import build_range_query
+
+        query = build_range_query("control_device", {}, {"seconds"}, "A", "B", 1, group_by_tags=("device", "parameter"))
+        assert ' GROUP BY "device", "parameter" ORDER BY' in query
+
+    def test_a_tag_value_cannot_end_the_literal(self):
+        from toinflux.influx import build_range_query
+
+        query = build_range_query("control", {"control": "x' OR 1=1"}, {"input"}, "A", "B", 1)
+        assert "\"control\" = 'x\\' OR 1=1'" in query
+
+    @pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+    def test_a_limit_that_is_not_a_positive_integer_is_refused(self, limit):
+        from toinflux.influx import build_range_query
+
+        with pytest.raises(ValueError, match="limit must be a positive integer"):
+            build_range_query("control", {}, {"input"}, "A", "B", limit)
+
+    def test_a_field_name_with_a_control_character_is_refused(self):
+        from toinflux.exceptions import ToolParamError
+        from toinflux.influx import build_range_query
+
+        with pytest.raises(ToolParamError, match="invalid field name"):
+            build_range_query("control", {}, {"in\nput"}, "A", "B", 1)

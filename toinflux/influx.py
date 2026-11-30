@@ -894,6 +894,46 @@ def build_latest_query(measurement, tag_filters, fields, group_by_tag=None, limi
     return _build_single_point_query(measurement, tag_filters, fields, "DESC", group_by_tag, limit)
 
 
+def build_range_query(measurement, tag_filters, fields, start, end, limit, group_by_tags=()):
+    """Build an InfluxQL SELECT for every point of some fields between two times, oldest first.
+
+    For reading a stretch of history rather than one end of it, as fitting a model of a
+    control's plant does. The same validation and quoting as the single-point reads: the
+    measurement, fields and tag keys are charset-checked and double-quoted, tag values and the
+    two times are quoted string literals.
+
+    Args:
+        measurement (str): the InfluxDB measurement name
+        tag_filters (dict): tag key/value filters (may be empty)
+        fields (set): the field keys to select, non-empty. Sorted here, so the caller's
+            iteration order does not reach the query
+        start (str): the first time to include, RFC3339
+        end (str): the last time to include, RFC3339
+        limit (int): the most points to return; a caller wanting to know whether there were
+            more asks for one beyond what it will accept
+        group_by_tags (tuple): tag keys to split the result into one series per value of
+
+    Returns:
+        str: the InfluxQL query
+
+    Raises:
+        ValueError: ``limit`` is not a positive integer
+        ToolParamError: an identifier is not one InfluxQL can be given
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError(f"limit must be a positive integer, got {limit!r}")
+    _validate_identifier(measurement, "measurement")
+    select = ", ".join(_quote_identifier(_validate_identifier(f, "field")) for f in sorted(fields))
+    conditions = [f"time >= {_quote_string_literal(start)}", f"time <= {_quote_string_literal(end)}"]
+    for tag_key, tag_value in sorted(tag_filters.items()):
+        _validate_identifier(tag_key, "tag")
+        conditions.append(f"{_quote_identifier(tag_key)} = {_quote_string_literal(tag_value)}")
+    query = f"SELECT {select} FROM {_quote_identifier(measurement)} WHERE {' AND '.join(conditions)}"
+    if group_by_tags:
+        query += " GROUP BY " + ", ".join(_quote_identifier(_validate_identifier(t, "tag")) for t in group_by_tags)
+    return query + f" ORDER BY time ASC LIMIT {limit}"
+
+
 def build_edge_time_query(measurement, tag_filters, order, group_by_tag=None):
     """Build an InfluxQL SELECT for the timestamp at one end of a measurement's data.
 
