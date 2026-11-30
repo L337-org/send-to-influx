@@ -257,8 +257,33 @@ class TestRecoveringKnownValues:
 class TestRefusingWhatTheHistoryCannotSupport:
     def test_too_few_cycles_says_how_many_were_needed(self):
         _, samples = heater_history(steps=50)
-        with pytest.raises(ToolParamError, match=r"too few cycles to fit: 50 usable steps.*5 terms need at least 60"):
+        with pytest.raises(ToolParamError, match=r"too few cycles to fit: 50 usable steps.*5 terms need at least 66"):
             fit(samples, ["heater"], ["outside", "unrelated"])
+
+    @pytest.mark.parametrize("width", [2, 3, 4, 6, 10])
+    def test_the_minimum_quoted_is_the_minimum_accepted(self, width):
+        """The number a refusal quotes, and one fewer, either side of the line."""
+        from toinflux.plant_model import minimum_samples
+
+        _, samples = heater_history(steps=minimum_samples(width))
+        devices = ["heater"] if width >= 3 else []
+        fields = [f"x{n}" for n in range(width - 3)]
+        rng = random.Random(5)
+        widened = [
+            Sample(
+                s.time,
+                s.reading,
+                s.following,
+                s.seconds,
+                {name: s.outputs[name] for name in devices},
+                {name: rng.gauss(0, 1) for name in fields},
+                s.run,
+            )
+            for s in samples
+        ]
+        fit(widened, devices, fields)
+        with pytest.raises(ToolParamError, match=rf"{width} terms need at least {minimum_samples(width)} "):
+            fit(widened[:-1], devices, fields)
 
     def test_a_device_that_never_varied_is_named(self):
         _, samples = heater_history()
@@ -342,10 +367,14 @@ class TestChoosingFields:
         [
             ("outside", {"source": "openmeteo", "field": "x"}, "already declares"),
             ("2bad", {"source": "openmeteo", "field": "x"}, "letters, digits"),
-            ("solar", "openmeteo.x", "must be an input declaration"),
-            ("solar", {"source": "openmeteo"}, "'field' is required"),
+            ("solar", "openmeteo.x", r"extra_inputs\['solar'\]: must be a mapping"),
+            ("solar", {"source": "openmeteo"}, "field is required"),
             ("solar", {"source": "openmeteo", "field": "x", "fallback": 0}, "'fallback' is not an input key"),
-            ("now", {"source": "clock", "field": "hour"}, "the clock gives only"),
+            ("now", {"source": "clock", "field": "hour"}, "the 'clock' source has no field 'hour'"),
+            ("rising", {"source": "openmeteo", "field": "x", "difference": "true"}, "difference must be true or false"),
+            ("solar", {"source": "openmeteo", "field": "x", "instance": ""}, "instance: must be a non-empty name"),
+            ("solar", {"source": "openmeteo", "field": "x", "max_age": "1h"}, "max_age must be a positive number"),
+            ("solar", {"source": "openmeteo", "field": "x", "fuzz": 1}, "fuzz"),
         ],
     )
     def test_an_unusable_extra_input_is_refused(self, name, spec, message):
@@ -404,13 +433,16 @@ class FakeInflux:
         self.devices = devices
         self.histories = histories
         self.queries = []
+        #: device -> the parameter tag its points carry, as write_devices tags a driven
+        #: device; a switched device's points carry none, which a GROUP BY returns as "".
+        self.parameters = {}
 
     def run_query(self, _session, _settings, database, query):
         self.queries.append((database, query))
         if 'FROM "control_device"' in query:
             return [
                 QuerySeries(
-                    tags={"device": device, "parameter": ""},
+                    tags={"device": device, "parameter": self.parameters.get(device, "")},
                     columns=["time", "on_seconds", "seconds", "value"],
                     values=[[row[0], row[2], row[1], row[3]] for row in rows],
                 )
@@ -489,6 +521,7 @@ class TestFittingFromTheRecord:
         truth = PlantModel(constant=0.0, self_rate=-0.2, devices={"far": 1.0, "near": 0.02}, inputs={"outside": 0.2})
         record.cycles, record.devices, outside = recorded(truth, 1500, driven={"near"})
         record.histories = {"temperature_2m": outside}
+        record.parameters = {"near": "brightness_pct"}
         dimmed = document()
         dimmed["devices"]["near"]["parameter"] = "brightness_pct"
         monkeypatch.setattr(sys.modules[__name__], "document", lambda: dimmed)
@@ -626,6 +659,37 @@ class TestRefusingAHistoryThatIsNotOne:
         with pytest.raises(ToolParamError, match=r"'far' was recorded on 2 parameters"):
             run_fit(state_directory)
 
+    @pytest.mark.parametrize(
+        "recorded_as, declared, message",
+        [
+            ("color_temp", "brightness_pct", "recorded driven by 'color_temp' but the control now has it driven by"),
+            ("brightness_pct", None, "recorded driven by 'brightness_pct' but the control now has it switched"),
+            ("", "brightness_pct", "recorded switched but the control now has it driven by 'brightness_pct'"),
+        ],
+    )
+    def test_a_device_recorded_on_another_scale_is_refused(
+        self, record, state_directory, monkeypatch, recorded_as, declared, message
+    ):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        record.histories = {"temperature_2m": outside}
+        record.parameters = {"near": recorded_as}
+        edited = document()
+        if declared:
+            edited["devices"]["near"]["parameter"] = declared
+        monkeypatch.setattr(sys.modules[__name__], "document", lambda: edited)
+        with pytest.raises(ToolParamError, match=message):
+            run_fit(state_directory)
+
+    def test_a_refusal_for_too_few_steps_says_why_steps_were_left_out(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        # Weather only for the first hour: every later step has no reading of it.
+        record.histories = {"temperature_2m": outside[:6]}
+        with pytest.raises(
+            ToolParamError,
+            match=r"too few cycles.*fewer fields; steps left out of the period: \d+ with no reading of input 'outside'",
+        ):
+            run_fit(state_directory)
+
     def test_more_points_than_one_call_reads_is_refused(self, record, state_directory, monkeypatch):
         record.cycles = [[k, 10.0, "active"] for k in range(MAX_HISTORY_POINTS + 1)]
         with pytest.raises(ToolParamError, match=r"more than 100000 points of the cycles of control 'conservatory'"):
@@ -640,3 +704,18 @@ class TestRefusingAHistoryThatIsNotOne:
             fit_control_model(
                 "conservatory", document, load_settings(state_directory.settings_file), None, 0, 1, ["outside"]
             )
+
+
+class TestTheModuleStandsAlone:
+    def test_importing_it_loads_nothing_from_the_mcp_layer(self):
+        """A control process steps the model with the MCP SDK absent. Imported in a fresh
+        interpreter, because this one has the MCP modules loaded by other tests already."""
+        import subprocess
+
+        script = (
+            "import sys, toinflux.plant_model\n"
+            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'toinflux.mcp'))))"
+        )
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "[]"

@@ -1582,20 +1582,51 @@ def validate_control_structure(name, document):
             errors.append(f"{key}: is required and has nothing under it")
 
     _check_scalars(name, document, errors)
-    inputs = _check_mapping_of(document, "inputs", errors, ("source", "field"), ("max_age",), INPUT_KEYS)
+    _check_inputs(document, errors)
     devices = _check_mapping_of(
         document, "devices", errors, ("source", "device"), ("min_transition_seconds",), DEVICE_KEYS
     )
     _check_no_name_is_both_an_input_and_a_parameter(document, errors)
     _check_no_name_is_reserved(document, errors)
-    _check_instances_are_names("inputs", inputs, errors)
-    _check_clock_inputs(inputs, errors)
-    _check_input_options(inputs, errors)
     _check_instances_are_names("devices", devices, errors)
     _check_one_key_per_actuator(document, devices, errors)
     _check_pid(document, errors)
     _check_stages(document, devices, errors)
     _check_active_period(document, errors)
+    return errors
+
+
+def _check_inputs(document, errors):
+    """Check every declaration in a document's ``inputs`` section.
+
+    Args:
+        document (dict): the document, or anything holding an ``inputs`` mapping
+        errors (list): appended to with any problems found
+
+    Returns:
+        dict: the section, or an empty mapping when it was missing or the wrong shape
+    """
+    inputs = _check_mapping_of(document, "inputs", errors, ("source", "field"), ("max_age",), INPUT_KEYS)
+    _check_instances_are_names("inputs", inputs, errors)
+    _check_clock_inputs(inputs, errors)
+    _check_input_options(inputs, errors)
+    return inputs
+
+
+def input_problems(inputs):
+    """Return every problem with some input declarations, checked as the store checks them.
+
+    For declarations that arrive outside a control document, such as the extra fields a model
+    fit is asked to read, so they are held to exactly what a declared input is.
+
+    Args:
+        inputs (dict): name -> input declaration
+
+    Returns:
+        list: human-readable problems, empty where every declaration is usable
+    """
+    errors: list = []
+    _check_inputs({"inputs": inputs}, errors)
     return errors
 
 

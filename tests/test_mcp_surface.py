@@ -210,13 +210,12 @@ WRITE_EFFECT_PHRASES = {
 # keep a device still and it moved anyway, which is the thing worth finding. The pointer is
 # for an agent reading the controls history, which otherwise never learns the summary exists.
 # A deliberate choice of less friction for the tuning agent over the bytes.
-# **Raised 20,950 -> 22,200 (total 23,800 -> 25,100) for `fit_control_model`**, at 1,287
-# bytes. A model of the plant cannot be read off any other tool: the history tools return the
-# raw cycles, and turning those into coefficients a planner can use, with an error measured
-# on data the fit never saw, is arithmetic a client would otherwise do by hand in context,
-# without the held-out check. The description carries the model's formula because the
-# returned parameters mean nothing without it, and it was cut from 1,871 bytes by moving
-# what the result keys mean into CONTROLS.md.
+# **Raised 20,950 -> 22,200 (total 23,800 -> 25,100) for `fit_control_model`.** A model of the
+# plant cannot be read off any other tool: the history tools return the raw cycles, and turning
+# those into coefficients a planner can use, with an error measured on data the fit never saw,
+# is arithmetic a client would otherwise do by hand in context, without the held-out check. The
+# description carries the model's formula because the returned parameters mean nothing without
+# it; what the result keys mean is in CONTROLS.md.
 MAX_TOOL_BYTES = 22_200
 MAX_SINGLE_TOOL_BYTES = 2_100
 MAX_PROMPT_BYTES = 600

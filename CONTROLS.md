@@ -1203,10 +1203,13 @@ terms up for each rung instead, so the effect of each rung on the rate is there 
 **What it reads.** Every pair of consecutive cycles that both ran the loop (`state` `active`),
 no further apart than one and a half times the first one's window, is one step. The reading at
 each end gives the rate; `control_device` gives each device's output over the step; and each
-input is read as the control would have seen it at the start of the step - the newest point at
-or before then, no older than the input's `max_age`, its change from the point before for a
-`difference` input, the forecast stamped for that time for a forecast field, and the clock in the
-control's time zone. A step missing any of that is left out, and `skipped` says how many and why.
+input is read at the start of the step: the newest point at or before then, no older than the
+input's `max_age`, its change from the point before for a `difference` input, and the clock in
+the control's time zone. That is what the control saw, except for a forecast field: a cycle reads
+the newest forecast, for a lead time ahead, while the fit reads the forecast stamped for the step
+itself, which is the value a plan would use for it. A forecast input whose `max_age` is shorter
+than the forecast's slot spacing therefore loses steps in a fit. A step missing any of that is
+left out, and `skipped` says how many and why.
 
 The pid input is not a term: it is the reading being modelled. The clock is left out by default
 because minute of day is a sawtooth that a straight-line term only fits by accident; name it in
@@ -1300,13 +1303,16 @@ before anything uses its term.
 Rather than return numbers the history cannot support, it refuses and says what is missing:
 
 * `controls.db` is not set, or the control recorded no cycles in the period;
-* fewer usable steps than ten for each term plus ten to measure the error on;
+* too few usable steps: ten for each term to fit on, plus a quarter of the period, at least ten,
+  held back to measure the error on. The refusal says how many it needs, and why any steps were
+  left out, since a longer period does not help where an input is too sparse for its `max_age`;
 * a device or input that never varied, or moved in step with another, so its effect cannot be
   told apart from theirs - the refusal names it;
 * an input with no history in the period;
-* a device in the record that the document no longer has, a device recorded on two
-  `parameter`s, or a device the record holds no points for: what acted on the reading then is not
-  what the document describes now, so choose a period after the edit;
+* a device in the record that the document no longer has, a device recorded switched that is now
+  driven or the other way round, one recorded on another `parameter` or on two, or a device the
+  record holds no points for: what acted on the reading then is not what the document describes
+  now, so choose a period after the edit;
 * more than 100,000 points of any one series: choose a shorter period.
 
 **Accepted limitations.** The model is first order and linear: a plant with a long delay, such
@@ -1333,7 +1339,7 @@ capability a stage asks for. Those need the far end, and they fail that control 
 Reading them over MCP
 ---------------------
 
-With `controls.enabled` and the MCP server both on, six read-only tools appear:
+With `controls.enabled` and the MCP server both on, the read-only tools appear:
 `list_controls` (names, enabled, devices, cycle length, and whether each process is running),
 `get_control` (one document as stored), `get_control_state` (what a running control has since
 worked out), `get_control_devices` (each device's share of a period, from the recorded

@@ -44,9 +44,9 @@ from toinflux.control_record import (
     ControlRecord,
     record_destination,
 )
-from toinflux.controls import CLOCK_FIELDS, CLOCK_INPUT_KEYS, INPUT_KEYS, is_clock_input, parameter_devices
+from toinflux.controls import input_problems, is_clock_input, parameter_devices
 from toinflux.exceptions import ToInfluxError, ToolParamError
-from toinflux.general import close_session, enabled_sources, render_values
+from toinflux.general import close_session, enabled_sources, render_external, render_values
 from toinflux.influx import build_range_query, run_query
 from toinflux.inputs import history_points, input_max_age, source_handler
 from toinflux.rules import RuleSyntaxError, parse_rule
@@ -462,6 +462,36 @@ def _describe_term(kind, name):
     return f"{kind} {name!r}"
 
 
+def _held_out(count):
+    """Return how many of the last steps are held back to measure the error on.
+
+    Args:
+        count (int): how many usable steps there are
+
+    Returns:
+        int: the number held out
+    """
+    return max(MIN_HOLDOUT, round(count * HOLDOUT_FRACTION))
+
+
+def minimum_samples(width):
+    """Return the fewest usable steps a fit of so many terms accepts.
+
+    Found by asking the same question :func:`fit` asks rather than by a formula beside it,
+    so the number a refusal quotes is the number that would have been accepted.
+
+    Args:
+        width (int): how many terms, the constant and the reading included
+
+    Returns:
+        int: the fewest steps
+    """
+    count = MIN_SAMPLES_PER_TERM * width
+    while count - _held_out(count) < MIN_SAMPLES_PER_TERM * width:
+        count += 1
+    return count
+
+
 def fit(samples, devices, inputs, stages=None, driven=None):
     """Fit the model to a control's history and measure how well it predicts.
 
@@ -492,13 +522,13 @@ def fit(samples, devices, inputs, stages=None, driven=None):
     """
     terms = _terms(devices, inputs)
     width = len(terms)
-    held = max(MIN_HOLDOUT, round(len(samples) * HOLDOUT_FRACTION))
-    needed = MIN_SAMPLES_PER_TERM * width + MIN_HOLDOUT
+    held = _held_out(len(samples))
     if len(samples) - held < MIN_SAMPLES_PER_TERM * width:
         raise ToolParamError(
             f"too few cycles to fit: {len(samples)} usable steps in the period, and {width} terms "
-            f"need at least {needed} ({MIN_SAMPLES_PER_TERM} a term to fit on, and {MIN_HOLDOUT} "
-            f"held back to measure the error on). Choose a longer period, or fewer fields"
+            f"need at least {minimum_samples(width)} ({MIN_SAMPLES_PER_TERM} a term to fit on, and "
+            f"a quarter of the period, at least {MIN_HOLDOUT}, held back to measure the error on). "
+            f"Choose a longer period, or fewer fields"
         )
     fitting, holdout = samples[:-held], samples[-held:]
     rows = [_row(sample, terms) for sample in fitting]
@@ -706,17 +736,14 @@ def _check_extra_input(name, spec, names) -> None:
         raise ToolParamError(f"{where}: a name must be letters, digits and underscores, not starting with a digit")
     if name in names:
         raise ToolParamError(f"{where}: the control already declares {name!r}; name it in fields instead")
-    if not isinstance(spec, dict):
-        raise ToolParamError(f"{where}: must be an input declaration, a mapping, got {type(spec).__name__}")
-    unknown = set(spec) - (INPUT_KEYS - {"fallback"})
-    if unknown:
-        raise ToolParamError(f"{where}: {render_values(sorted(unknown))} is not an input key a fit uses")
-    for key in ("source", "field"):
-        if not isinstance(spec.get(key), str) or not spec[key]:
-            raise ToolParamError(f"{where}: {key!r} is required and must be a string")
-    if is_clock_input(spec):
-        if spec["field"] not in CLOCK_FIELDS or set(spec) - CLOCK_INPUT_KEYS:
-            raise ToolParamError(f"{where}: the clock gives only {render_values(CLOCK_FIELDS)}, with no other keys")
+    if isinstance(spec, dict) and "fallback" in spec:
+        # A fit reads what was recorded; a value standing in for a missing reading has no
+        # place in it.
+        raise ToolParamError(f"{where}: 'fallback' is not an input key a fit uses")
+    problems = input_problems({name: spec})
+    if problems:
+        # The store names the section it checked; here the declarations came in extra_inputs.
+        raise ToolParamError("; ".join(problem.replace("inputs[", "extra_inputs[", 1) for problem in problems))
 
 
 def _check_term_names(devices, inputs) -> None:
@@ -814,7 +841,8 @@ def _device_outputs(series_list, devices, driven):
 
     Raises:
         ToolParamError: where the record holds a device the document does not, a device on
-            two scales, or no point for a device the document has
+            two scales or on another scale from the document's, or no point for a device the
+            document has
     """
     by_device = {}
     for series in series_list:
@@ -841,19 +869,48 @@ def _device_outputs(series_list, devices, driven):
                 f"so its output is on more than one scale. Choose a period after the edit"
             )
         series = series_group[0]
+        _refuse_another_scale(device, series.tags.get(PARAMETER_TAG) or None, driven.get(device))
         index = {column: position for position, column in enumerate(series.columns)}
         for row in series.values:
             stamp, seconds = _cell(row, index, "time"), _cell(row, index, "seconds")
             if stamp is None or not seconds:
                 continue
-            if device in driven:
-                output = _cell(row, index, "value")
-            else:
-                output = (_cell(row, index, "on_seconds") or 0) / seconds
+            output = _cell(row, index, "value" if device in driven else "on_seconds")
             if output is None:
                 continue
+            if device not in driven:
+                output = output / seconds
             cycles.setdefault(stamp, (float(seconds), {}))[1][device] = float(output)
     return cycles
+
+
+def _refuse_another_scale(device, recorded, declared) -> None:
+    """Refuse a device recorded on another scale from the one the document gives it now.
+
+    A driven device's points carry its ``parameter`` as a tag and a switched device's carry
+    none, so a record from before an edit that moved a device to another parameter, or between
+    switched and driven, says so. Fitted anyway, its coefficient would be on the old scale, or
+    every output would be missing and the refusal would blame the period's length.
+
+    Args:
+        device (str): the device
+        recorded (str or None): the parameter its points were recorded on, None for switched
+        declared (str or None): the parameter the document drives it by, None for switched
+
+    Raises:
+        ToolParamError: where the two differ
+    """
+    if recorded == declared:
+        return
+
+    def scale(parameter):
+        return "switched" if parameter is None else f"driven by {parameter!r}"
+
+    raise ToolParamError(
+        f"device {device!r} was recorded {scale(recorded)} but the control now has it {scale(declared)}: "
+        f"what acted on the reading then is not what the document describes now. Choose a period "
+        f"after the edit"
+    )
 
 
 class _FieldHistory:
@@ -1025,6 +1082,27 @@ def _step(first, second, outputs, device_count, histories, skipped):
     return float(stamp), float(reading), float(following), seconds, dict(window[1]), values
 
 
+def _describe_skipped(skipped):
+    """Return why steps were left out, as a refusal says it, or an empty string for none.
+
+    Args:
+        skipped (dict): from :func:`gather_samples`
+
+    Returns:
+        str: the reasons, with counts
+    """
+    reasons = []
+    if skipped["not_acting"]:
+        reasons.append(f"{skipped['not_acting']} beside a cycle that did not run the loop")
+    if skipped["gap"]:
+        reasons.append(f"{skipped['gap']} across a missed cycle")
+    if skipped["no_device_point"]:
+        reasons.append(f"{skipped['no_device_point']} with no device point")
+    for name, count in sorted(skipped["inputs"].items()):
+        reasons.append(f"{count} with no reading of input {name!r} within its max_age")
+    return "; ".join(reasons)
+
+
 def fit_control_model(name, document, settings, settings_file, start, end, fields=None, extra_inputs=None):
     """Fit a model of a control's plant from its own recorded history.
 
@@ -1054,13 +1132,21 @@ def fit_control_model(name, document, settings, settings_file, start, end, field
     devices = list(document.get("devices") or {})
     _check_term_names(devices, list(chosen))
     samples, skipped = gather_samples(document, name, settings, settings_file, start, end, chosen)
-    result = fit(
-        samples,
-        devices,
-        list(chosen),
-        stages=(document.get("output") or {}).get("stages"),
-        driven=parameter_devices(document.get("devices")),
-    )
+    try:
+        result = fit(
+            samples,
+            devices,
+            list(chosen),
+            stages=(document.get("output") or {}).get("stages"),
+            driven=parameter_devices(document.get("devices")),
+        )
+    except ToolParamError as exc:
+        left_out = _describe_skipped(skipped)
+        if not left_out:
+            raise
+        # Said with the refusal, because "choose a longer period" is the wrong advice where
+        # the steps were lost to an input too sparse for its max_age or a run of fail-safes.
+        raise ToolParamError(f"{render_external(exc)}; steps left out of the period: {left_out}") from exc
     result["inputs"] = {field: {k: v for k, v in spec.items() if k != "fallback"} for field, spec in chosen.items()}
     result["skipped"] = skipped
     undeclared = sorted(set(extra_inputs or {}))

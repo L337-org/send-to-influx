@@ -299,7 +299,7 @@ network-facing server.
 
 ## Control tools (`toinflux/mcp_controls.py`, `register_control_tools()`)
 
-Nine tools in two tiers behind two switches.
+The tools come in two tiers behind two switches.
 
 **`controls.enabled` registers the read tier**: `list_controls` for what is stored and what is
 running, `get_control` for one document as held on disk, `get_control_state` for what a running

@@ -165,6 +165,8 @@ keeps these names honest, and each guard's docstring carries the reasoning.
 - `tests/test_inputs.py::TestADisabledSourceIsNeverBuilt::test_no_control_module_builds_a_handler_any_other_way`
   - every handler a control uses comes from `inputs.source_handler`, which refuses a source
   left out of `sources:`
+- `tests/test_plant_model.py::TestTheModuleStandsAlone` - the plant model imports nothing from
+  the MCP layer, so a control process can step the model a fit produced
 - `tests/test_rules.py::TestTheLanguageHasNoWayOut` - a rule cannot reach an attribute, a
   string, an import or any call outside `FUNCTION_ARITY`
 
