@@ -351,6 +351,28 @@ class TestGathering:
                 with requests.Session() as session:
                     gather(conservatory(), installation.settings, session, settings_file=installation.settings_file)
 
+    def test_a_clock_input_reads_the_control_s_own_zone_and_touches_nothing(self, installation, influx):
+        """Built in: no query, no fetch, and no settings for it. A Tokyo control on a London
+        clock must still see Tokyo's time, so the zone is the document's, not the machine's."""
+        from zoneinfo import ZoneInfo
+
+        document = conservatory(timezone="Asia/Tokyo")
+        document["inputs"] = {
+            "time": {"source": "clock", "field": "minute_of_day"},
+            "weekday": {"source": "clock", "field": "day_of_week"},
+        }
+        document["pid"]["input"] = "time"
+        now = datetime.datetime(2026, 1, 18, 20, 30, tzinfo=datetime.timezone.utc).timestamp()
+        before = len(influx.contacts())
+        with requests.Session() as session:
+            bindings = gather(
+                document, installation.settings, session, settings_file=installation.settings_file, now=now
+            )
+        local = datetime.datetime.fromtimestamp(now, ZoneInfo("Asia/Tokyo"))
+        assert bindings["time"] == local.hour * 60 + local.minute == 330
+        assert bindings["weekday"] == local.isoweekday() == 1
+        assert len(influx.contacts()) == before
+
     def test_the_parameters_are_there_for_the_rules_to_read(self, installation):
         with requests.Session() as session:
             bindings = gather(conservatory(), installation.settings, session, settings_file=installation.settings_file)

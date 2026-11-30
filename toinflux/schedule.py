@@ -30,9 +30,9 @@ import re
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from toinflux.controls import CLOCK_TIME_PATTERN, SAFE_STATE_UNENERGISED, safe_state_problem
+from toinflux.controls import CLOCK_FIELDS, CLOCK_TIME_PATTERN, SAFE_STATE_UNENERGISED, safe_state_problem
 from toinflux.exceptions import ConfigError
-from toinflux.general import render_external
+from toinflux.general import render_external, render_values
 
 
 @dataclass(frozen=True)
@@ -169,6 +169,35 @@ def require_aware(moment) -> None:
     """
     if moment.tzinfo is None or moment.tzinfo.utcoffset(moment) is None:
         raise ConfigError("an active period needs an aware moment: a naive one names no instant to convert")
+
+
+def clock_reading(field, moment, zone):
+    """Return one of the clock input's fields at a moment, in a control's time zone.
+
+    Read the way :func:`is_inside` reads the active period - the moment converted to the
+    zone, then the wall-clock values taken from it - so a rule written over the clock and an
+    active period covering the same hours agree on both daylight-saving days: the minutes the
+    clocks skip never occur, and the ones they repeat occur twice.
+
+    Args:
+        field (str): one of :data:`toinflux.controls.CLOCK_FIELDS`
+        moment (float): unix seconds
+        zone (datetime.tzinfo or None): the control's zone, from :func:`control_zone`; None
+            for this machine's local time at that moment
+
+    Returns:
+        float: minutes since local midnight, 0 to 1439, or the ISO weekday, 1 to 7
+
+    Raises:
+        ConfigError: where the field is not one the clock gives
+    """
+    local = datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).astimezone(zone)
+    if field == "minute_of_day":
+        return float(local.hour * 60 + local.minute)
+    if field == "day_of_week":
+        return float(local.isoweekday())
+    # Unreachable from a validated document; said precisely rather than as a KeyError.
+    raise ConfigError(f"the clock has no field {field!r}: it gives {render_values(CLOCK_FIELDS)}")
 
 
 def is_inside(period, moment):

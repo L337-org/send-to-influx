@@ -36,6 +36,7 @@ from toinflux.controls import (
     device_identity,
     held_by_minimum,
     holdable_value,
+    is_clock_input,
     load_control,
     validate_control,
 )
@@ -51,6 +52,7 @@ from toinflux.general import (
 )
 from toinflux.inputs import input_max_age, read_input, source_handler
 from toinflux.rules import RuleEvaluationError
+from toinflux.schedule import clock_reading, control_zone
 from toinflux.staging import build_ladder, delivered_level, device_windows, pinned_plan
 from toinflux.transitions import TransitionLog
 from toinflux import writer
@@ -93,7 +95,14 @@ def gather(document, settings, session, settings_file=None, now=None):
         ConfigError: where an input declaration or a source section is unusable
     """
     bindings = dict(document.get("parameters") or {})
+    # One moment for the whole cycle, so two clock inputs cannot straddle a minute boundary.
+    moment = time.time() if now is None else now
     for name, spec in (document.get("inputs") or {}).items():
+        if is_clock_input(spec):
+            # Read here rather than through read_input: nothing is stored or fetched, and it
+            # cannot be stale, so none of what follows applies to it.
+            bindings[name] = clock_reading(spec.get("field"), moment, control_zone(document))
+            continue
         reading = read_input(session, settings, spec, settings_file=settings_file, now=now)
         limit = input_max_age(spec, settings)
         if reading.age > limit:

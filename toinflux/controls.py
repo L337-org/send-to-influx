@@ -110,6 +110,24 @@ OUTPUT_KEYS = frozenset({"cycle_seconds", "min_transition_seconds", "max_level",
 STAGE_KEYS = frozenset({"level", "set"})
 ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state"})
 
+#: The input source built into a control rather than collected: the local time, in the
+#: control's own timezone. Not a `DataHandler`, and deliberately not a collector, because
+#: nothing about it is stored or fetched - so it is checked by name before any source lookup,
+#: and `tests/test_controls.py` fails if a collector of the same name ever appears.
+CLOCK_SOURCE = "clock"
+
+#: The fields the clock gives, and what each means. Numbers only, because a rule handles
+#: nothing else. Minutes rather than decimal hours because 05:20 is 5.333... as an hour and
+#: exactly 320 as a minute; ISO weekdays because conventions disagree on what day zero is.
+CLOCK_FIELDS = {
+    "minute_of_day": "the local time as minutes since midnight, 0 to 1439",
+    "day_of_week": "the local day, ISO 8601: 1 is Monday and 7 is Sunday",
+}
+
+#: The keys a clock input may carry. The others an input takes describe a reading that can
+#: be old, missing or from one of several producers, and the clock is none of those.
+CLOCK_INPUT_KEYS = frozenset({"source", "field"})
+
 CONTROL_KEYS = frozenset(
     {
         "name",
@@ -137,7 +155,11 @@ CONTROL_KEY_HELP = {
     "enabled": "true or false; false keeps the document without running the loop",
     "timezone": "an IANA zone name for the active period; absent means this machine's local time",
     "parameters": "constants the rules may read, such as a target temperature, adjustable at runtime",
-    "inputs": "name -> {source, field, instance, max_age}: the readings the rules may use",
+    "inputs": (
+        "name -> {source, field, instance, max_age}: the readings the rules may use. Source "
+        f"{CLOCK_SOURCE!r} is built in and gives the local time, as field "
+        + " or ".join(repr(field) for field in CLOCK_FIELDS)
+    ),
     "pid": (
         "the loop itself: input and setpoint rules, the kp, ki and kd gains, and an optional "
         "starting_output rule giving the integral to start from when there is no memory to resume"
@@ -1162,8 +1184,6 @@ def validate_control_sources(document, settings=None):
     Returns:
         list: human-readable problems, empty where every source named can do its job
     """
-    from toinflux.general import source_class
-
     errors = []
     for key, must_actuate in (("inputs", False), ("devices", True)):
         entries = document.get(key)
@@ -1175,23 +1195,41 @@ def validate_control_sources(document, settings=None):
             # key twice, in two different vocabularies.
             if not isinstance(entry_name, str) or not isinstance(entry, dict):
                 continue
-            source = entry.get("source")
-            if not isinstance(source, str) or not source.strip():
-                continue
-            where = f"{key}[{entry_name!r}]"
-            try:
-                handler = source_class(source)
-            except ConfigError:
-                errors.append(f"{where}: source {source!r} is not one this build collects from")
-                continue
-            if must_actuate and _check_actuation(where, entry, source, handler, errors):
-                continue
-            unusable = (None if must_actuate else _forecast_input_problem(entry, handler)) or (
-                _installation_problem(source, settings) if settings is not None else None
-            )
-            if unusable:
-                errors.append(f"{where}: {unusable}")
+            _check_entry_source(f"{key}[{entry_name!r}]", entry, must_actuate, settings, errors)
     return errors
+
+
+def _check_entry_source(where, entry, must_actuate, settings, errors) -> None:
+    """Check one inputs or devices entry against the source it names.
+
+    Args:
+        where (str): the entry's position, for the message
+        entry (dict): the entry
+        must_actuate (bool): True for a devices entry, which has to switch something
+        settings (dict or None): the parsed settings, or None for the build-level checks only
+        errors (list): appended to with any problems found
+    """
+    from toinflux.general import source_class
+
+    source = entry.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return
+    if not must_actuate and is_clock_input(entry):
+        # Built in, so there is no class, section or `sources:` entry to check, and its own
+        # rules are the structural check's: `_check_clock_inputs`.
+        return
+    try:
+        handler = source_class(source)
+    except ConfigError:
+        errors.append(f"{where}: source {source!r} is not one this build collects from")
+        return
+    if must_actuate and _check_actuation(where, entry, source, handler, errors):
+        return
+    unusable = (None if must_actuate else _forecast_input_problem(entry, handler)) or (
+        _installation_problem(source, settings) if settings is not None else None
+    )
+    if unusable:
+        errors.append(f"{where}: {unusable}")
 
 
 def _forecast_input_problem(entry, handler):
@@ -1431,6 +1469,7 @@ def validate_control_structure(name, document):
     _check_no_name_is_both_an_input_and_a_parameter(document, errors)
     _check_no_name_is_reserved(document, errors)
     _check_instances_are_names("inputs", inputs, errors)
+    _check_clock_inputs(inputs, errors)
     _check_instances_are_names("devices", devices, errors)
     _check_one_key_per_actuator(document, devices, errors)
     _check_pid(document, errors)
@@ -1801,6 +1840,50 @@ def _check_instances_are_names(section, entries, errors) -> None:
             errors.append(
                 f"{section}.{key}.instance: must be a non-empty name where it is given, got {instance!r} - "
                 f"omit it entirely to mean the first configured target"
+            )
+
+
+def is_clock_input(spec):
+    """Whether an input declaration reads the built-in clock rather than a collected source.
+
+    Case-insensitive, as every other source name in this project is, so ``Clock`` is the
+    clock rather than an unknown source with a confusing complaint attached.
+
+    Args:
+        spec (object): one entry of a control's ``inputs``
+
+    Returns:
+        bool: True where it names :data:`CLOCK_SOURCE`
+    """
+    source = spec.get("source") if isinstance(spec, dict) else None
+    return isinstance(source, str) and source.strip().lower() == CLOCK_SOURCE
+
+
+def _check_clock_inputs(entries, errors) -> None:
+    """Refuse a clock input naming a field the clock does not give, or a key it cannot use.
+
+    ``max_age`` and ``instance`` are refused rather than ignored, for the reason every
+    unknown key is: an operator who wrote one believes it is doing something, and on the
+    clock it cannot be.
+
+    Args:
+        entries (dict or None): the ``inputs`` section, where it was usable
+        errors (list): appended to with any problems found
+    """
+    for key, spec in sorted((entries or {}).items(), key=lambda item: repr(item[0])):
+        if not is_clock_input(spec):
+            continue
+        field = spec.get("field")
+        if isinstance(field, str) and field not in CLOCK_FIELDS:
+            errors.append(
+                f"inputs[{key!r}]: the {CLOCK_SOURCE!r} source has no field {field!r} - it gives "
+                f"{_render_names(CLOCK_FIELDS)}"
+            )
+        refused = (set(spec) & INPUT_KEYS) - CLOCK_INPUT_KEYS
+        if refused:
+            errors.append(
+                f"inputs[{key!r}]: {_render_names(refused)} cannot apply to the {CLOCK_SOURCE!r} "
+                f"source, which is read from this machine's own clock every cycle"
             )
 
 

@@ -68,7 +68,7 @@ The document
 | `devices` | yes | name -> {source, device, instance, min_transition_seconds, parameter}: what the control drives |
 | `enable_when` | no | a rule gating actuation; the control acts only while it evaluates non-zero |
 | `enabled` | no | true or false; false keeps the document and runs no process for it at all |
-| `inputs` | yes | name -> {source, field, instance, max_age}: the readings the rules may use |
+| `inputs` | yes | name -> {source, field, instance, max_age}: the readings the rules may use; source `clock` is built in and gives the local time |
 | `name` | no | the control's own name, which must match the file it is stored as |
 | `output` | yes | cycle_seconds, min_transition_seconds, an optional max_level rule, and the stage ladder |
 | `parameters` | no | constants the rules may read, such as a target temperature, adjustable at runtime |
@@ -133,6 +133,37 @@ better than stopping? The answer differs by input:
 A forecast field (`<field>_forecast_<N>h`) cannot be an input, and a control naming one is
 refused. An input reads its source's live measurement, and forecasts are kept in a
 measurement of their own. See [UNITS.md](UNITS.md#forecasts).
+
+The clock
+---------
+
+`source: clock` is built in rather than collected: the local time in the control's own
+`timezone`, as two numbers, because a rule handles numbers only.
+
+```yaml
+inputs:
+  time:
+    source: clock
+    field: minute_of_day   # 0 to 1439, midnight is 0, never 24
+  weekday:
+    source: clock
+    field: day_of_week     # ISO 8601: 1 is Monday, 7 is Sunday
+```
+
+* `minute_of_day` is exact for every minute, and a window reads naturally in a rule:
+  `time >= 23*60 + 30 or time < 5*60 + 30` for half past eleven until half past five.
+  Decimal hours were not used because most minutes are not exact fractions of one (05:20 is
+  5.333...), and separate hour and minute fields make a window clumsy to write.
+* `day_of_week` changes at local midnight, so a weekend is `weekday >= 6`. There is no zero,
+  because conventions disagree on whether day zero is Sunday or Monday.
+* Both follow the wall clock through daylight saving exactly as `active_period` does: the
+  minutes in the hour the clocks skip do not occur that day, and those in the hour they repeat
+  occur twice.
+
+Any fixed schedule can be written this way - a cheap tariff window, quiet hours for a noisy
+pump, a weekday-only timer for an office lamp - so it stays in the document rather than in
+code. The clock needs no settings section and no entry in `sources:`, it is never stale, and
+it takes no `max_age` or `instance`; a document giving either is refused.
 
 The rule language
 -----------------

@@ -1720,3 +1720,57 @@ class TestAForecastIsNotAnInput:
         document = a_valid_control()
         document["inputs"]["odd"] = {"source": "hue", "field": "Garden_forecast_3h"}
         assert validate_control_sources(document) == []
+
+
+class TestTheClockInput:
+    """`source: clock` is built in: no class, no settings section, no `sources:` entry."""
+
+    @staticmethod
+    def _with_clock(**spec):
+        document = a_valid_control()
+        document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day", **spec}
+        document["enable_when"] = "outside < 15 and (time >= 23*60 + 30 or time < 5*60 + 30)"
+        return document
+
+    def test_both_fields_are_accepted_with_no_settings_for_it(self):
+        settings = {
+            "sources": ["hue", "openmeteo", "carbonintensity"],
+            "hue": {},
+            "openmeteo": {},
+            "carbonintensity": {},
+        }
+        for field in ("minute_of_day", "day_of_week"):
+            document = self._with_clock()
+            document["inputs"]["time"]["field"] = field
+            assert validate_control("conservatory", document, settings) == [], field
+
+    def test_any_case_is_the_clock(self):
+        document = self._with_clock()
+        document["inputs"]["time"]["source"] = "Clock"
+        assert validate_control("conservatory", document) == []
+
+    def test_a_field_it_does_not_give_is_refused_naming_the_ones_it_does(self):
+        document = self._with_clock(field="hour")
+        (error,) = validate_control("conservatory", document)
+        assert "inputs['time']" in error and "'hour'" in error
+        assert "'day_of_week'" in error and "'minute_of_day'" in error
+
+    @pytest.mark.parametrize("key, value", [("max_age", 60), ("instance", "kitchen")])
+    def test_a_key_that_cannot_apply_to_it_is_refused(self, key, value):
+        """Refused rather than ignored: an operator who wrote it believes it does something."""
+        (error,) = validate_control("conservatory", self._with_clock(**{key: value}))
+        assert "inputs['time']" in error and repr(key) in error and "cannot apply" in error
+
+    def test_no_collector_is_called_clock(self):
+        """The name is checked before any source lookup, so a collector of the same name
+        would be unreachable from a control. Fails here rather than silently."""
+        from toinflux.controls import CLOCK_SOURCE
+        from toinflux.general import known_sources
+
+        assert CLOCK_SOURCE not in known_sources()
+
+    def test_the_schema_describes_it(self):
+        from toinflux.controls import CONTROL_KEY_HELP
+
+        assert "'clock'" in CONTROL_KEY_HELP["inputs"]
+        assert "'minute_of_day'" in CONTROL_KEY_HELP["inputs"] and "'day_of_week'" in CONTROL_KEY_HELP["inputs"]
