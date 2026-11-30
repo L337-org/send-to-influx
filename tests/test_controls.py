@@ -1774,3 +1774,27 @@ class TestTheClockInput:
 
         assert "'clock'" in CONTROL_KEY_HELP["inputs"]
         assert "'minute_of_day'" in CONTROL_KEY_HELP["inputs"] and "'day_of_week'" in CONTROL_KEY_HELP["inputs"]
+
+
+class TestADifferenceInput:
+    def test_true_and_false_are_accepted(self):
+        for value in (True, False):
+            document = a_valid_control()
+            document["inputs"]["grid_co2"]["difference"] = value
+            assert validate_control("conservatory", document) == [], value
+
+    @pytest.mark.parametrize("value", ["true", 1, None])
+    def test_anything_else_is_refused(self, value):
+        """A quoted "true" is a string; read as truthy it is a difference nobody meant, and
+        read as false it hands a counter's raw total to a rule written for its change."""
+        document = a_valid_control()
+        document["inputs"]["grid_co2"]["difference"] = value
+        (error,) = validate_control("conservatory", document)
+        assert "inputs['grid_co2']" in error and "difference must be true or false" in error
+
+    def test_the_clock_refuses_it(self):
+        document = a_valid_control()
+        document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day", "difference": True}
+        document["enable_when"] = "outside < 15 and time > 0"
+        (error,) = validate_control("conservatory", document)
+        assert "'difference'" in error and "cannot apply" in error

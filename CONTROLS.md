@@ -68,7 +68,7 @@ The document
 | `devices` | yes | name -> {source, device, instance, min_transition_seconds, parameter}: what the control drives |
 | `enable_when` | no | a rule gating actuation; the control acts only while it evaluates non-zero |
 | `enabled` | no | true or false; false keeps the document and runs no process for it at all |
-| `inputs` | yes | name -> {source, field, instance, max_age}: the readings the rules may use; source `clock` is built in and gives the local time |
+| `inputs` | yes | name -> {source, field, instance, max_age, difference}: the readings the rules may use; source `clock` is built in and gives the local time |
 | `name` | no | the control's own name, which must match the file it is stored as |
 | `output` | yes | cycle_seconds, min_transition_seconds, an optional max_level rule, and the stage ladder |
 | `parameters` | no | constants the rules may read, such as a target temperature, adjustable at runtime |
@@ -107,7 +107,8 @@ actually looks like.
 How old an input may be
 -----------------------
 
-Each input reads the newest stored point of its field. Where that point is older than the
+Each input reads the newest stored point of its field (and the one before it, for a
+`difference`). Where that point is older than the
 larger of the input's `max_age` and the source's `minimum_interval`, the control asks the
 source live, and a reading still older than `max_age` is not acted on: the cycle is
 `fail_safe` and the devices go to their `safe_state`. An input with no `max_age` takes the
@@ -133,6 +134,38 @@ better than stopping? The answer differs by input:
 A forecast field (`<field>_forecast_<N>h`) cannot be an input, and a control naming one is
 refused. An input reads its source's live measurement, and forecasts are kept in a
 measurement of their own. See [UNITS.md](UNITS.md#forecasts).
+
+Reporting a change
+------------------
+
+`difference: true` makes an input report its field's newest value minus the one before it,
+with the sign kept. A cumulative counter only means something as a change: energy delivered,
+energy exported, litres pumped, the number of times a door has opened.
+
+```yaml
+inputs:
+  charging:
+    source: zappi
+    field: che        # energy delivered this charging session
+    difference: true  # above zero while a car is charging
+```
+
+A zappi's `che` rising means a car is charging now, which on some tariffs makes the half-hour
+cheap; no single collected zappi field says that on its own. A pump's litre count rising means
+it is running, and a door counter rising means somebody came in.
+
+* **The sign is kept.** This is InfluxQL's `difference()`, not `non_negative_difference()`.
+  A counter that restarts reads negative for one cycle, which a rule testing `> 0` treats as
+  not rising, so no special handling is needed. A value that is not a counter, such as a
+  temperature, reads negative while it falls, which is useful in its own right.
+* **It is a difference, not a rate.** Its size depends on the gap between the two points, and
+  that gap varies: a control's live fetch writes its value back between the collector's own
+  writes. Write rules that test its sign, `charging > 0`, rather than its size.
+* **Only the newest point is held to `max_age`.** The one before it is used however old it is,
+  so the first run of a pump that last ran a week ago still reads as a rise.
+* **After a live fetch** the difference is between the value the device gave and the newest
+  stored point.
+* **Fewer than two points** makes the input unreadable, exactly as no point at all does.
 
 The clock
 ---------

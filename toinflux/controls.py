@@ -103,7 +103,7 @@ BUILT_IN_SAFE_STATES = (SAFE_STATE_UNENERGISED, SAFE_STATE_ENERGISED, SAFE_STATE
 #
 # `parameters` is deliberately not here - its keys are the operator's own names - and
 # neither is a stage's `set`, whose keys are checked against the device list instead.
-INPUT_KEYS = frozenset({"source", "field", "instance", "max_age"})
+INPUT_KEYS = frozenset({"source", "field", "instance", "max_age", "difference"})
 DEVICE_KEYS = frozenset({"source", "device", "instance", "min_transition_seconds", "parameter"})
 PID_KEYS = frozenset({"input", "setpoint", "kp", "ki", "kd", "starting_output"})
 OUTPUT_KEYS = frozenset({"cycle_seconds", "min_transition_seconds", "max_level", "stages"})
@@ -156,7 +156,8 @@ CONTROL_KEY_HELP = {
     "timezone": "an IANA zone name for the active period; absent means this machine's local time",
     "parameters": "constants the rules may read, such as a target temperature, adjustable at runtime",
     "inputs": (
-        "name -> {source, field, instance, max_age}: the readings the rules may use. Source "
+        "name -> {source, field, instance, max_age, difference}: the readings the rules may use. "
+        "difference: true gives the newest value minus the one before it, sign kept. Source "
         f"{CLOCK_SOURCE!r} is built in and gives the local time, as field "
         + " or ".join(repr(field) for field in CLOCK_FIELDS)
     ),
@@ -1470,6 +1471,7 @@ def validate_control_structure(name, document):
     _check_no_name_is_reserved(document, errors)
     _check_instances_are_names("inputs", inputs, errors)
     _check_clock_inputs(inputs, errors)
+    _check_input_options(inputs, errors)
     _check_instances_are_names("devices", devices, errors)
     _check_one_key_per_actuator(document, devices, errors)
     _check_pid(document, errors)
@@ -1885,6 +1887,22 @@ def _check_clock_inputs(entries, errors) -> None:
                 f"inputs[{key!r}]: {_render_names(refused)} cannot apply to the {CLOCK_SOURCE!r} "
                 f"source, which is read from this machine's own clock every cycle"
             )
+
+
+def _check_input_options(entries, errors) -> None:
+    """Refuse an input option of the wrong type.
+
+    ``difference`` is exactly true or false. A quoted ``"true"`` is a string, and read as
+    truthy it would report a difference the operator may not have meant; read as false it
+    would report a counter's raw total to a rule written for its change.
+
+    Args:
+        entries (dict or None): the ``inputs`` section, where it was usable
+        errors (list): appended to with any problems found
+    """
+    for key, spec in sorted((entries or {}).items(), key=lambda item: repr(item[0])):
+        if isinstance(spec, dict) and "difference" in spec and not isinstance(spec["difference"], bool):
+            errors.append(f"inputs[{key!r}]: difference must be true or false, got {spec['difference']!r}")
 
 
 def _check_one_key_per_actuator(document, devices, errors) -> None:
