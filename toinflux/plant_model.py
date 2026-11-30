@@ -1,0 +1,1072 @@
+"""A model of how a control's reading responds to its devices and its other inputs.
+
+The model is first order and linear, in the reading's own units per hour:
+
+    rate = model_constant + model_self * reading
+           + sum(model_device_<device> * output of that device)
+           + sum(model_input_<input> * value of that input)
+
+A switched device's output is the share of the cycle it was on, 0 to 1; a driven device's
+is the value it was set to, on its parameter's scale. Nothing here knows which way any term
+pushes: a heater fits a positive device coefficient and a cooler a negative one, and a loss
+toward the outside fits a negative ``model_self`` with a positive outside coefficient. The
+names are the ``parameters`` a control document holds them in, so a fit and a plan read the
+same numbers the same way.
+
+**One model, two users.** :class:`PlantModel` is what a planner steps forward; :func:`fit`
+estimates it from a control's own history, and :func:`fit_control_model` reads that history
+from InfluxDB. Fitted by least squares in pure Python, because the problem is a few
+thousand rows by a handful of terms and a compiled numerical dependency would cost the
+``.deb`` its single architecture-independent build.
+
+Deliberately imports nothing from the MCP layer, so a control process can step the model
+without the MCP SDK installed.
+"""
+
+__author__ = "Gavin Lucas"
+__copyright__ = "Copyright (C) 2026 Gavin Lucas"
+__license__ = "MIT"
+
+import bisect
+import datetime
+import math
+import re
+from dataclasses import dataclass
+
+from toinflux.control_record import (
+    ACTIVE,
+    DEVICE_MEASUREMENT,
+    DEVICE_TAG,
+    PARAMETER_TAG,
+    RECORD_MEASUREMENT,
+    RECORD_SOURCE,
+    RECORD_TAG,
+    ControlRecord,
+    record_destination,
+)
+from toinflux.controls import CLOCK_FIELDS, CLOCK_INPUT_KEYS, INPUT_KEYS, is_clock_input, parameter_devices
+from toinflux.exceptions import ToInfluxError, ToolParamError
+from toinflux.general import close_session, enabled_sources, render_values
+from toinflux.influx import build_range_query, run_query
+from toinflux.inputs import history_points, input_max_age, source_handler
+from toinflux.rules import RuleSyntaxError, parse_rule
+from toinflux.schedule import clock_reading, control_zone
+
+#: The parameter holding the rate the reading changes at with every other term at zero.
+CONSTANT = "model_constant"
+
+#: The parameter holding how the rate depends on the reading itself, per hour.
+SELF = "model_self"
+
+#: The prefix of the parameter holding one device's effect on the rate.
+DEVICE_PREFIX = "model_device_"
+
+#: The prefix of the parameter holding one input's effect on the rate.
+INPUT_PREFIX = "model_input_"
+
+#: A device or input name becomes part of a rule name, so it must be one.
+_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+#: Usable cycle pairs wanted per fitted term. Fewer, and the noise in one evening decides
+#: the coefficients.
+MIN_SAMPLES_PER_TERM = 10
+
+#: The fewest pairs the prediction error is measured on.
+MIN_HOLDOUT = 10
+
+#: The share of the period, at its end, kept back to measure the prediction error on.
+HOLDOUT_FRACTION = 0.25
+
+#: The most points read from any one series. A bound on what one call can buffer: a year of
+#: one-minute cycles is half a million rows, which is a period to shorten, not to read.
+MAX_HISTORY_POINTS = 100_000
+
+#: How much longer than its own window the gap to the next cycle may be and still be one
+#: step. A cycle runs a little late under load; one that is twice as late missed a cycle.
+GAP_TOLERANCE = 1.5
+
+#: A term left with less than this share of its own size once the earlier terms are taken
+#: out of it cannot be told apart from them.
+_COLLINEAR = 1e-7
+
+SECONDS_PER_HOUR = 3600.0
+
+
+@dataclass(frozen=True)
+class PlantModel:
+    """A fitted model of a control's plant.
+
+    Attributes:
+        constant (float): ``model_constant``, reading per hour
+        self_rate (float): ``model_self``, per hour
+        devices (dict): device name -> coefficient, reading per hour per unit of output
+        inputs (dict): input name -> coefficient, reading per hour per unit of the input
+    """
+
+    constant: float
+    self_rate: float
+    devices: dict
+    inputs: dict
+
+    def rate(self, reading, outputs, inputs):
+        """Return how fast the reading is changing, in its units per hour.
+
+        Args:
+            reading (float): the reading now
+            outputs (dict): device name -> its output: the share of the step a switched one
+                is on, 0 to 1, or the value a driven one is set to
+            inputs (dict): input name -> its value
+
+        Returns:
+            float: the rate of change, per hour
+
+        Raises:
+            KeyError: where a device or input the model has a term for is missing
+        """
+        total = self.constant + self.self_rate * reading
+        total += sum(coefficient * outputs[name] for name, coefficient in self.devices.items())
+        total += sum(coefficient * inputs[name] for name, coefficient in self.inputs.items())
+        return total
+
+    def step(self, reading, outputs, inputs, seconds):
+        """Return the reading one step later.
+
+        Args:
+            reading (float): the reading at the start of the step
+            outputs (dict): device name -> its output over the step, as for :meth:`rate`
+            inputs (dict): input name -> its value over the step
+            seconds (float): the step's length
+
+        Returns:
+            float: the predicted reading at the end of the step
+        """
+        return reading + self.rate(reading, outputs, inputs) * seconds / SECONDS_PER_HOUR
+
+    def parameters(self):
+        """Return the model as the ``parameters`` entries a control document holds it in.
+
+        Returns:
+            dict: parameter name -> value
+        """
+        named = {CONSTANT: self.constant, SELF: self.self_rate}
+        named.update({DEVICE_PREFIX + name: value for name, value in self.devices.items()})
+        named.update({INPUT_PREFIX + name: value for name, value in self.inputs.items()})
+        return named
+
+    @classmethod
+    def from_parameters(cls, parameters, devices, inputs):
+        """Build the model a control document's ``parameters`` describe.
+
+        A device or input with no parameter of its own has no effect in the model, which is
+        what a fit that dropped it means.
+
+        Args:
+            parameters (dict): the document's parameters
+            devices (collections.abc.Iterable): the document's device names
+            inputs (collections.abc.Iterable): the document's input names
+
+        Returns:
+            PlantModel: the model
+
+        Raises:
+            ToolParamError: where ``model_constant`` or ``model_self`` is missing or a model
+                parameter is not a number
+        """
+        missing = [name for name in (CONSTANT, SELF) if name not in parameters]
+        if missing:
+            raise ToolParamError(f"the parameters hold no model: {render_values(missing)} missing")
+
+        def number(name):
+            value = parameters[name]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ToolParamError(f"model parameter {name!r} must be a finite number, got {value!r}")
+            return float(value)
+
+        return cls(
+            constant=number(CONSTANT),
+            self_rate=number(SELF),
+            devices={name: number(DEVICE_PREFIX + name) for name in devices if DEVICE_PREFIX + name in parameters},
+            inputs={name: number(INPUT_PREFIX + name) for name in inputs if INPUT_PREFIX + name in parameters},
+        )
+
+
+@dataclass(frozen=True)
+class Sample:
+    """One step of a control's history: two consecutive cycles and what acted between them.
+
+    Attributes:
+        time (float): unix seconds the step began
+        reading (float): the reading at its start
+        following (float): the reading at its end
+        seconds (float): its length
+        outputs (dict): device name -> output over the step, as :meth:`PlantModel.rate` takes
+        inputs (dict): input name -> value at its start
+        run (int): which unbroken stretch of steps it belongs to; a step whose start is not
+            the previous one's end begins a new one
+    """
+
+    time: float
+    reading: float
+    following: float
+    seconds: float
+    outputs: dict
+    inputs: dict
+    run: int
+
+
+def stage_outputs(stage, driven):
+    """Return the outputs a rung of the ladder gives its devices, as the model takes them.
+
+    Args:
+        stage (dict): one entry of ``output.stages``
+        driven (dict): device name -> parameter, for the devices set to a value
+
+    Returns:
+        dict: device name -> 1.0 or 0.0 for a switched device, the value for a driven one
+    """
+    return {name: float(state) for name, state in stage["set"].items() if name in driven or isinstance(state, bool)}
+
+
+def _terms(devices, inputs):
+    """Return the model's terms in fitting order: (parameter, kind, name).
+
+    Args:
+        devices (list): device names
+        inputs (list): input names
+
+    Returns:
+        list: the terms
+    """
+    terms = [(CONSTANT, "constant", None), (SELF, "reading", None)]
+    terms += [(DEVICE_PREFIX + name, "device", name) for name in devices]
+    terms += [(INPUT_PREFIX + name, "input", name) for name in inputs]
+    return terms
+
+
+def _row(sample, terms):
+    """Return one sample's values for each term.
+
+    Args:
+        sample (Sample): the step
+        terms (list): from :func:`_terms`
+
+    Returns:
+        list: one float per term
+    """
+    values = []
+    for _, kind, name in terms:
+        if kind == "constant":
+            values.append(1.0)
+        elif kind == "reading":
+            values.append(sample.reading)
+        elif kind == "device":
+            values.append(sample.outputs[name])
+        else:
+            values.append(sample.inputs[name])
+    return values
+
+
+def _observed_rate(sample):
+    """Return how fast the reading changed over a step, per hour.
+
+    Args:
+        sample (Sample): the step
+
+    Returns:
+        float: the rate
+    """
+    return (sample.following - sample.reading) * SECONDS_PER_HOUR / sample.seconds
+
+
+class _Collinear(ToInfluxError):
+    """A term that cannot be told apart from the terms before it.
+
+    Internal: :func:`fit` turns it into a refusal naming the term.
+    """
+
+    def __init__(self, index):
+        """Record which term it was.
+
+        Args:
+            index (int): the term's position
+        """
+        super().__init__(index)
+        self.index = index
+
+
+def _least_squares(rows, targets):
+    """Solve an ordinary least-squares problem by Householder QR.
+
+    QR rather than the normal equations: the reading and the constant are close to collinear
+    on a plant held near its setpoint, and forming the normal equations squares the condition
+    number that makes them so.
+
+    Args:
+        rows (list): one list of term values per sample
+        targets (list): the value each sample is fitted to
+
+    Returns:
+        tuple: (coefficients, unscaled covariance as a list of rows, residual sum of squares)
+
+    Raises:
+        _Collinear: where a term is a combination of the terms before it
+    """
+    count, width = len(rows), len(rows[0])
+    columns = [[row[j] for row in rows] for j in range(width)]
+    target = list(targets)
+    sizes = [math.sqrt(sum(value * value for value in column)) for column in columns]
+    upper = [[0.0] * width for _ in range(width)]
+    for j in range(width):
+        column = columns[j]
+        norm = math.sqrt(sum(column[i] * column[i] for i in range(j, count)))
+        if sizes[j] == 0.0 or norm < _COLLINEAR * sizes[j]:
+            raise _Collinear(j)
+        alpha = -math.copysign(norm, column[j])
+        reflector = [0.0] * j + column[j:]
+        reflector[j] -= alpha
+        length = sum(reflector[i] * reflector[i] for i in range(j, count))
+        for other in columns[j + 1 :] + [target]:
+            scale = 2.0 * sum(reflector[i] * other[i] for i in range(j, count)) / length
+            for i in range(j, count):
+                other[i] -= scale * reflector[i]
+        upper[j][j] = alpha
+        for k in range(j + 1, width):
+            upper[j][k] = columns[k][j]
+    coefficients = [0.0] * width
+    for j in reversed(range(width)):
+        known = sum(upper[j][k] * coefficients[k] for k in range(j + 1, width))
+        coefficients[j] = (target[j] - known) / upper[j][j]
+    residual = sum(value * value for value in target[width:])
+    inverse = [[0.0] * width for _ in range(width)]
+    for column_index in range(width):
+        for j in reversed(range(column_index + 1)):
+            unit = 1.0 if j == column_index else 0.0
+            known = sum(upper[j][k] * inverse[k][column_index] for k in range(j + 1, column_index + 1))
+            inverse[j][column_index] = (unit - known) / upper[j][j]
+    covariance = [
+        [sum(inverse[a][k] * inverse[b][k] for k in range(width)) for b in range(width)] for a in range(width)
+    ]
+    return coefficients, covariance, residual
+
+
+def _model(terms, coefficients):
+    """Return the PlantModel a set of fitted coefficients describes.
+
+    Args:
+        terms (list): from :func:`_terms`, possibly with some left out
+        coefficients (list): one per term
+
+    Returns:
+        PlantModel: the model, with no term for anything ``terms`` left out
+    """
+    named = dict(zip((parameter for parameter, _, _ in terms), coefficients))
+    return PlantModel(
+        constant=named.get(CONSTANT, 0.0),
+        self_rate=named.get(SELF, 0.0),
+        devices={name: named[parameter] for parameter, kind, name in terms if kind == "device"},
+        inputs={name: named[parameter] for parameter, kind, name in terms if kind == "input"},
+    )
+
+
+def _rms(errors):
+    """Return the root mean square of some errors.
+
+    Args:
+        errors (list): the errors, non-empty
+
+    Returns:
+        float: the root mean square
+    """
+    return math.sqrt(sum(error * error for error in errors) / len(errors))
+
+
+def _one_step_errors(model, samples):
+    """Return the error of each step's prediction made from the reading at its start.
+
+    Args:
+        model (PlantModel): the model
+        samples (list): the steps
+
+    Returns:
+        list: predicted minus actual, per step
+    """
+    return [model.step(s.reading, s.outputs, s.inputs, s.seconds) - s.following for s in samples]
+
+
+def _free_run(model, samples):
+    """Return the errors of predicting each unbroken run from its first reading alone.
+
+    The planner's question: given only where the reading is now, the outputs and the inputs,
+    where will it be in a few hours. A one-step error is small on any slow plant whatever the
+    model, so it cannot answer that on its own.
+
+    Args:
+        model (PlantModel or None): the model, or None for the no-change prediction
+        samples (list): the steps, in time order
+
+    Returns:
+        tuple: (errors, longest run in hours)
+    """
+    errors, longest = [], 0.0
+    run, predicted, hours = None, 0.0, 0.0
+    for sample in samples:
+        if sample.run != run:
+            run, predicted, hours = sample.run, sample.reading, 0.0
+        if model is not None:
+            predicted = model.step(predicted, sample.outputs, sample.inputs, sample.seconds)
+        hours += sample.seconds / SECONDS_PER_HOUR
+        longest = max(longest, hours)
+        errors.append(predicted - sample.following)
+    return errors, longest
+
+
+def _spread(values):
+    """Return the standard deviation of some values.
+
+    Args:
+        values (list): the values, non-empty
+
+    Returns:
+        float: the population standard deviation
+    """
+    mean = sum(values) / len(values)
+    return math.sqrt(sum((value - mean) ** 2 for value in values) / len(values))
+
+
+def _sig(value):
+    """Round to six significant figures, which is more than any reading here is good for.
+
+    Args:
+        value (float): the value
+
+    Returns:
+        float: the rounded value
+    """
+    return float(f"{value:.6g}")
+
+
+def _describe_term(kind, name):
+    """Return a term's name as a refusal says it.
+
+    Args:
+        kind (str): the term's kind
+        name (str or None): the device or input it belongs to
+
+    Returns:
+        str: a phrase naming it
+    """
+    if kind == "constant":
+        return "the constant"
+    if kind == "reading":
+        return "the reading itself"
+    return f"{kind} {name!r}"
+
+
+def fit(samples, devices, inputs, stages=None, driven=None):
+    """Fit the model to a control's history and measure how well it predicts.
+
+    The first part of the period is fitted and the last :data:`HOLDOUT_FRACTION` of it kept
+    back, so the prediction error reported is on steps the fit never saw.
+
+    Raises rather than returning a partial answer, because a model fitted to history that
+    cannot support it is a set of numbers that look like evidence and are not.
+
+    Args:
+        samples (list): Samples, in time order
+        devices (list): the device names to fit a term for
+        inputs (list): the input names to fit a term for
+        stages (list or None): the ladder, to report what each rung does to the rate
+        driven (dict or None): device name -> parameter, for the driven devices
+
+    Returns:
+        dict: ``parameters`` (name -> fitted value, ready for the control's parameters),
+        ``terms`` (each term's coefficient, standard error, typical effect and the held-out
+        error without it), ``rungs`` (each rung's effect on the rate), ``prediction`` (the
+        held-out one-step and free-run errors beside the no-change baseline), ``samples``
+        (how many steps were fitted and held out) and, where the reading settles,
+        ``time_constant_hours``
+
+    Raises:
+        ToolParamError: where the history is too short for the terms asked for, a term never
+            varied, or a term cannot be told apart from the others
+    """
+    terms = _terms(devices, inputs)
+    width = len(terms)
+    held = max(MIN_HOLDOUT, round(len(samples) * HOLDOUT_FRACTION))
+    needed = MIN_SAMPLES_PER_TERM * width + MIN_HOLDOUT
+    if len(samples) - held < MIN_SAMPLES_PER_TERM * width:
+        raise ToolParamError(
+            f"too few cycles to fit: {len(samples)} usable steps in the period, and {width} terms "
+            f"need at least {needed} ({MIN_SAMPLES_PER_TERM} a term to fit on, and {MIN_HOLDOUT} "
+            f"held back to measure the error on). Choose a longer period, or fewer fields"
+        )
+    fitting, holdout = samples[:-held], samples[-held:]
+    rows = [_row(sample, terms) for sample in fitting]
+    for j, (_, kind, name) in enumerate(terms):
+        if kind != "constant" and _spread([row[j] for row in rows]) == 0.0:
+            raise ToolParamError(
+                f"{_describe_term(kind, name)} never varied over the fitted part of the period "
+                f"(always {rows[0][j]!r}), so its effect cannot be told from the constant. "
+                f"Choose a period in which it changed, or leave it out"
+            )
+    targets = [_observed_rate(sample) for sample in fitting]
+    try:
+        coefficients, covariance, residual = _least_squares(rows, targets)
+    except _Collinear as exc:
+        _, kind, name = terms[exc.index]
+        others = render_values([_describe_term(k, n) for _, k, n in terms[: exc.index]])
+        raise ToolParamError(
+            f"{_describe_term(kind, name)} moved in step with {others} throughout the fitted part "
+            f"of the period, so their effects cannot be told apart. Choose a period in which "
+            f"they varied independently, or leave one out"
+        ) from None
+    model = _model(terms, coefficients)
+    variance = residual / max(len(rows) - width, 1)
+    held_error = _rms(_one_step_errors(model, holdout))
+    result_terms = []
+    for j, (parameter, kind, name) in enumerate(terms):
+        error = math.sqrt(max(covariance[j][j], 0.0) * variance)
+        entry = {
+            "parameter": parameter,
+            "term": _describe_term(kind, name),
+            "coefficient": _sig(coefficients[j]),
+            "standard_error": _sig(error),
+        }
+        if kind != "constant":
+            entry["typical_effect"] = _sig(abs(coefficients[j]) * _spread([row[j] for row in rows]))
+            entry["holdout_error_without"] = _sig(_without(terms, j, fitting, holdout))
+            entry["evidence"] = abs(coefficients[j]) > 2.0 * error
+        result_terms.append(entry)
+    run_errors, longest = _free_run(model, holdout)
+    baseline_errors, _ = _free_run(None, holdout)
+    result = {
+        "parameters": {parameter: _sig(value) for parameter, value in model.parameters().items()},
+        "terms": result_terms,
+        "prediction": {
+            "one_step_error": _sig(held_error),
+            "one_step_error_no_change": _sig(_rms([s.reading - s.following for s in holdout])),
+            "free_run_error": _sig(_rms(run_errors)),
+            "free_run_error_no_change": _sig(_rms(baseline_errors)),
+            "longest_free_run_hours": _sig(longest),
+        },
+        "samples": {"fitted": len(fitting), "held_out": len(holdout)},
+    }
+    if model.self_rate < 0:
+        result["time_constant_hours"] = _sig(-1.0 / model.self_rate)
+    if stages:
+        result["rungs"] = [
+            {
+                "level": stage["level"],
+                "rate": _sig(sum(model.devices[d] * v for d, v in stage_outputs(stage, driven or {}).items())),
+            }
+            for stage in stages
+        ]
+    return result
+
+
+def _without(terms, index, fitting, holdout):
+    """Return the held-out one-step error of the model refitted without one term.
+
+    Args:
+        terms (list): every term
+        index (int): the one to leave out
+        fitting (list): the steps to fit on
+        holdout (list): the steps to measure on
+
+    Returns:
+        float: the root mean square error, in the reading's units
+    """
+    kept = terms[:index] + terms[index + 1 :]
+    rows = [_row(sample, kept) for sample in fitting]
+    coefficients, _, _ = _least_squares(rows, [_observed_rate(sample) for sample in fitting])
+    return _rms(_one_step_errors(_model(kept, coefficients), holdout))
+
+
+# --- Reading the history -------------------------------------------------------------------
+
+
+def _rfc3339(moment):
+    """Return unix seconds as the RFC3339 InfluxQL takes.
+
+    Args:
+        moment (float): unix seconds
+
+    Returns:
+        str: the time, UTC
+    """
+    return datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _refuse_truncated(count, what) -> None:
+    """Refuse a read that reached the bound on what one call may buffer.
+
+    Args:
+        count (int): how many points came back
+        what (str): what was read, for the message
+
+    Raises:
+        ToolParamError: where the bound was passed
+    """
+    if count > MAX_HISTORY_POINTS:
+        raise ToolParamError(
+            f"the period holds more than {MAX_HISTORY_POINTS} points of {what}, more than one fit "
+            f"reads: choose a shorter period"
+        )
+
+
+def _reads(rule_text, names):
+    """Return the names a rule reads.
+
+    Asked of the parser rather than worked out from the text: the rule is parsed without
+    each name in turn, and a refusal means it reads that one.
+
+    Args:
+        rule_text (str): the rule
+        names (tuple): every name it may read
+
+    Returns:
+        set: the names it reads
+    """
+    if not isinstance(rule_text, str) or not rule_text.strip():
+        return set()
+    try:
+        parse_rule(rule_text, allowed_names=names)
+    except RuleSyntaxError:
+        # A rule that does not parse reads nothing a fit could use; the store reports it.
+        return set()
+    read = set()
+    for name in names:
+        try:
+            parse_rule(rule_text, allowed_names=tuple(other for other in names if other != name))
+        except RuleSyntaxError:
+            read.add(name)
+    return read
+
+
+def choose_fields(document, fields=None, extra_inputs=None):
+    """Return the inputs to fit terms for, as name -> input declaration.
+
+    By default every declared input that is not the clock and that ``pid.input`` does not
+    read: the reading being modelled is not also a term of its own model, and the clock's
+    fields are a sawtooth and a weekday, which a linear term fits only by accident. Named
+    explicitly, the clock may be used.
+
+    Args:
+        document (dict): the control document
+        fields (list or None): declared input names to fit against instead of the default
+        extra_inputs (dict or None): name -> an input declaration the document does not hold
+
+    Returns:
+        dict: input name -> declaration
+
+    Raises:
+        ToolParamError: where a name is not a declared input, is what ``pid.input`` reads,
+            or an extra input is not a usable declaration
+    """
+    declared = document.get("inputs") or {}
+    names = tuple(declared) + tuple(document.get("parameters") or {})
+    steered = _reads((document.get("pid") or {}).get("input", ""), names)
+    if fields is None:
+        chosen = {name: spec for name, spec in declared.items() if name not in steered and not is_clock_input(spec)}
+    else:
+        if isinstance(fields, str) or not isinstance(fields, list):
+            raise ToolParamError(f"fields must be a list of input names, got {fields!r}")
+        unknown = [name for name in fields if name not in declared]
+        if unknown:
+            raise ToolParamError(
+                f"fields names no declared input: {render_values(unknown)}; the control declares "
+                f"{render_values(sorted(declared))}. Name an undeclared field in extra_inputs"
+            )
+        chosen = {name: declared[name] for name in fields}
+    reading = sorted(set(chosen) & steered)
+    if reading:
+        raise ToolParamError(
+            f"{render_values(reading)} is read by pid.input: it is the reading being modelled, "
+            f"not something acting on it"
+        )
+    for name, spec in (extra_inputs or {}).items():
+        _check_extra_input(name, spec, names)
+        chosen[name] = spec
+    return chosen
+
+
+def _check_extra_input(name, spec, names) -> None:
+    """Refuse an extra input that is not a usable declaration.
+
+    Args:
+        name (str): its name
+        spec (object): its declaration
+        names (tuple): the names the document already declares
+
+    Raises:
+        ToolParamError: where it is not usable
+    """
+    where = f"extra_inputs[{name!r}]"
+    if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
+        raise ToolParamError(f"{where}: a name must be letters, digits and underscores, not starting with a digit")
+    if name in names:
+        raise ToolParamError(f"{where}: the control already declares {name!r}; name it in fields instead")
+    if not isinstance(spec, dict):
+        raise ToolParamError(f"{where}: must be an input declaration, a mapping, got {type(spec).__name__}")
+    unknown = set(spec) - (INPUT_KEYS - {"fallback"})
+    if unknown:
+        raise ToolParamError(f"{where}: {render_values(sorted(unknown))} is not an input key a fit uses")
+    for key in ("source", "field"):
+        if not isinstance(spec.get(key), str) or not spec[key]:
+            raise ToolParamError(f"{where}: {key!r} is required and must be a string")
+    if is_clock_input(spec):
+        if spec["field"] not in CLOCK_FIELDS or set(spec) - CLOCK_INPUT_KEYS:
+            raise ToolParamError(f"{where}: the clock gives only {render_values(CLOCK_FIELDS)}, with no other keys")
+
+
+def _check_term_names(devices, inputs) -> None:
+    """Refuse a device or input whose name cannot be part of a parameter name.
+
+    Args:
+        devices (list): device names
+        inputs (list): input names
+
+    Raises:
+        ToolParamError: where one cannot
+    """
+    unusable = [name for name in list(devices) + list(inputs) if not _NAME_RE.fullmatch(str(name))]
+    if unusable:
+        raise ToolParamError(
+            f"{render_values(unusable)} cannot be part of a parameter name, so no model term can "
+            f"be written for it: rename it to letters, digits and underscores"
+        )
+
+
+def _cell(row, index, name):
+    """Return a named column's value from a result row, or None where it has none.
+
+    Args:
+        row (list): one row
+        index (dict): column name -> position
+        name (str): the column
+
+    Returns:
+        object or None: the value
+    """
+    position = index.get(name)
+    return row[position] if position is not None and position < len(row) else None
+
+
+def _record_rows(handler, database, name, start, end):
+    """Return a control's cycles and each device's share of them over a period.
+
+    Args:
+        handler (ControlRecord): the record's handler, for its session and settings
+        database (str): where the record is kept
+        name (str): the control
+        start (str): RFC3339
+        end (str): RFC3339
+
+    Returns:
+        tuple: (cycles as (time, input, state) in time order, device series as QuerySeries)
+
+    Raises:
+        ToolParamError: where the period holds more than one call may read
+    """
+    influx = handler.settings["influx"]
+    tags = {RECORD_TAG: name}
+    cycles = run_query(
+        handler.session,
+        influx,
+        database,
+        build_range_query(RECORD_MEASUREMENT, tags, {"input", "state"}, start, end, MAX_HISTORY_POINTS + 1),
+    )
+    rows = []
+    for series in cycles:
+        index = {column: position for position, column in enumerate(series.columns)}
+        for row in series.values:
+            rows.append((_cell(row, index, "time"), _cell(row, index, "input"), _cell(row, index, "state")))
+    _refuse_truncated(len(rows), f"the cycles of control {name!r}")
+    devices = run_query(
+        handler.session,
+        influx,
+        database,
+        build_range_query(
+            DEVICE_MEASUREMENT,
+            tags,
+            {"seconds", "on_seconds", "value"},
+            start,
+            end,
+            MAX_HISTORY_POINTS + 1,
+            group_by_tags=(DEVICE_TAG, PARAMETER_TAG),
+        ),
+    )
+    for series in devices:
+        _refuse_truncated(len(series.values), f"device {series.tags.get(DEVICE_TAG)!r}")
+    return rows, devices
+
+
+def _device_outputs(series_list, devices, driven):
+    """Return each device's output per cycle, keyed by the cycle's time.
+
+    Args:
+        series_list (list): the device series, grouped by device and parameter
+        devices (list): the document's device names
+        driven (dict): device name -> parameter, for the driven ones
+
+    Returns:
+        dict: cycle time -> (window seconds, device name -> output)
+
+    Raises:
+        ToolParamError: where the record holds a device the document does not, a device on
+            two scales, or no point for a device the document has
+    """
+    by_device = {}
+    for series in series_list:
+        device = series.tags.get(DEVICE_TAG)
+        by_device.setdefault(device, []).append(series)
+    strangers = sorted(str(device) for device in set(by_device) - set(devices))
+    if strangers:
+        raise ToolParamError(
+            f"the record holds {render_values(strangers)}, which the control no longer has: what "
+            f"acted on the reading then is not what the document describes now. Choose a period "
+            f"after the edit"
+        )
+    absent = sorted(set(devices) - set(by_device))
+    if absent:
+        raise ToolParamError(
+            f"no recorded points for device {render_values(absent)} in the period: the control did not act "
+            f"in it, or its history predates per-device recording"
+        )
+    cycles = {}
+    for device, series_group in by_device.items():
+        if len(series_group) > 1:
+            raise ToolParamError(
+                f"device {device!r} was recorded on {len(series_group)} parameters in the period, "
+                f"so its output is on more than one scale. Choose a period after the edit"
+            )
+        series = series_group[0]
+        index = {column: position for position, column in enumerate(series.columns)}
+        for row in series.values:
+            stamp, seconds = _cell(row, index, "time"), _cell(row, index, "seconds")
+            if stamp is None or not seconds:
+                continue
+            if device in driven:
+                output = _cell(row, index, "value")
+            else:
+                output = (_cell(row, index, "on_seconds") or 0) / seconds
+            if output is None:
+                continue
+            cycles.setdefault(stamp, (float(seconds), {}))[1][device] = float(output)
+    return cycles
+
+
+class _FieldHistory:
+    """One input's history, for reading its value as a cycle would have seen it."""
+
+    def __init__(self, points, max_age, difference):
+        """Hold the points.
+
+        Args:
+            points (list): ``(unix seconds, value)``, oldest first
+            max_age (float): how old a point may be and still be the value at a moment
+            difference (bool): whether the input reports the change from the point before
+        """
+        self.times = [stamp for stamp, _ in points]
+        self.values = [value for _, value in points]
+        self.max_age = max_age
+        self.difference = difference
+
+    def at(self, moment):
+        """Return the input's value at a moment, or None where it had no usable one.
+
+        Args:
+            moment (float): unix seconds
+
+        Returns:
+            float or None: the newest point at or before the moment, within ``max_age``, or
+            its change from the point before it for a difference
+        """
+        position = bisect.bisect_right(self.times, moment) - 1
+        if position < 0 or moment - self.times[position] > self.max_age:
+            return None
+        if not self.difference:
+            return self.values[position]
+        if position < 1:
+            return None
+        return self.values[position] - self.values[position - 1]
+
+
+def _field_histories(chosen, document, settings, settings_file, start, end):
+    """Read each chosen input's history over the period.
+
+    Args:
+        chosen (dict): input name -> declaration
+        document (dict): the control document, for its time zone
+        settings (dict): the whole parsed settings document
+        settings_file (str or None): the settings path
+        start (float): unix seconds
+        end (float): unix seconds
+
+    Returns:
+        dict: input name -> a callable from unix seconds to its value or None
+
+    Raises:
+        ToolParamError: where an input has no history in the period, or more than one call
+            may read
+    """
+    zone = control_zone(document)
+    histories = {}
+    enabled = enabled_sources(settings)
+    for name, spec in chosen.items():
+        if is_clock_input(spec):
+            field = spec["field"]
+            histories[name] = lambda moment, field=field: clock_reading(field, moment, zone)
+            continue
+        max_age = input_max_age(spec, settings)
+        # Back by twice the age, so the first cycle has a point to read, and a difference the
+        # one before it.
+        since = _rfc3339(start - 2 * max_age)
+        with source_handler(
+            spec["source"], enabled, settings_file=settings_file, instance=spec.get("instance")
+        ) as handler:
+            points = history_points(
+                handler.session, settings, handler, spec["field"], since, _rfc3339(end), MAX_HISTORY_POINTS + 1
+            )
+        _refuse_truncated(len(points), f"input {name!r}")
+        if not points:
+            raise ToolParamError(
+                f"input {name!r} ({spec['source']!r} field {spec['field']!r}) has no history in the "
+                f"period, so no term can be fitted for it"
+            )
+        histories[name] = _FieldHistory(points, max_age, spec.get("difference") is True).at
+    return histories
+
+
+def gather_samples(document, name, settings, settings_file, start, end, chosen):
+    """Read a control's history over a period and return its usable steps.
+
+    A step is two consecutive cycles that both ran the loop, no further apart than
+    :data:`GAP_TOLERANCE` times the first one's window, with every device's output and every
+    chosen input's value known at its start.
+
+    Args:
+        document (dict): the control document
+        name (str): the control
+        settings (dict): the whole parsed settings document
+        settings_file (str or None): the settings path
+        start (float): unix seconds
+        end (float): unix seconds
+        chosen (dict): input name -> declaration, from :func:`choose_fields`
+
+    Returns:
+        tuple: (Samples in time order, skipped: why each unusable cycle was left out)
+
+    Raises:
+        ToolParamError: where the record is not kept, or the history cannot be read as one
+        SourceConnectionError: where InfluxDB cannot be reached
+    """
+    database = record_destination(settings)
+    if not database:
+        raise ToolParamError(f"no control's history is recorded: set {RECORD_SOURCE}.db in the settings to keep it")
+    devices = list(document.get("devices") or {})
+    driven = parameter_devices(document.get("devices"))
+    handler = ControlRecord(settings_file)
+    try:
+        cycles, device_series = _record_rows(handler, database, name, _rfc3339(start), _rfc3339(end))
+    finally:
+        close_session(handler.session)
+    if not cycles:
+        raise ToolParamError(f"control {name!r} recorded no cycles in the period")
+    outputs = _device_outputs(device_series, devices, driven)
+    histories = _field_histories(chosen, document, settings, settings_file, start, end)
+    samples, skipped, run = [], {"not_acting": 0, "gap": 0, "no_device_point": 0, "inputs": {}}, 0
+    previous_end = None
+    for first, second in zip(cycles, cycles[1:]):
+        step = _step(first, second, outputs, len(devices), histories, skipped)
+        if step is None:
+            continue
+        stamp, reading, following, seconds, device_outputs, values = step
+        if previous_end != stamp:
+            run += 1
+        previous_end = second[0]
+        samples.append(Sample(stamp, reading, following, seconds, device_outputs, values, run))
+    return samples, skipped
+
+
+def _step(first, second, outputs, device_count, histories, skipped):
+    """Return one step's values from two consecutive cycles, or None and why in ``skipped``.
+
+    Args:
+        first (tuple): the earlier cycle, (time, input, state)
+        second (tuple): the later one
+        outputs (dict): from :func:`_device_outputs`
+        device_count (int): how many devices the control has
+        histories (dict): input name -> its reader, from :func:`_field_histories`
+        skipped (dict): counts of what was left out and why, added to
+
+    Returns:
+        tuple or None: (time, reading, following, seconds, outputs, inputs), or None where
+        the step cannot be used
+    """
+    (stamp, reading, state), (after, following, after_state) = first, second
+    if state != ACTIVE or after_state != ACTIVE or reading is None or following is None:
+        skipped["not_acting"] += 1
+        return None
+    window = outputs.get(stamp)
+    if window is None or len(window[1]) != device_count:
+        skipped["no_device_point"] += 1
+        return None
+    seconds = float(after) - float(stamp)
+    if not 0 < seconds <= window[0] * GAP_TOLERANCE:
+        skipped["gap"] += 1
+        return None
+    values = {field: reader(float(stamp)) for field, reader in histories.items()}
+    missing = [field for field, value in values.items() if value is None]
+    for field in missing:
+        skipped["inputs"][field] = skipped["inputs"].get(field, 0) + 1
+    if missing:
+        return None
+    return float(stamp), float(reading), float(following), seconds, dict(window[1]), values
+
+
+def fit_control_model(name, document, settings, settings_file, start, end, fields=None, extra_inputs=None):
+    """Fit a model of a control's plant from its own recorded history.
+
+    Reads only: no document, setting or device is changed.
+
+    Args:
+        name (str): the control
+        document (dict): its document
+        settings (dict): the whole parsed settings document
+        settings_file (str or None): the settings path
+        start (float): the period's start, unix seconds
+        end (float): its end, unix seconds
+        fields (list or None): declared input names to fit against; None for the default,
+            see :func:`choose_fields`
+        extra_inputs (dict or None): name -> input declaration for fields the document does
+            not declare
+
+    Returns:
+        dict: what :func:`fit` returns, with the inputs fitted against and the cycles left out
+
+    Raises:
+        ToolParamError: where the history cannot support a fit, saying what is missing
+        SourceConnectionError: where InfluxDB cannot be reached
+        ConfigError: where an input names a disabled or unusable source
+    """
+    chosen = choose_fields(document, fields, extra_inputs)
+    devices = list(document.get("devices") or {})
+    _check_term_names(devices, list(chosen))
+    samples, skipped = gather_samples(document, name, settings, settings_file, start, end, chosen)
+    result = fit(
+        samples,
+        devices,
+        list(chosen),
+        stages=(document.get("output") or {}).get("stages"),
+        driven=parameter_devices(document.get("devices")),
+    )
+    result["inputs"] = {field: {k: v for k, v in spec.items() if k != "fallback"} for field, spec in chosen.items()}
+    result["skipped"] = skipped
+    undeclared = sorted(set(extra_inputs or {}))
+    if undeclared:
+        result["note"] = (
+            f"{render_values(undeclared)} is not declared in the control, so a plan cannot read it: "
+            f"declare it under inputs with the same name before using its term"
+        )
+    return result

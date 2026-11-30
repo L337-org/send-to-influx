@@ -1,0 +1,642 @@
+"""Tests for toinflux/plant_model.py: the plant model, its fit, and reading the history for it.
+
+The recovery tests generate histories from known coefficients and check the fit finds them,
+for a plant whose device raises the reading and one whose device lowers it, each with a field
+that has no effect. **The tolerance is 5% of each true coefficient**, with a measurement noise
+of 0.01 in the reading per step; the field with no effect must come back with no evidence and
+a typical effect under 1% of the device's.
+
+The history-reading tests answer InfluxDB from canned series shaped as ``record.run_query``
+returns them: a list of ``QuerySeries`` with ``tags``, ``columns`` and ``values``, ``time`` in
+unix seconds because every read is ``epoch=s``. That shape is the one ``run_query`` builds from
+a real response (see its docstring, verified against InfluxDB 1.8 and 2.7), and the queries
+themselves are run against real servers in
+``tests/integration/test_plant_model_influxdb.py``.
+"""
+
+import math
+import random
+import sys
+
+import pytest
+
+from tests.harness.installation import conservatory
+from toinflux.controls import CONTROL_EXAMPLE
+from toinflux import plant_model
+from toinflux.exceptions import ToolParamError
+from toinflux.influx import QuerySeries
+from toinflux.plant_model import (
+    CONSTANT,
+    MAX_HISTORY_POINTS,
+    SELF,
+    PlantModel,
+    Sample,
+    choose_fields,
+    fit,
+    fit_control_model,
+    stage_outputs,
+)
+
+TOLERANCE = 0.05
+
+
+def simulate(model, steps, output, inputs, seed=1, seconds=300.0, noise=0.01):
+    """Return a history generated from a known model.
+
+    Args:
+        model (PlantModel): the truth
+        steps (int): how many steps
+        output (callable): (step, reading, rng) -> device name -> output
+        inputs (callable): (step, rng) -> input name -> value
+        seed (int): the random seed
+        seconds (float): each step's length
+        noise (float): the standard deviation of the noise added to each reading
+
+    Returns:
+        list: Samples, one unbroken run
+    """
+    rng = random.Random(seed)
+    reading, samples = 10.0, []
+    for k in range(steps):
+        outputs, values = output(k, reading, rng), inputs(k, rng)
+        following = model.step(reading, outputs, values, seconds) + rng.gauss(0, noise)
+        samples.append(Sample(k * seconds, reading, following, seconds, outputs, values, 1))
+        reading = following
+    return samples
+
+
+def heater_history(steps=2000):
+    """Return a heated room's history: a heater raising the reading, the outside temperature
+    pulling it toward itself, and a field with no effect.
+
+    Returns:
+        tuple: (truth, samples)
+    """
+    truth = PlantModel(constant=0.1, self_rate=-0.2, devices={"heater": 1.5}, inputs={"outside": 0.2, "unrelated": 0.0})
+
+    def output(k, reading, rng):
+        share = 1.0 if reading < 12 + 2 * math.sin(k / 80) else 0.0
+        return {"heater": rng.random() if rng.random() < 0.2 else share}
+
+    def inputs(k, rng):
+        return {"outside": 5 + 4 * math.sin(k / 50) + rng.gauss(0, 0.5), "unrelated": rng.gauss(0, 1)}
+
+    return truth, simulate(truth, steps, output, inputs)
+
+
+def cooler_history(steps=2000):
+    """Return a fridge's history: a compressor lowering the reading against a warm room, a door
+    counter warming it, and a field with no effect.
+
+    Returns:
+        tuple: (truth, samples)
+    """
+    truth = PlantModel(
+        constant=-0.2,
+        self_rate=-0.1,
+        devices={"compressor": -6.0},
+        inputs={"room": 0.1, "door": 0.8, "unrelated": 0.0},
+    )
+
+    def output(k, reading, rng):
+        share = 1.0 if reading > 4 + 3 * math.sin(k / 60) else 0.0
+        return {"compressor": rng.random() if rng.random() < 0.2 else share}
+
+    def inputs(k, rng):
+        return {
+            "room": 20 + 3 * math.sin(k / 90) + rng.gauss(0, 1.5),
+            "door": float(rng.random() < 0.1),
+            "unrelated": rng.gauss(0, 1),
+        }
+
+    return truth, simulate(truth, steps, output, inputs)
+
+
+def coefficients(result):
+    """Return a fit's coefficients by parameter name.
+
+    Returns:
+        dict: parameter -> coefficient
+    """
+    return {term["parameter"]: term for term in result["terms"]}
+
+
+def assert_recovered(truth, result):
+    """Assert each non-zero true coefficient is within TOLERANCE of what was fitted."""
+    fitted = result["parameters"]
+    for name, value in truth.parameters().items():
+        if value == 0.0 or name == CONSTANT:
+            continue
+        assert fitted[name] == pytest.approx(value, rel=TOLERANCE), name
+    # The constant is small beside the others in both plants, so judged absolutely.
+    assert fitted[CONSTANT] == pytest.approx(truth.constant, abs=0.1)
+
+
+class TestTheParametersRoundTrip:
+    """The names a fit writes are the names a planner reads, through the one class."""
+
+    def test_parameters_and_from_parameters_agree(self):
+        model = PlantModel(constant=0.1, self_rate=-0.2, devices={"far": 1.0, "near": 2.0}, inputs={"outside": 0.3})
+        named = model.parameters()
+        assert named == {
+            "model_constant": 0.1,
+            "model_self": -0.2,
+            "model_device_far": 1.0,
+            "model_device_near": 2.0,
+            "model_input_outside": 0.3,
+        }
+        assert PlantModel.from_parameters(named, ["far", "near"], ["outside"]) == model
+
+    def test_a_device_with_no_parameter_has_no_term(self):
+        model = PlantModel.from_parameters({CONSTANT: 0, SELF: -0.1, "model_device_far": 1}, ["far", "near"], [])
+        assert model.devices == {"far": 1.0}
+
+    def test_parameters_holding_no_model_are_refused_by_name(self):
+        with pytest.raises(ToolParamError, match="'model_self'"):
+            PlantModel.from_parameters({CONSTANT: 0}, [], [])
+
+    @pytest.mark.parametrize("value", ["1", True, float("nan")])
+    def test_a_parameter_that_is_not_a_finite_number_is_refused(self, value):
+        with pytest.raises(ToolParamError, match="model_self"):
+            PlantModel.from_parameters({CONSTANT: 0, SELF: value}, [], [])
+
+    def test_step_is_the_rate_over_the_step(self):
+        model = PlantModel(constant=1.0, self_rate=-0.5, devices={"heater": 2.0}, inputs={"outside": 0.25})
+        # rate = 1 - 0.5*10 + 2*0.5 + 0.25*4 = -2 per hour, so -1 over half an hour.
+        assert model.rate(10.0, {"heater": 0.5}, {"outside": 4.0}) == pytest.approx(-2.0)
+        assert model.step(10.0, {"heater": 0.5}, {"outside": 4.0}, 1800) == pytest.approx(9.0)
+
+
+class TestRecoveringKnownValues:
+    """The acceptance question: fits of synthetic histories recover the values they came from."""
+
+    def test_a_plant_whose_output_raises_the_reading(self):
+        truth, samples = heater_history()
+        assert_recovered(truth, fit(samples, ["heater"], ["outside", "unrelated"]))
+
+    def test_a_plant_whose_output_lowers_the_reading(self):
+        truth, samples = cooler_history()
+        result = fit(samples, ["compressor"], ["room", "door", "unrelated"])
+        assert_recovered(truth, result)
+        assert result["parameters"]["model_device_compressor"] < 0
+
+    @pytest.mark.parametrize("history", [heater_history, cooler_history])
+    def test_a_field_with_no_effect_is_reported_as_contributing_nothing(self, history):
+        truth, samples = history()
+        devices, inputs = list(truth.devices), list(truth.inputs)
+        terms = coefficients(fit(samples, devices, inputs))
+        unrelated, device = terms["model_input_unrelated"], terms["model_device_" + devices[0]]
+        assert unrelated["evidence"] is False
+        assert unrelated["typical_effect"] < 0.01 * device["typical_effect"]
+        # Every term that does act is found to.
+        assert all(
+            terms[name]["evidence"] for name in truth.parameters() if name != CONSTANT and "unrelated" not in name
+        )
+
+    def test_the_held_out_error_is_measured_and_beats_no_change(self):
+        _, samples = heater_history()
+        prediction = fit(samples, ["heater"], ["outside", "unrelated"])["prediction"]
+        assert prediction["free_run_error"] < prediction["free_run_error_no_change"] / 10
+        assert prediction["one_step_error"] < prediction["one_step_error_no_change"]
+        # The noise added was 0.01 a step: the one-step error cannot honestly be below it.
+        assert prediction["one_step_error"] == pytest.approx(0.01, rel=0.2)
+
+    def test_the_last_quarter_is_held_out(self):
+        _, samples = heater_history(steps=400)
+        assert fit(samples, ["heater"], ["outside"])["samples"] == {"fitted": 300, "held_out": 100}
+
+    def test_the_error_is_measured_on_the_end_of_the_period(self):
+        """Five times the noise in the last quarter, so an error measured anywhere else is small."""
+        truth, quiet = heater_history(steps=1500)
+        _, noisy = heater_history(steps=2000)
+        rng = random.Random(9)
+        tail = [
+            Sample(s.time, s.reading, s.following + rng.gauss(0, 0.05), s.seconds, s.outputs, s.inputs, s.run)
+            for s in noisy[1500:]
+        ]
+        prediction = fit(quiet + tail, ["heater"], ["outside"])["prediction"]
+        assert prediction["one_step_error"] == pytest.approx(0.05, rel=0.2)
+
+    def test_dropping_a_term_that_matters_makes_the_held_out_error_worse(self):
+        _, samples = heater_history()
+        result = fit(samples, ["heater"], ["outside", "unrelated"])
+        terms = coefficients(result)
+        error = result["prediction"]["one_step_error"]
+        assert terms["model_device_heater"]["holdout_error_without"] > 2 * error
+        assert terms["model_input_unrelated"]["holdout_error_without"] == pytest.approx(error, rel=0.05)
+
+    def test_a_settling_reading_reports_its_time_constant(self):
+        _, samples = heater_history()
+        assert fit(samples, ["heater"], ["outside"])["time_constant_hours"] == pytest.approx(5.0, rel=TOLERANCE)
+
+    def test_each_rung_reports_the_sum_of_its_devices(self):
+        truth = PlantModel(constant=0.0, self_rate=-0.2, devices={"far": 1.0, "near": 2.0}, inputs={})
+        samples = simulate(
+            truth,
+            1500,
+            lambda k, reading, rng: {"far": float(rng.random() < 0.5), "near": float(rng.random() < 0.5)},
+            lambda k, rng: {},
+        )
+        stages = [
+            {"level": 0, "set": {"far": False, "near": False}},
+            {"level": 500, "set": {"far": True, "near": False}},
+            {"level": 1000, "set": {"far": True, "near": True}},
+        ]
+        rungs = fit(samples, ["far", "near"], [], stages=stages)["rungs"]
+        assert [rung["level"] for rung in rungs] == [0, 500, 1000]
+        assert [rung["rate"] for rung in rungs] == pytest.approx([0.0, 1.0, 3.0], rel=TOLERANCE, abs=0.01)
+
+    def test_a_driven_device_is_fitted_per_unit_of_its_value(self):
+        truth = PlantModel(constant=0.0, self_rate=-0.3, devices={"lamp": 0.02}, inputs={})
+        samples = simulate(truth, 1500, lambda k, reading, rng: {"lamp": rng.uniform(0, 100)}, lambda k, rng: {})
+        result = fit(samples, ["lamp"], [], stages=[{"level": 400, "set": {"lamp": 40}}], driven={"lamp": "pct"})
+        assert result["parameters"]["model_device_lamp"] == pytest.approx(0.02, rel=TOLERANCE)
+        assert result["rungs"][0]["rate"] == pytest.approx(0.8, rel=TOLERANCE)
+
+
+class TestRefusingWhatTheHistoryCannotSupport:
+    def test_too_few_cycles_says_how_many_were_needed(self):
+        _, samples = heater_history(steps=50)
+        with pytest.raises(ToolParamError, match=r"too few cycles to fit: 50 usable steps.*5 terms need at least 60"):
+            fit(samples, ["heater"], ["outside", "unrelated"])
+
+    def test_a_device_that_never_varied_is_named(self):
+        _, samples = heater_history()
+        off = [Sample(s.time, s.reading, s.following, s.seconds, {"heater": 0.0}, s.inputs, s.run) for s in samples]
+        with pytest.raises(ToolParamError, match=r"device 'heater' never varied.*always 0\.0"):
+            fit(off, ["heater"], ["outside"])
+
+    def test_two_devices_switched_together_cannot_be_told_apart(self):
+        _, samples = heater_history()
+        paired = [
+            Sample(
+                s.time,
+                s.reading,
+                s.following,
+                s.seconds,
+                {"far": s.outputs["heater"], "near": s.outputs["heater"]},
+                s.inputs,
+                s.run,
+            )
+            for s in samples
+        ]
+        with pytest.raises(ToolParamError, match=r"device 'near' moved in step with .*device 'far'"):
+            fit(paired, ["far", "near"], ["outside"])
+
+    def test_an_input_that_is_a_copy_of_the_reading_is_named(self):
+        _, samples = heater_history()
+        copied = [
+            Sample(s.time, s.reading, s.following, s.seconds, s.outputs, {"echo": s.reading * 2 + 1}, s.run)
+            for s in samples
+        ]
+        with pytest.raises(ToolParamError, match=r"input 'echo' moved in step with .*the reading itself"):
+            fit(copied, ["heater"], ["echo"])
+
+
+class TestStageOutputs:
+    def test_a_switched_device_is_one_or_zero_and_a_driven_one_its_value(self):
+        stage = {"level": 500, "set": {"heater": True, "fan": False, "lamp": 40}}
+        assert stage_outputs(stage, {"lamp": "brightness_pct"}) == {"heater": 1.0, "fan": 0.0, "lamp": 40.0}
+
+
+def example():
+    """Return a copy of the shipped example control, which declares four inputs.
+
+    Returns:
+        dict: the control document
+    """
+    import copy
+
+    return copy.deepcopy(CONTROL_EXAMPLE)
+
+
+class TestChoosingFields:
+    def test_the_default_leaves_out_what_pid_input_reads_and_the_clock(self):
+        control = example()
+        control["inputs"]["minute"] = {"source": "clock", "field": "minute_of_day"}
+        assert sorted(choose_fields(control)) == ["dew", "grid_co2", "outside"]
+
+    def test_named_fields_are_used_instead_and_may_include_the_clock(self):
+        control = example()
+        control["inputs"]["minute"] = {"source": "clock", "field": "minute_of_day"}
+        assert sorted(choose_fields(control, ["outside", "minute"])) == ["minute", "outside"]
+
+    def test_a_field_pid_input_reads_is_refused(self):
+        with pytest.raises(ToolParamError, match=r"'inside' is read by pid.input"):
+            choose_fields(example(), ["inside"])
+
+    def test_an_undeclared_name_is_refused_and_points_at_extra_inputs(self):
+        with pytest.raises(ToolParamError, match=r"no declared input: 'solar'.*extra_inputs"):
+            choose_fields(example(), ["solar"])
+
+    def test_a_bare_string_is_refused_rather_than_read_per_letter(self):
+        with pytest.raises(ToolParamError, match="must be a list"):
+            choose_fields(example(), "outside")
+
+    def test_an_extra_input_is_added(self):
+        extra = {"solar": {"source": "openmeteo", "field": "shortwave_radiation", "max_age": 3600}}
+        assert choose_fields(example(), ["outside"], extra)["solar"] == extra["solar"]
+
+    @pytest.mark.parametrize(
+        "name, spec, message",
+        [
+            ("outside", {"source": "openmeteo", "field": "x"}, "already declares"),
+            ("2bad", {"source": "openmeteo", "field": "x"}, "letters, digits"),
+            ("solar", "openmeteo.x", "must be an input declaration"),
+            ("solar", {"source": "openmeteo"}, "'field' is required"),
+            ("solar", {"source": "openmeteo", "field": "x", "fallback": 0}, "'fallback' is not an input key"),
+            ("now", {"source": "clock", "field": "hour"}, "the clock gives only"),
+        ],
+    )
+    def test_an_unusable_extra_input_is_refused(self, name, spec, message):
+        with pytest.raises(ToolParamError, match=message):
+            choose_fields(example(), [], {name: spec})
+
+
+# --- Reading the history ----------------------------------------------------------------
+
+
+CYCLE = 300
+
+
+def recorded(truth, steps, start=1_000_000, seed=2, driven=()):
+    """Return a conservatory's history as InfluxDB would hold it.
+
+    Two heaters with independent random shares, and the outside temperature written every
+    ten minutes to the weather source.
+
+    Args:
+        truth (PlantModel): the plant
+        steps (int): how many cycles
+        start (int): the first cycle's unix seconds
+        seed (int): the random seed
+
+    Returns:
+        tuple: (cycle rows, device rows by device, outside points)
+    """
+    rng = random.Random(seed)
+    cycles, devices, outside = [], {"far": [], "near": []}, []
+    reading = 10.0
+    for k in range(steps):
+        stamp = start + k * CYCLE
+        if k % 2 == 0:
+            outside.append((float(stamp), 5 + 4 * math.sin(k / 40) + rng.gauss(0, 0.3)))
+        shares = {"far": rng.random(), "near": float(rng.random() < 0.5)}
+        cycles.append([stamp, reading, "active"])
+        for device, share in shares.items():
+            if device in driven:
+                # A driven device records its value and no on_seconds; the model's output for
+                # it is that value, here a percentage.
+                devices[device].append([stamp, float(CYCLE), None, share * 100])
+            else:
+                devices[device].append([stamp, float(CYCLE), share * CYCLE, None])
+        value = outside[-1][1]
+        outputs = {device: share * 100 if device in driven else share for device, share in shares.items()}
+        reading = truth.step(reading, outputs, {"outside": value}, CYCLE) + rng.gauss(0, 0.01)
+    return cycles, devices, outside
+
+
+class FakeInflux:
+    """Answers the record's two queries, and an input's history, from lists a test fills in."""
+
+    def __init__(self, cycles, devices, histories):
+        self.cycles = cycles
+        self.devices = devices
+        self.histories = histories
+        self.queries = []
+
+    def run_query(self, _session, _settings, database, query):
+        self.queries.append((database, query))
+        if 'FROM "control_device"' in query:
+            return [
+                QuerySeries(
+                    tags={"device": device, "parameter": ""},
+                    columns=["time", "on_seconds", "seconds", "value"],
+                    values=[[row[0], row[2], row[1], row[3]] for row in rows],
+                )
+                for device, rows in self.devices.items()
+            ]
+        assert 'FROM "control"' in query, query
+        return [QuerySeries(tags={}, columns=["time", "input", "state"], values=self.cycles)] if self.cycles else []
+
+    def history_points(self, _session, _settings, handler, field, start, end, limit):
+        self.queries.append((handler.source, field, start, end, limit))
+        return list(self.histories.get(field, []))
+
+
+@pytest.fixture
+def record(state_directory, monkeypatch):
+    """Record `controls.db` and answer every read from a FakeInflux the test fills in.
+
+    Yields:
+        FakeInflux: the answers
+    """
+    state_directory.set_settings("controls", db="controls")
+    fake = FakeInflux([], {}, {})
+    monkeypatch.setattr(plant_model, "run_query", fake.run_query)
+    monkeypatch.setattr(plant_model, "history_points", fake.history_points)
+    yield fake
+
+
+def document():
+    """Return the harness conservatory with an explicit max_age on its weather input.
+
+    Returns:
+        dict: the control document
+    """
+    found = conservatory()
+    found["inputs"]["outside"]["max_age"] = 1800
+    return found
+
+
+def run_fit(state_directory, fields=("outside",), extra_inputs=None, start=1_000_000, end=2_000_000):
+    """Fit the conservatory over the period, the way the tool does.
+
+    Returns:
+        dict: the fit
+    """
+    from toinflux.general import load_settings
+
+    settings = load_settings(state_directory.settings_file)
+    return fit_control_model(
+        "conservatory",
+        document(),
+        settings,
+        state_directory.settings_file,
+        start,
+        end,
+        list(fields) if fields is not None else None,
+        extra_inputs,
+    )
+
+
+TWO_HEATERS = PlantModel(constant=0.0, self_rate=-0.2, devices={"far": 1.0, "near": 2.0}, inputs={"outside": 0.2})
+
+
+class TestFittingFromTheRecord:
+    def test_the_recorded_history_is_fitted(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 1500)
+        record.histories = {"temperature_2m": outside}
+        result = run_fit(state_directory)
+        for name, value in TWO_HEATERS.parameters().items():
+            if name != CONSTANT:
+                assert result["parameters"][name] == pytest.approx(value, rel=TOLERANCE), name
+        assert result["inputs"] == {"outside": document()["inputs"]["outside"]}
+        assert result["skipped"] == {"not_acting": 0, "gap": 0, "no_device_point": 0, "inputs": {}}
+        assert result["samples"]["fitted"] + result["samples"]["held_out"] == 1499
+
+    def test_a_driven_device_is_fitted_on_its_recorded_value(self, record, state_directory, monkeypatch):
+        truth = PlantModel(constant=0.0, self_rate=-0.2, devices={"far": 1.0, "near": 0.02}, inputs={"outside": 0.2})
+        record.cycles, record.devices, outside = recorded(truth, 1500, driven={"near"})
+        record.histories = {"temperature_2m": outside}
+        dimmed = document()
+        dimmed["devices"]["near"]["parameter"] = "brightness_pct"
+        monkeypatch.setattr(sys.modules[__name__], "document", lambda: dimmed)
+        result = run_fit(state_directory)
+        assert result["parameters"]["model_device_near"] == pytest.approx(0.02, rel=TOLERANCE)
+
+    def test_a_cycle_that_did_not_run_the_loop_is_left_out_whatever_it_carries(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        stamp, reading, _ = record.cycles[200]
+        record.cycles[200] = [stamp, reading, "fail_safe"]
+        record.histories = {"temperature_2m": outside}
+        assert run_fit(state_directory)["skipped"]["not_acting"] == 2
+
+    def test_it_reads_that_control_from_the_record_s_database(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        record.histories = {"temperature_2m": outside}
+        run_fit(state_directory)
+        record = [query for query in record.queries if len(query) == 2]
+        assert {database for database, _ in record} == {"controls"}
+        assert all("\"control\" = 'conservatory'" in query for _, query in record)
+
+    def test_an_input_is_read_back_by_twice_its_max_age(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        record.histories = {"temperature_2m": outside}
+        run_fit(state_directory, start=1_000_000)
+        (read,) = [query for query in record.queries if len(query) == 5]
+        # outside's max_age is 1800, so from an hour before the period.
+        assert read == ("openmeteo", "temperature_2m", "1970-01-12T12:46:40Z", "1970-01-24T03:33:20Z", 100_001)
+
+    def test_a_fail_safe_cycle_breaks_the_steps_either_side(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        record.cycles[200] = [record.cycles[200][0], None, "fail_safe"]
+        record.histories = {"temperature_2m": outside}
+        assert run_fit(state_directory)["skipped"]["not_acting"] == 2
+
+    def test_a_missed_cycle_is_a_gap_not_a_long_step(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        del record.cycles[200]
+        record.histories = {"temperature_2m": outside}
+        assert run_fit(state_directory)["skipped"]["gap"] == 1
+
+    def test_an_input_older_than_its_max_age_leaves_the_step_out(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        # Drop an hour of weather in the middle: the cycles over it have no usable reading.
+        middle = record.cycles[200][0]
+        record.histories = {"temperature_2m": [p for p in outside if not middle <= p[0] < middle + 3600]}
+        skipped = run_fit(state_directory)["skipped"]
+        # The point before the hole is 600s before it and serves for 1800s, so the cycles from
+        # 1500s to 3300s into the hole - seven of them - have nothing.
+        assert skipped["inputs"] == {"outside": 7}
+
+    def test_a_difference_input_reads_the_change_from_the_point_before(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        counter = [(float(stamp), float(k)) for k, (stamp, _, _) in enumerate(record.cycles)]
+        record.histories = {"temperature_2m": outside, "che": counter}
+        extra = {"rising": {"source": "openmeteo", "field": "che", "difference": True}}
+        # A counter rising by one a cycle differs by exactly one every time: read as the
+        # value it would vary, and be fitted; read as a difference, it never varies.
+        with pytest.raises(ToolParamError, match=r"input 'rising' never varied .*always 1\.0"):
+            run_fit(state_directory, extra_inputs=extra)
+
+    def test_the_clock_is_read_in_the_control_s_zone(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        clocked = document()
+        clocked["inputs"]["minute"] = {"source": "clock", "field": "minute_of_day"}
+        from toinflux.general import load_settings
+        from toinflux.plant_model import gather_samples
+
+        settings = load_settings(state_directory.settings_file)
+        samples, _ = gather_samples(
+            clocked,
+            "conservatory",
+            settings,
+            state_directory.settings_file,
+            1_000_000,
+            2_000_000,
+            {"minute": clocked["inputs"]["minute"]},
+        )
+        # 1,000,000 is 13:46:40 UTC on 12 January 1970, and London was on UTC+1 all that year.
+        assert samples[0].inputs == {"minute": float(14 * 60 + 46)}
+
+    def test_an_undeclared_input_is_fitted_and_noted(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        rng = random.Random(3)
+        solar = [(float(stamp), rng.uniform(0, 500)) for stamp, _, _ in record.cycles]
+        record.histories = {"temperature_2m": outside, "shortwave_radiation": solar}
+        extra = {"solar": {"source": "openmeteo", "field": "shortwave_radiation"}}
+        result = run_fit(state_directory, extra_inputs=extra)
+        assert "model_input_solar" in result["parameters"]
+        assert "'solar' is not declared in the control" in result["note"]
+
+
+class TestRefusingAHistoryThatIsNotOne:
+    def test_no_record_names_the_setting(self, state_directory):
+        with pytest.raises(ToolParamError, match=r"controls\.db"):
+            run_fit(state_directory)
+
+    def test_no_cycles_says_so(self, record, state_directory):
+        with pytest.raises(ToolParamError, match="recorded no cycles in the period"):
+            run_fit(state_directory)
+
+    def test_an_input_with_no_history_is_named(self, record, state_directory):
+        record.cycles, record.devices, _ = recorded(TWO_HEATERS, 400)
+        with pytest.raises(
+            ToolParamError, match=r"input 'outside' \('openmeteo' field 'temperature_2m'\) has no history"
+        ):
+            run_fit(state_directory)
+
+    def test_a_device_the_document_no_longer_has_is_refused(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        record.devices["old"] = record.devices["far"]
+        record.histories = {"temperature_2m": outside}
+        with pytest.raises(ToolParamError, match=r"'old', which the control no longer has"):
+            run_fit(state_directory)
+
+    def test_a_device_with_no_points_is_refused(self, record, state_directory):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        del record.devices["near"]
+        record.histories = {"temperature_2m": outside}
+        with pytest.raises(ToolParamError, match=r"no recorded points for device 'near'"):
+            run_fit(state_directory)
+
+    def test_a_device_recorded_on_two_parameters_is_refused(self, record, state_directory, monkeypatch):
+        record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
+        record.histories = {"temperature_2m": outside}
+        original = record.run_query
+
+        def twice(*args):
+            found = original(*args)
+            if 'FROM "control_device"' in args[3]:
+                found.append(QuerySeries(tags={"device": "far", "parameter": "pct"}, columns=["time"], values=[]))
+            return found
+
+        monkeypatch.setattr(plant_model, "run_query", twice)
+        with pytest.raises(ToolParamError, match=r"'far' was recorded on 2 parameters"):
+            run_fit(state_directory)
+
+    def test_more_points_than_one_call_reads_is_refused(self, record, state_directory, monkeypatch):
+        record.cycles = [[k, 10.0, "active"] for k in range(MAX_HISTORY_POINTS + 1)]
+        with pytest.raises(ToolParamError, match=r"more than 100000 points of the cycles of control 'conservatory'"):
+            run_fit(state_directory)
+
+    def test_a_device_name_that_cannot_be_a_parameter_is_refused(self, record, state_directory):
+        document = conservatory()
+        document["devices"]["far heater"] = document["devices"].pop("far")
+        from toinflux.general import load_settings
+
+        with pytest.raises(ToolParamError, match=r"'far heater' cannot be part of a parameter name"):
+            fit_control_model(
+                "conservatory", document, load_settings(state_directory.settings_file), None, 0, 1, ["outside"]
+            )

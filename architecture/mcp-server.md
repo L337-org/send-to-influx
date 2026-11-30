@@ -299,11 +299,12 @@ network-facing server.
 
 ## Control tools (`toinflux/mcp_controls.py`, `register_control_tools()`)
 
-Eight tools in two tiers behind two switches.
+Nine tools in two tiers behind two switches.
 
 **`controls.enabled` registers the read tier**: `list_controls` for what is stored and what is
 running, `get_control` for one document as held on disk, `get_control_state` for what a running
-control has since worked out, `get_control_devices` for each device's share of a period, and
+control has since worked out, `get_control_devices` for each device's share of a period,
+`fit_control_model` for a model of the plant fitted from the recorded history, and
 `get_control_schema` for the document format itself. **`controls.mcp_write` then adds the write tier**: `save_control`,
 `set_control_enabled` and `delete_control`.
 
@@ -333,6 +334,13 @@ across both. The device measurement is not a source of its own for `query_histor
 axis would be two tags, and the read layer has one. Both queries are run against real InfluxDB 1.8
 and 2.7 servers in `tests/integration/test_control_devices_influxdb.py`, which is the only evidence that the
 InfluxQL is accepted - the unit tests answer from a list.
+
+**`fit_control_model` is registered only where `controls.db` is set**, for the same reason, and
+does its work in `toinflux/plant_model.py`, which imports nothing from the MCP layer so a
+control process can step the same model; read the plant model section of
+[runtime.md](runtime.md) before changing either. It reads the cycles, the device points and each
+input's history itself rather than through `query_history`, because it needs every point of
+several series aligned step by step, not a page of one.
 
 **Register each tier only where its switch is true.** A capability that is switched off should be
 absent from the advertised surface rather than present and refusing, because a tool a model can see

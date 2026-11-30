@@ -386,6 +386,48 @@ this is how it is wired and what must not change.
 - **`i` is simple-pid's integral term**, in levels, not the accumulated error. That is what makes
   it usable later as a starting output, and `TestTheTermsOfTheLastStep` holds it.
 
+## The plant model (`toinflux/plant_model.py`)
+
+A first-order linear model of how a control's reading responds to its devices and inputs,
+`PlantModel`, and its fit from the control's own history. CONTROLS.md, "Fitting a model of the
+plant", has the formula and what each value means; the MCP tool is `fit_control_model` in
+`toinflux/mcp_controls.py`. This is what must not change and why.
+
+- **One model for the fit and for a planner.** `PlantModel.rate()`, `step()`, `parameters()` and
+  `from_parameters()` are the whole contract, and the parameter names (`model_constant`,
+  `model_self`, `model_device_<device>`, `model_input_<input>`) are what a control document holds
+  them as. A planner steps the same class a fit produced, so the two cannot disagree about what a
+  number means. `TestTheParametersRoundTrip` in `tests/test_plant_model.py` holds the names.
+- **A term per device, not per rung or per level.** A rung's level is on the author's own scale,
+  not proportional to effect (a 500/750/1000 ladder of two unequal heaters), and a term per rung
+  is unidentifiable where the recorded output is a time-weighted mix of two rungs. A device's
+  output is its share of the cycle on (switched) or its value (driven), read from
+  `control_device`; a rung's effect is the sum of its devices' terms. Rejected: one term on
+  `delivered`, which is right only where level is proportional to effect.
+- **Least squares by Householder QR in pure Python.** The reading and the constant are nearly
+  collinear on a plant held near its setpoint, and the normal equations square the condition
+  number that makes them so. No numpy: it is a compiled dependency, and the `.deb` is one
+  architecture-independent build. A few thousand rows by a handful of terms fits in well under a
+  second.
+- **The rate is per hour and measured over the actual gap between the two cycles**, so a model
+  does not depend on `cycle_seconds`, and a late cycle is a longer step rather than a wrong one.
+  A gap over `GAP_TOLERANCE` times the window is a missed cycle and breaks the step.
+- **Each input is aligned to a step as the control would have seen it**: the newest point at or
+  before the step's start within the input's `max_age`, from the same measurement and producer a
+  cycle reads (`inputs.history_points()` shares `_measurement()` and `_read_filters()` with the
+  cycle's read). The planner will see inputs the same way.
+- **The held-out part is the end of the period, not a random sample.** Adjacent steps are nearly
+  identical, so a random split measures the fit on data it has effectively seen. The free-run
+  error is reported beside the one-step error because a one-step error is small on any slow plant
+  whatever the model.
+- **It refuses rather than fits** where the history cannot say what it is asked: too few steps
+  for the terms, a term that never varied or is collinear with earlier ones (named, from the QR
+  pivot), a device in the record that the document no longer has, or a device on two
+  `parameter`s. A fit across a document edit attributes one ladder's effect to another, and
+  returns plausible numbers that are wrong.
+- **Every series read is bounded** at `MAX_HISTORY_POINTS`, asking for one more and refusing
+  where it arrives, because an InfluxDB read here has no size cap of its own.
+
 ## The control rule language (`toinflux/rules.py`)
 
 A control's setpoint, cap and gate are expressions - hold the conservatory at the greater of the

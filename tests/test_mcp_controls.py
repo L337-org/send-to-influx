@@ -25,6 +25,7 @@ from toinflux.exceptions import ConfigError
 from toinflux.exceptions import ToolParamError
 from toinflux.mcp_controls import (
     _control_devices_result,
+    _fit_model_result,
     _control_schema_result,
     _control_state_result,
     _delete_control_result,
@@ -264,6 +265,10 @@ class TestRegistration:
         refuse is one a model would still try."""
         assert "get_control_devices" not in self._tools({"controls": {"enabled": True}})
         assert "get_control_devices" in self._tools({"controls": {"enabled": True, "db": "controls"}})
+
+    def test_the_model_fit_is_offered_only_where_the_history_is_recorded(self):
+        assert "fit_control_model" not in self._tools({"controls": {"enabled": True}})
+        assert "fit_control_model" in self._tools({"controls": {"enabled": True, "db": "controls"}})
 
     def test_reading_is_not_gated_behind_the_write_flag(self):
         """A control document holds no secrets, and gating "what is this install controlling"
@@ -1408,3 +1413,72 @@ class TestSummarisingAControlsDevices:
     def test_a_period_that_ends_before_it_starts_is_refused(self, state_directory, answers):
         with pytest.raises(ToolParamError, match="must be before"):
             _control_devices_result("conservatory", "now", "-1h", state_directory.settings_file)
+
+
+class TestFittingAControlsModel:
+    """`fit_control_model`'s own refusals and what it hands the fit. The fit is tested in
+    ``tests/test_plant_model.py``, and its queries against real InfluxDB servers in
+    ``tests/integration/test_plant_model_influxdb.py``."""
+
+    @pytest.fixture
+    def fitted(self, state_directory, monkeypatch):
+        """Record `controls.db`, store the conservatory, and catch what reaches the fit.
+
+        Yields:
+            list: the arguments of each call to the fit
+        """
+        from toinflux import plant_model
+
+        state_directory.set_settings("controls", db="controls")
+        state_directory.write_control(conservatory())
+        calls = []
+
+        def fake(*args):
+            calls.append(args)
+            return {"parameters": {}}
+
+        monkeypatch.setattr(plant_model, "fit_control_model", fake)
+        yield calls
+
+    def test_the_document_and_period_reach_the_fit(self, state_directory, fitted):
+        result = _fit_model_result(
+            "conservatory",
+            "2026-11-01T00:00:00Z",
+            "2026-11-02T00:00:00Z",
+            ["outside"],
+            None,
+            state_directory.settings_file,
+        )
+        assert result == {
+            "control": "conservatory",
+            "start": "2026-11-01T00:00:00Z",
+            "end": "2026-11-02T00:00:00Z",
+            "parameters": {},
+        }
+        (args,) = fitted
+        name, document, settings, settings_file, start, end, fields, extra = args
+        assert (name, document, settings_file) == ("conservatory", conservatory(), state_directory.settings_file)
+        assert (start, end, fields, extra) == (1793491200.0, 1793577600.0, ["outside"], None)
+
+    def test_nothing_recorded_names_the_setting(self, state_directory):
+        state_directory.write_control(conservatory())
+        with pytest.raises(ToolParamError, match=r"controls\.db"):
+            _fit_model_result("conservatory", "-1d", "now", settings_file=state_directory.settings_file)
+
+    @pytest.mark.parametrize("name", ["../etc", "Conservatory", ""])
+    def test_an_invalid_name_is_refused_before_anything_is_read(self, state_directory, fitted, name):
+        with pytest.raises(ToolParamError):
+            _fit_model_result(name, "-1d", "now", settings_file=state_directory.settings_file)
+        assert fitted == []
+
+    def test_a_control_that_does_not_exist_is_refused(self, state_directory, fitted):
+        with pytest.raises(ConfigError, match="nosuchcontrol"):
+            _fit_model_result("nosuchcontrol", "-1d", "now", settings_file=state_directory.settings_file)
+
+    def test_a_period_that_ends_before_it_starts_is_refused(self, state_directory, fitted):
+        with pytest.raises(ToolParamError, match="must be before"):
+            _fit_model_result("conservatory", "now", "-1d", settings_file=state_directory.settings_file)
+
+    def test_extra_inputs_that_are_not_a_mapping_are_refused(self, state_directory, fitted):
+        with pytest.raises(ToolParamError, match="extra_inputs must map a name"):
+            _fit_model_result("conservatory", "-1d", "now", None, ["solar"], state_directory.settings_file)
