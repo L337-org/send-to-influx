@@ -854,6 +854,60 @@ devices:
 safe_state: unenergised
 ```
 
+### With a fallback
+
+An input that only gates or shapes the control, with a value that errs safe when it cannot be
+read. A grow lamp tops up daylight over a seed tray during the seedlings' day, but only while
+the grid is reasonably clean. `grid` has a `fallback` of 300: if the carbon-intensity feed is
+down, the control assumes a dirty grid, `enable_when` keeps the lamp off, and the cycle is not
+a failure. `light`, the reading the loop steers on, has no fallback - the store refuses one
+there - so if the sensor cannot be read the lamp goes to its safe state instead.
+
+```yaml
+name: grow_lamp
+enabled: true
+timezone: Europe/London
+parameters:
+  target: 2000.0
+inputs:
+  light:
+    source: hue
+    field: light_level_seedlings
+    max_age: 60
+  grid:
+    source: carbonintensity
+    field: intensity_actual
+    max_age: 3600
+    fallback: 300
+pid:
+  input: light
+  setpoint: target
+  kp: 2.0
+  ki: 0.01
+  kd: 0.0
+output:
+  cycle_seconds: 60
+  min_transition_seconds: 60
+  stages:
+  - level: 0
+    set:
+      lamp: 0
+  - level: 1000
+    set:
+      lamp: 100
+devices:
+  lamp:
+    source: hue
+    device: Seedling lamp
+    parameter: brightness_pct
+enable_when: grid < 250
+safe_state: unenergised
+active_period:
+  from: '06:00'
+  to: '22:00'
+  end_state: unenergised
+```
+
 Watching one run
 ----------------
 

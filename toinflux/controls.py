@@ -483,6 +483,48 @@ CONTROL_EXAMPLES = {
             "safe_state": "unenergised",
         },
     },
+    "with_a_fallback": {
+        "use_when": (
+            "an input only gates or shapes the control and has a value that errs safe when it "
+            "cannot be read. Give that input a `fallback` and an outage of its source leaves the "
+            "control running on that value; leave it off the input the loop steers on, which "
+            "still sends the devices to their safe state when it cannot be read"
+        ),
+        "tuning": (
+            "kp 2.0 against a ladder topping out at 1000 means a fully lit lamp at 500 lux short "
+            "of target, which suits a grow lamp hung close over a tray, where it moves the "
+            "reading by about that much at full. **Measure yours**, as for the dimming example: "
+            "the same lamp a metre higher moves it far less. See `tuning` in the schema"
+        ),
+        "document": {
+            "name": "grow_lamp",
+            "enabled": True,
+            "timezone": "Europe/London",
+            "parameters": {"target": 2000.0},
+            "inputs": {
+                # No fallback: the loop steers on this, so without a reading the lamp goes to
+                # its safe state, and the store refuses a fallback here anyway.
+                "light": {"source": "hue", "field": "light_level_seedlings", "max_age": 60},
+                # A fallback: an outage of the grid feed assumes a dirty grid, which keeps the
+                # lamp off through enable_when rather than failing the cycle.
+                "grid": {"source": "carbonintensity", "field": "intensity_actual", "max_age": 3600, "fallback": 300},
+            },
+            "pid": {"input": "light", "setpoint": "target", "kp": 2.0, "ki": 0.01, "kd": 0.0},
+            "output": {
+                "cycle_seconds": 60,
+                "min_transition_seconds": 60,
+                "stages": [
+                    {"level": 0, "set": {"lamp": 0}},
+                    {"level": 1000, "set": {"lamp": 100}},
+                ],
+            },
+            "devices": {"lamp": {"source": "hue", "device": "Seedling lamp", "parameter": "brightness_pct"}},
+            "enable_when": "grid < 250",
+            "safe_state": "unenergised",
+            # The seedlings' day: the lamp tops up daylight only inside it.
+            "active_period": {"from": "06:00", "to": "22:00", "end_state": "unenergised"},
+        },
+    },
 }
 
 
