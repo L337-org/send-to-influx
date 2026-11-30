@@ -103,7 +103,7 @@ BUILT_IN_SAFE_STATES = (SAFE_STATE_UNENERGISED, SAFE_STATE_ENERGISED, SAFE_STATE
 #
 # `parameters` is deliberately not here - its keys are the operator's own names - and
 # neither is a stage's `set`, whose keys are checked against the device list instead.
-INPUT_KEYS = frozenset({"source", "field", "instance", "max_age", "difference"})
+INPUT_KEYS = frozenset({"source", "field", "instance", "max_age", "difference", "fallback"})
 DEVICE_KEYS = frozenset({"source", "device", "instance", "min_transition_seconds", "parameter"})
 PID_KEYS = frozenset({"input", "setpoint", "kp", "ki", "kd", "starting_output"})
 OUTPUT_KEYS = frozenset({"cycle_seconds", "min_transition_seconds", "max_level", "stages"})
@@ -156,9 +156,11 @@ CONTROL_KEY_HELP = {
     "timezone": "an IANA zone name for the active period; absent means this machine's local time",
     "parameters": "constants the rules may read, such as a target temperature, adjustable at runtime",
     "inputs": (
-        "name -> {source, field, instance, max_age, difference}: the readings the rules may use, "
-        "including a collected forecast field such as temperature_2m_forecast_4h. "
-        "difference: true gives the newest value minus the one before it, sign kept. Source "
+        "name -> {source, field, instance, max_age, difference, fallback}: the readings the rules "
+        "may use, including a collected forecast field such as temperature_2m_forecast_4h. "
+        "difference: true gives the newest value minus the one before it, sign kept. fallback: a "
+        "number the rules use where the reading is unusable, rather than failing the cycle; "
+        "refused on any input pid.input reads. Source "
         f"{CLOCK_SOURCE!r} is built in and gives the local time, as field "
         + " or ".join(repr(field) for field in CLOCK_FIELDS)
     ),
@@ -1419,7 +1421,49 @@ def validate_control_rules(document):
             parse_rule(text, allowed_names=names + ((SETPOINT_NAME,) if reads_setpoint else ()))
         except RuleSyntaxError as exc:
             errors.append(f"{where}: {_setpoint_hint(text, names, where, reads_setpoint) or exc}")
+    _check_no_fallback_steers(document, names, errors)
     return errors
+
+
+def _check_no_fallback_steers(document, names, errors) -> None:
+    """Refuse a ``fallback`` on any input the ``pid.input`` rule reads.
+
+    A fallback is a guess, and steering on a guessed measurement of the very thing being
+    controlled is worse than stopping: the loop would drive the devices for as long as the
+    reading stayed unusable, against a value nobody measured. Every other input only shapes
+    the setpoint, a cap or a gate, where a value that errs safe is a sound answer.
+
+    Which inputs the rule reads is asked of the parser rather than worked out from the text:
+    the rule is parsed once without each input with a fallback, and a refusal means it reads
+    that one.
+
+    Args:
+        document (dict): the control document, whose rules already parse
+        names (tuple): the names the rules may read
+        errors (list): appended to with any problems found
+    """
+    from toinflux.rules import RuleSyntaxError, parse_rule
+
+    text = (document.get("pid") or {}).get("input")
+    if not isinstance(text, str):
+        return
+    try:
+        parse_rule(text, allowed_names=names)
+    except RuleSyntaxError:
+        # Reported above, as a broken rule; it reads nothing a fallback could matter to.
+        return
+    inputs = document.get("inputs") or {}
+    for name, spec in sorted(inputs.items(), key=lambda item: repr(item[0])):
+        if not (isinstance(spec, dict) and "fallback" in spec):
+            continue
+        try:
+            parse_rule(text, allowed_names=tuple(other for other in names if other != name))
+        except RuleSyntaxError:
+            errors.append(
+                f"inputs[{name!r}]: has a fallback, but pid.input reads it - steering on a guessed "
+                f"measurement of the thing being controlled is worse than stopping, so a reading "
+                f"the loop steers on goes to the safe state when it is unusable instead"
+            )
 
 
 def _setpoint_hint(text, names, where, reads_setpoint):
@@ -1917,7 +1961,9 @@ def _check_clock_inputs(entries, errors) -> None:
 def _check_input_options(entries, errors) -> None:
     """Refuse an input option of the wrong type.
 
-    ``difference`` is exactly true or false. A quoted ``"true"`` is a string, and read as
+    ``fallback`` is a finite number, because it is handed to the rules as a reading would be,
+    and a nan there defeats every comparison a rule makes. ``difference`` is exactly true or
+    false. A quoted ``"true"`` is a string, and read as
     truthy it would report a difference the operator may not have meant; read as false it
     would report a counter's raw total to a rule written for its change.
 
@@ -1926,8 +1972,12 @@ def _check_input_options(entries, errors) -> None:
         errors (list): appended to with any problems found
     """
     for key, spec in sorted((entries or {}).items(), key=lambda item: repr(item[0])):
-        if isinstance(spec, dict) and "difference" in spec and not isinstance(spec["difference"], bool):
+        if not isinstance(spec, dict):
+            continue
+        if "difference" in spec and not isinstance(spec["difference"], bool):
             errors.append(f"inputs[{key!r}]: difference must be true or false, got {spec['difference']!r}")
+        if "fallback" in spec and not _is_number(spec["fallback"]):
+            errors.append(f"inputs[{key!r}]: fallback must be a number, got {spec['fallback']!r}")
 
 
 def _check_one_key_per_actuator(document, devices, errors) -> None:

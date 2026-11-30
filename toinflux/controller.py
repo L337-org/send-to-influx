@@ -76,15 +76,16 @@ class StepTerms:
 _LOOP_IRRELEVANT_KEYS = frozenset({"name", "enabled", "timezone", "enable_when", "safe_state", "active_period"})
 
 #: The same, at the positions the format puts them. `max_age` decides how fresh a reading must
-#: be rather than what it measures, and a transition minimum is a promise about wear rather
-#: than about scale; both are edited in ordinary tuning, and discarding a hard-won integral for
-#: either would be the over-reaction this digest is deliberately narrow to avoid.
+#: be rather than what it measures, `fallback` what to assume when there is none, and a
+#: transition minimum is a promise about wear rather than about scale; all three are edited in
+#: ordinary tuning, and discarding a hard-won integral for any of them would be the
+#: over-reaction this digest is deliberately narrow to avoid.
 #:
 #: **By position, not by name.** Stripping every key so called, wherever it appeared, also
 #: stripped a device or a parameter the operator had *named* `max_age` - removing that
 #: binding or that value from the digest entirely, which is the opposite of what the exclusion
 #: is for. A control's own names share a namespace with nothing.
-_LOOP_IRRELEVANT_AT = (("inputs", "max_age"), ("devices", "min_transition_seconds"))
+_LOOP_IRRELEVANT_AT = (("inputs", "max_age"), ("inputs", "fallback"), ("devices", "min_transition_seconds"))
 
 
 def _loop_material(document):

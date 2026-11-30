@@ -1469,7 +1469,19 @@ class TestTheRecordOfEachCycle:
         (point,) = _recorded_points(influx)
         assert point.startswith("control,control=conservatory ")
         fields = _fields(point)
-        assert set(fields) == {"input", "setpoint", "demand", "p", "i", "d", "kp", "ki", "kd", "delivered", "state"}
+        assert set(fields) == {
+            "input",
+            "setpoint",
+            "demand",
+            "p",
+            "i",
+            "d",
+            "kp",
+            "ki",
+            "kd",
+            "delivered",
+            "state",
+        }
         assert fields["state"] == '"active"'
         terms = recorded.controller.last_step
         assert float(fields["demand"]) == pytest.approx(terms.demand)
@@ -1781,3 +1793,153 @@ class TestItSaysWhatTheLoopStartedFrom:
             process.close()
         assert "started from pid.starting_output (integral 600)" in caplog.text
         assert process.transitions.loop["started_from"] == "starting_output"
+
+
+class TestAFallback:
+    """An input with a `fallback` gives the rules that number instead of failing the cycle.
+
+    A solar surplus and a car-charging signal rather than a temperature: the inputs a fallback
+    is for are the ones that enable cheap running, where "unknown" has an obvious safe answer.
+    """
+
+    @staticmethod
+    def _gathering(installation, monkeypatch, outcome, spec_extra=None, max_age=900.0):
+        """Run gather with `surplus` reading as `outcome` - a value or an exception to raise.
+
+        Returns:
+            tuple: (bindings, the fallbacks gather reported)
+        """
+        from types import SimpleNamespace
+
+        document = conservatory()
+        document["inputs"] = {
+            "inside": {"source": "hue", "field": "conservatory_temperature"},
+            "surplus": {"source": "hue", "field": "solar_surplus", "fallback": 0, **(spec_extra or {})},
+        }
+
+        def read(session, settings, spec, **kwargs):
+            if spec["field"] != "solar_surplus":
+                return SimpleNamespace(value=16.0, timestamp=0.0, age=0.0, live=False)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr("toinflux.control_process.read_input", read)
+        monkeypatch.setattr("toinflux.control_process.input_max_age", lambda *a, **k: max_age)
+        fallbacks = {}
+        bindings = gather(
+            document, installation.settings, None, settings_file=installation.settings_file, fallbacks=fallbacks
+        )
+        return bindings, fallbacks
+
+    @pytest.mark.parametrize(
+        "outcome, why",
+        [
+            (SourceConnectionError("no value available for 'solar_surplus': InfluxDB holds no point"), "no point"),
+            (SourceConnectionError("no value available: the live read failed (bridge unreachable)"), "unreachable"),
+            (SourceConnectionError("no difference available for 'solar_surplus'"), "difference"),
+        ],
+        ids=["no-point", "unreachable", "one-point-difference"],
+    )
+    def test_an_unreadable_input_takes_its_fallback(self, installation, monkeypatch, outcome, why):
+        bindings, fallbacks = self._gathering(installation, monkeypatch, outcome)
+        assert bindings["surplus"] == 0.0 and bindings["inside"] == 16.0
+        assert fallbacks == {"surplus": outcome}
+
+    def test_a_stale_input_takes_its_fallback(self, installation, monkeypatch):
+        from types import SimpleNamespace
+
+        stale = SimpleNamespace(value=2500.0, timestamp=0.0, age=7200.0, live=False)
+        bindings, fallbacks = self._gathering(installation, monkeypatch, stale)
+        assert bindings["surplus"] == 0.0
+        assert "is 7200s old" in str(fallbacks["surplus"])
+
+    def test_a_non_finite_input_takes_its_fallback(self, installation, monkeypatch):
+        from types import SimpleNamespace
+
+        bad = SimpleNamespace(value=float("nan"), timestamp=0.0, age=0.0, live=False)
+        bindings, fallbacks = self._gathering(installation, monkeypatch, bad)
+        assert bindings["surplus"] == 0.0 and "not a value a control can act on" in str(fallbacks["surplus"])
+
+    def test_a_usable_reading_is_used_and_reports_nothing(self, installation, monkeypatch):
+        from types import SimpleNamespace
+
+        good = SimpleNamespace(value=1200.0, timestamp=0.0, age=10.0, live=False)
+        bindings, fallbacks = self._gathering(installation, monkeypatch, good)
+        assert bindings["surplus"] == 1200.0 and fallbacks == {}
+
+    def test_a_configuration_fault_is_never_covered(self, installation, monkeypatch):
+        """A misspelt field given a fallback would be hidden for ever."""
+        with pytest.raises(ConfigError, match="unusable field"):
+            self._gathering(installation, monkeypatch, ConfigError("control input names an unusable field"))
+
+    def test_without_one_the_cycle_still_fails(self, installation, monkeypatch):
+        document = conservatory()
+        document["inputs"]["outside"]["field"] = "nowhere"
+        monkeypatch.setattr(
+            "toinflux.control_process.read_input",
+            unittest.mock.MagicMock(side_effect=SourceConnectionError("no value available")),
+        )
+        with pytest.raises(SourceConnectionError):
+            gather(document, installation.settings, None, settings_file=installation.settings_file)
+
+
+@pytest.fixture
+def with_a_surplus(state_directory, monkeypatch):
+    """Yield a recorded control reading a solar surplus nothing collects, with a fallback.
+
+    The stub bridge answers commands but models no sensor read, so the live read that follows
+    an empty stored read is made to fail the way an unreachable bridge's does.
+
+    Yields:
+        ControlProcess: the control, closed afterwards
+    """
+    from toinflux.philipshue import Hue
+
+    def unreachable(self):
+        raise SourceConnectionError("Hue bridge unreachable")
+
+    monkeypatch.setattr(Hue, "get_data", unreachable)
+    installation = state_directory
+    installation.set_settings("controls", db="control_db")
+    document = conservatory()
+    document["inputs"]["surplus"] = {"source": "hue", "field": "solar_surplus", "fallback": 0, "max_age": 600}
+    document["enable_when"] = "surplus >= 0"
+    installation.write_control(document)
+    process = ControlProcess("conservatory", settings_file=installation.settings_file)
+    try:
+        yield process
+    finally:
+        process.guard.close()
+        process.close()
+
+
+class TestAFallbackInACycle:
+    def test_the_cycle_runs_and_is_recorded_as_active(self, with_a_surplus, influx, bridge):
+        """Against the stub bridge and InfluxDB: nothing holds `solar_surplus`, so the read
+        fails for real, and the cycle acts on the fallback instead of going safe."""
+        decision = with_a_surplus.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        assert decision is not None and decision.actuating
+        (point,) = _recorded_points(influx)
+        fields = _fields(point)
+        assert fields["state"] == '"active"'
+        assert "inputs_on_fallback" not in fields, "the log says it; the history does not carry it"
+
+    def test_it_is_said_once_when_it_starts_and_once_when_it_ends(self, with_a_surplus, influx, bridge, caplog):
+        with caplog.at_level(logging.DEBUG):
+            for _ in range(3):
+                with_a_surplus.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        started = [r for r in caplog.records if r.levelno == logging.WARNING and "fallback" in r.getMessage()]
+        assert len(started) == 1, [r.getMessage() for r in started]
+        message = started[0].getMessage()
+        assert "'conservatory'" in message and "'surplus'" in message and "fallback 0" in message
+        assert "solar_surplus" in message, "the reason must say what could not be read"
+        caplog.clear()
+        influx.write_reading("solar_surplus", 850.0)
+        with caplog.at_level(logging.INFO):
+            for _ in range(2):
+                with_a_surplus.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        recovered = [
+            r.getMessage() for r in caplog.records if "usable reading for input 'surplus' again" in r.getMessage()
+        ]
+        assert len(recovered) == 1, recovered

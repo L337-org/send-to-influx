@@ -68,7 +68,7 @@ The document
 | `devices` | yes | name -> {source, device, instance, min_transition_seconds, parameter}: what the control drives |
 | `enable_when` | no | a rule gating actuation; the control acts only while it evaluates non-zero |
 | `enabled` | no | true or false; false keeps the document and runs no process for it at all |
-| `inputs` | yes | name -> {source, field, instance, max_age, difference}: the readings the rules may use, including collected forecasts; source `clock` is built in and gives the local time |
+| `inputs` | yes | name -> {source, field, instance, max_age, difference, fallback}: the readings the rules may use, including collected forecasts; source `clock` is built in and gives the local time |
 | `name` | no | the control's own name, which must match the file it is stored as |
 | `output` | yes | cycle_seconds, min_transition_seconds, an optional max_level rule, and the stage ladder |
 | `parameters` | no | constants the rules may read, such as a target temperature, adjustable at runtime |
@@ -111,7 +111,8 @@ Each input reads the newest stored point of its field (and the one before it, fo
 `difference`). Where that point is older than the
 larger of the input's `max_age` and the source's `minimum_interval`, the control asks the
 source live, and a reading still older than `max_age` is not acted on: the cycle is
-`fail_safe` and the devices go to their `safe_state`. An input with no `max_age` takes the
+`fail_safe` and the devices go to their `safe_state` - unless the input has a `fallback`,
+below. An input with no `max_age` takes the
 source section's `max_age` where the settings set one, and otherwise the source's own
 default, its class's `DEFAULT_MAX_AGE`, which the commented `max_age` line in each source's
 section of `example_settings.yaml` also shows.
@@ -130,6 +131,49 @@ better than stopping? The answer differs by input:
   device where acting on old information is worse than doing nothing, keep it short. No one
   default suits both, which is why the sources' defaults stay modest and the choice is the
   control's.
+
+When a reading is unusable
+--------------------------
+
+Without a fallback, an input that cannot give a usable reading fails the cycle and sends the
+devices to their safe state, so every input a control adds is another way to stop it.
+`fallback: <number>` is the value the rules use instead:
+
+```yaml
+inputs:
+  surplus:
+    source: zappi
+    field: gen
+    max_age: 600
+    fallback: 0            # a solar diverter: no reading means no surplus
+  charging:
+    source: zappi
+    field: che
+    difference: true
+    fallback: 0            # a car charger signal: no reading means not charging
+  outside:
+    source: openmeteo
+    field: temperature_2m
+    fallback: -5           # a frost-protection pump: assume it is cold
+```
+
+Choose the value that errs safe for the devices: a cold outside temperature for a heater or a
+frost pump, a hot one for a cooler, no surplus for a solar diverter, not charging for a car.
+
+* **It covers an unusable reading**: one older than `max_age` even after a live fetch, no
+  point at all, a source that cannot be reached, a `difference` with fewer than two points,
+  and a value that is not a finite number. The cycle then runs normally on the fallback.
+* **It never covers a configuration fault**, such as a misspelt field, which a fallback would
+  hide for ever. That still stops the control.
+* **It is refused on any input `pid.input` reads.** Steering on a guessed measurement of the
+  thing being controlled is worse than stopping, so the loop's own reading still goes to the
+  safe state when it is unusable.
+* **It is said once when it starts and once when it ends**, in the log, naming the input, why
+  it had no reading and the value used. The control's history does not record it: a fallback
+  happens because the input's own source has a gap, and that gap is in the source's history.
+* Holding the last good value instead was considered and rejected: for a signal that enables
+  cheap or free running, such as a surplus or a charging state, it errs the dangerous way,
+  keeping the devices running at full price after the signal has gone.
 
 Reading a forecast
 ------------------

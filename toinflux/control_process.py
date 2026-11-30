@@ -66,12 +66,20 @@ RESUMABLE_CYCLES = 5
 #: How long a cycle waits when the document names nothing.
 
 
-def gather(document, settings, session, settings_file=None, now=None):
+def gather(document, settings, session, settings_file=None, now=None, fallbacks=None):
     """Return name -> value for everything a control's rules may read.
 
     Parameters first, then inputs, so a parameter can never quietly shadow a reading: the
     store refuses a name declared as both, and this ordering means a future relaxation of
     that fails loudly here rather than silently preferring the constant.
+
+    **An input with a ``fallback`` never fails the cycle for want of a reading.** Too old, no
+    point, a source that cannot be reached, a difference short of two points, a value that is
+    not finite: each would otherwise send the devices to their safe state, so every input a
+    control adds would be another way to stop it. The author's value is used instead, chosen
+    to err safe for their devices. A configuration fault is never covered - a misspelt field
+    given a fallback would be hidden for ever - and the store refuses a fallback on anything
+    ``pid.input`` reads.
 
     Args:
         document (dict): the control document
@@ -79,6 +87,8 @@ def gather(document, settings, session, settings_file=None, now=None):
         session (requests.Session): the session to read through; the caller owns it
         settings_file (str or None): the settings path the process was started with
         now (float or None): the clock, for tests
+        fallbacks (dict or None): filled with input name -> the failure its fallback stood in
+            for, so the caller can report it; left alone where None
 
     Returns:
         dict: name -> value, every reading finite. The controller checks the finished rule
@@ -88,10 +98,10 @@ def gather(document, settings, session, settings_file=None, now=None):
         Refused here as well, where the input has a name to report it by
 
     Raises:
-        RuleEvaluationError: where a reading is too old to act on. This cycle has failed,
-            not this control: the collector may be a minute behind, and the next cycle with
-            fresh data works.
-        SourceConnectionError: where a reading could not be obtained at all
+        RuleEvaluationError: where a reading with no fallback is too old to act on, or is not
+            finite. This cycle has failed, not this control: the collector may be a minute
+            behind, and the next cycle with fresh data works.
+        SourceConnectionError: where a reading with no fallback could not be obtained at all
         ConfigError: where an input declaration or a source section is unusable
     """
     bindings = dict(document.get("parameters") or {})
@@ -103,31 +113,60 @@ def gather(document, settings, session, settings_file=None, now=None):
             # cannot be stale, so none of what follows applies to it.
             bindings[name] = clock_reading(spec.get("field"), moment, control_zone(document))
             continue
-        reading = read_input(session, settings, spec, settings_file=settings_file, now=now)
-        limit = input_max_age(spec, settings)
-        if reading.age > limit:
-            # Raised rather than returned, and as a cycle failure rather than a config
-            # fault: acting on a value that stopped being true an hour ago is the failure
-            # this bound exists to prevent, and the source may well be back next cycle.
-            raise RuleEvaluationError(
-                f"input {name!r} is {reading.age:.0f}s old, past the {limit:.0f}s it may be "
-                f"acted on: reading {spec.get('field')!r} from {spec.get('source')!r}"
-            )
-        if not math.isfinite(reading.value):
-            # Same shape as the staleness check above, and the same answer: this cycle has
-            # failed, not this control. A nan or an infinity in the stored series is a bad
-            # point rather than a bad document, and the next one written may be fine.
-            #
-            # Here rather than only at the controller because a nan does not survive as a nan:
-            # `max` and `clamp` compare, every comparison against nan is False, and the
-            # worked example's own `max(target, dew + 5)` hands back the target as though
-            # nothing had happened. By the time the controller looks, there is nothing to see.
-            raise RuleEvaluationError(
-                f"input {name!r} read {reading.value!r} from {spec.get('field')!r} of "
-                f"{spec.get('source')!r}, which is not a value a control can act on"
-            )
-        bindings[name] = reading.value
+        try:
+            bindings[name] = _usable_reading(name, spec, settings, session, settings_file, now)
+        except (RuleEvaluationError, SourceConnectionError) as exc:
+            if "fallback" not in spec:
+                raise
+            bindings[name] = float(spec["fallback"])
+            if fallbacks is not None:
+                fallbacks[name] = exc
     return bindings
+
+
+def _usable_reading(name, spec, settings, session, settings_file, now):
+    """Return one input's value, or raise saying why it cannot be acted on.
+
+    Args:
+        name (str): the input's name in the document, for messages
+        spec (dict): its declaration
+        settings (dict): the whole parsed settings document
+        session (requests.Session): the session to read through
+        settings_file (str or None): the settings path the process was started with
+        now (float or None): the clock, for tests
+
+    Returns:
+        float: the value, finite and young enough
+
+    Raises:
+        RuleEvaluationError: where the reading is too old or not finite
+        SourceConnectionError: where no reading could be obtained
+        ConfigError: where the declaration or its source section is unusable
+    """
+    reading = read_input(session, settings, spec, settings_file=settings_file, now=now)
+    limit = input_max_age(spec, settings)
+    if reading.age > limit:
+        # Raised rather than returned, and as a cycle failure rather than a config
+        # fault: acting on a value that stopped being true an hour ago is the failure
+        # this bound exists to prevent, and the source may well be back next cycle.
+        raise RuleEvaluationError(
+            f"input {name!r} is {reading.age:.0f}s old, past the {limit:.0f}s it may be "
+            f"acted on: reading {spec.get('field')!r} from {spec.get('source')!r}"
+        )
+    if not math.isfinite(reading.value):
+        # Same shape as the staleness check above, and the same answer: this cycle has
+        # failed, not this control. A nan or an infinity in the stored series is a bad
+        # point rather than a bad document, and the next one written may be fine.
+        #
+        # Here rather than only at the controller because a nan does not survive as a nan:
+        # `max` and `clamp` compare, every comparison against nan is False, and the
+        # worked example's own `max(target, dew + 5)` hands back the target as though
+        # nothing had happened. By the time the controller looks, there is nothing to see.
+        raise RuleEvaluationError(
+            f"input {name!r} read {reading.value!r} from {spec.get('field')!r} of "
+            f"{spec.get('source')!r}, which is not a value a control can act on"
+        )
+    return reading.value
 
 
 def command_devices(name, document, commands, settings_file=None, transitions=None, forced=False, *, enabled) -> None:
@@ -473,8 +512,44 @@ class ControlProcess:
             dict: name -> value
         """
         if self._bindings is None:
-            self._bindings = gather(self.document, self.settings, self._session, settings_file=self.settings_file)
+            fallbacks = {}
+            self._bindings = gather(
+                self.document, self.settings, self._session, settings_file=self.settings_file, fallbacks=fallbacks
+            )
+            self._report_fallbacks(fallbacks)
         return self._bindings
+
+    def _report_fallbacks(self, fallbacks) -> None:
+        """Say once when an input starts using its fallback, and once when it stops.
+
+        Keyed per input, and identified by the input alone rather than by the rendered
+        reason: a staleness message carries an age that grows every cycle, and would make
+        each cycle look like a new problem. A reason that changes kind - stale, then
+        unreachable - is still the same input on the same fallback.
+
+        Only inputs this cycle actually read are cleared, which is all of them, because
+        gather either reads every input or raises and never reaches here.
+
+        Args:
+            fallbacks (dict): input name -> the failure its fallback stood in for
+        """
+        for name, spec in (self.document.get("inputs") or {}).items():
+            if not (isinstance(spec, dict) and "fallback" in spec):
+                continue
+            problem = ("fallback", name)
+            if name in fallbacks:
+                self._problems.report(
+                    problem,
+                    logging.WARNING,
+                    "Control %r is using the fallback %r for input %r, which has no usable reading: %s",
+                    self.name,
+                    spec["fallback"],
+                    name,
+                    render_external(fallbacks[name]),
+                    identity=name,
+                )
+            else:
+                self._problems.cleared(problem, "Control %r has a usable reading for input %r again", self.name, name)
 
     def cycle(self, dt=None, moment=None, sleep=time.sleep):
         """Run one cycle window to its end, and return what was decided.

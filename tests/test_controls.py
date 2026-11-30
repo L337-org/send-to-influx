@@ -1832,3 +1832,53 @@ class TestADifferenceInput:
         document["enable_when"] = "outside < 15 and time > 0"
         (error,) = validate_control("conservatory", document)
         assert "'difference'" in error and "cannot apply" in error
+
+
+class TestAFallbackInput:
+    def test_a_number_is_accepted_on_an_input_the_loop_does_not_steer_on(self):
+        document = a_valid_control()
+        document["inputs"]["grid_co2"]["fallback"] = 300
+        document["inputs"]["outside"]["fallback"] = -5.5
+        assert validate_control("conservatory", document) == []
+
+    @pytest.mark.parametrize("value", ["0", True, float("nan"), None])
+    def test_anything_but_a_finite_number_is_refused(self, value):
+        """A nan handed to the rules defeats every comparison they make."""
+        document = a_valid_control()
+        document["inputs"]["grid_co2"]["fallback"] = value
+        (error,) = validate_control("conservatory", document)
+        assert "inputs['grid_co2']" in error and "fallback must be a number" in error
+
+    @pytest.mark.parametrize("rule", ["inside", "inside - 0.5", "max(inside, dew)"])
+    def test_an_input_pid_input_reads_is_refused_one(self, rule):
+        """Steering on a guessed measurement of the thing being controlled is worse than
+        stopping - however the rule reads it."""
+        document = a_valid_control()
+        document["pid"]["input"] = rule
+        document["inputs"]["inside"]["fallback"] = 18
+        errors = validate_control("conservatory", document)
+        assert any("inputs['inside']" in e and "pid.input reads it" in e for e in errors), errors
+
+    def test_only_the_inputs_pid_input_reads_are_refused(self):
+        document = a_valid_control()
+        document["pid"]["input"] = "max(inside, dew)"
+        document["inputs"]["dew"]["fallback"] = 0
+        document["inputs"]["outside"]["fallback"] = 0
+        errors = validate_control("conservatory", document)
+        assert [e for e in errors if "pid.input reads it" in e] == [errors[0]] and "inputs['dew']" in errors[0], errors
+
+    def test_the_clock_refuses_it(self):
+        document = a_valid_control()
+        document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day", "fallback": 0}
+        document["enable_when"] = "outside < 15 and time > 0"
+        (error,) = validate_control("conservatory", document)
+        assert "'fallback'" in error and "cannot apply" in error
+
+    def test_changing_it_keeps_the_loop_s_memory(self):
+        """It says what to assume when there is no reading, not what the loop measures."""
+        from toinflux.controller import Controller
+
+        document = a_valid_control()
+        before = Controller(document).fingerprint
+        document["inputs"]["grid_co2"]["fallback"] = 300
+        assert Controller(document).fingerprint == before
