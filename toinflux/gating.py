@@ -178,10 +178,8 @@ class Gate:
 
         The devices are no longer in whatever state the gate last decided, so the gate is
         marked as acting: the next cycle that is not acting is then a closing edge, and
-        applies the closing state. Without this, a failed cycle followed by one that is not
-        acting was no edge at all, and the devices stayed in their failure state - a pump
-        with ``safe_state: energised`` left running through scheduled downtime until the
-        window next opened and closed. A next cycle that is acting needs nothing further:
+        applies the closing state rather than leaving the devices in their safe state through
+        time the control should be idle. A next cycle that is acting needs nothing further:
         the loop commands the devices itself.
         """
         self._acting = True

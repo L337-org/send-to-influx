@@ -1995,7 +1995,7 @@ class TestActingOutsideTheActivePeriod:
 def pump(state_directory):
     """Yield a control whose safe state is on and whose end state is off, widened by a rule.
 
-    The case the startup assertion was written for: a pump that must not be left running in
+    The case `Gate.starting_state()` was written for: a pump that must not be left running in
     its failure state through normal scheduled downtime.
 
     Yields:
