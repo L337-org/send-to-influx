@@ -68,7 +68,7 @@ The document
 | `devices` | yes | name -> {source, device, instance, min_transition_seconds, parameter}: what the control drives |
 | `enable_when` | no | a rule gating actuation; the control acts only while it evaluates non-zero |
 | `enabled` | no | true or false; false keeps the document and runs no process for it at all |
-| `inputs` | yes | name -> {source, field, instance, max_age, difference}: the readings the rules may use; source `clock` is built in and gives the local time |
+| `inputs` | yes | name -> {source, field, instance, max_age, difference}: the readings the rules may use, including collected forecasts; source `clock` is built in and gives the local time |
 | `name` | no | the control's own name, which must match the file it is stored as |
 | `output` | yes | cycle_seconds, min_transition_seconds, an optional max_level rule, and the stage ladder |
 | `parameters` | no | constants the rules may read, such as a target temperature, adjustable at runtime |
@@ -131,9 +131,32 @@ better than stopping? The answer differs by input:
   default suits both, which is why the sources' defaults stay modest and the choice is the
   control's.
 
-A forecast field (`<field>_forecast_<N>h`) cannot be an input, and a control naming one is
-refused. An input reads its source's live measurement, and forecasts are kept in a
-measurement of their own. See [UNITS.md](UNITS.md#forecasts).
+Reading a forecast
+------------------
+
+An input can name a forecast field (`<field>_forecast_<N>h`) that the installation collects,
+and reads it from the source's forecast measurement:
+
+```yaml
+inputs:
+  outside_4h:
+    source: openmeteo
+    field: temperature_2m_forecast_4h   # a pump: start before a frost, not during it
+  grid_2h:
+    source: carbonintensity
+    field: intensity_forecast_2h        # a charger: wait for a cleaner hour
+```
+
+**A forecast must be collected to be used.** A control never fetches one itself, so
+everything it acts on is in the history and can be read back. Collecting it is the source's
+`forecast_hours` setting (see [UNITS.md](UNITS.md#forecasts)), and a control naming a lead
+time or a field that is not collected is refused, with a message naming the setting to change.
+
+**How old a forecast is** is judged against the time it is for, because that is how it is
+stamped. The newest four-hour forecast collected just now is for about four hours from now,
+and reads as fresh. One whose newest point is for only one hour from now was collected about
+three hours ago, reads as three hours old, and past its `max_age` is not acted on, like any
+other stale reading. A forecast is never fetched live, however old it is.
 
 Reporting a change
 ------------------

@@ -1694,23 +1694,57 @@ class TestStartingOutputAndTheSetpointName:
         assert any(error.startswith(f"{section}: 'setpoint' is reserved") for error in errors), errors
 
 
-class TestAForecastIsNotAnInput:
-    """An input reads its source's live measurement, and a forecast field is written to the
-    forecast measurement instead, so a control reading one would sit in its safe state from its
-    first cycle with nothing in the document saying why. Refused where --check-config and a
-    save over MCP both see it."""
+class TestAForecastInput:
+    """A forecast field can be an input, provided the installation collects it: a control
+    never fetches a forecast itself, so everything it acts on is in the history."""
 
-    def test_a_forecast_field_on_a_forecasting_source_is_refused(self):
+    @staticmethod
+    def _settings(**openmeteo):
+        return {
+            "sources": ["hue", "openmeteo", "carbonintensity"],
+            "hue": {},
+            "openmeteo": openmeteo,
+            "carbonintensity": {"forecast_hours": [2]},
+        }
+
+    @staticmethod
+    def _with(source, field):
         document = a_valid_control()
-        name, spec = next((n, s) for n, s in document["inputs"].items() if s["source"] == "openmeteo")
-        spec["field"] = "temperature_2m_forecast_3h"
-        (error,) = validate_control_sources(document)
-        assert f"inputs[{name!r}]" in error
-        assert "'temperature_2m_forecast_3h' is a forecast" in error
-        assert "'weather_forecast' measurement" in error
-        assert "live measurement, which does not hold it" in error
+        document["inputs"]["ahead"] = {"source": source, "field": field, "max_age": 3600}
+        document["enable_when"] = "outside < 15 and ahead < 10"
+        return document
 
-    def test_the_live_intensity_forecast_is_still_an_input(self):
+    def test_a_collected_forecast_is_accepted(self):
+        document = self._with("openmeteo", "temperature_2m_forecast_4h")
+        assert validate_control("conservatory", document, self._settings(forecast_hours=[4, 12])) == []
+
+    def test_a_grid_forecast_is_accepted_too(self):
+        document = self._with("carbonintensity", "intensity_forecast_2h")
+        assert validate_control("conservatory", document, self._settings(forecast_hours=[4])) == []
+
+    def test_a_lead_time_not_collected_is_refused_naming_the_setting(self):
+        document = self._with("openmeteo", "temperature_2m_forecast_6h")
+        (error,) = validate_control("conservatory", document, self._settings(forecast_hours=[4, 12]))
+        assert "inputs['ahead']" in error and "6 hours ahead" in error
+        assert "add 6 to openmeteo.forecast_hours" in error and "(now 4, 12)" in error
+
+    def test_no_forecast_collected_at_all_is_refused(self):
+        document = self._with("openmeteo", "temperature_2m_forecast_4h")
+        (error,) = validate_control("conservatory", document, self._settings())
+        assert "add 4 to openmeteo.forecast_hours" in error and "(now none)" in error
+
+    def test_a_field_not_forecast_is_refused_naming_those_that_are(self):
+        document = self._with("openmeteo", "rain_forecast_4h")
+        settings = self._settings(forecast_hours=[4], fields=["temperature_2m", "dew_point_2m"])
+        (error,) = validate_control("conservatory", document, settings)
+        assert "a forecast of 'rain'" in error and "'dew_point_2m', 'temperature_2m'" in error
+
+    def test_beyond_what_the_source_can_forecast_is_refused_without_settings(self):
+        """The one part answerable from the build alone."""
+        (error,) = validate_control_sources(self._with("carbonintensity", "intensity_forecast_72h"))
+        assert "72 hours ahead" in error and "at most 47" in error
+
+    def test_the_live_intensity_forecast_is_still_an_ordinary_input(self):
         """intensity_forecast is the current half-hour's forecast on the live measurement."""
         document = a_valid_control()
         document["inputs"]["grid"] = {"source": "carbonintensity", "field": "intensity_forecast"}

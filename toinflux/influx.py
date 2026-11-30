@@ -119,6 +119,29 @@ def forecast_field_name(field, lead_hours):
     return f"{field}_forecast_{lead_hours}h"
 
 
+def forecast_field_parts(handler, field):
+    """Return what a forecast field is a forecast of, and how far ahead, or None.
+
+    The one test of whether a control input names a forecast, shared by the validator and
+    the read so they cannot disagree. A field is a forecast only where its source has a
+    forecast measurement *and* the name has the forecast shape: a live field that happened to
+    end in ``_forecast_3h`` on a source with no forecasts is just a field.
+
+    Args:
+        handler (DataHandler or type): the source's handler, or its class
+        field (object): the field name from the control document
+
+    Returns:
+        tuple or None: ``(base field, lead hours)``, or None where it is not a forecast
+    """
+    if getattr(handler, "FORECAST_HEADER", None) is None or not isinstance(field, str):
+        return None
+    match = FORECAST_FIELD_RE.fullmatch(field)
+    if match is None:
+        return None
+    return match.group("field"), int(match.group("hours"))
+
+
 def forecast_slots(slot_times, now, lead_hours):
     """Choose, for each lead time, the forecast slot its value is stamped at.
 

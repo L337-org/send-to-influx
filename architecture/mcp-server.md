@@ -428,8 +428,10 @@ from the configured fields and lead times, with each base field's unit from the 
 `_refuse_a_forecast()`: the latest point is the furthest ahead the forecast reaches. For the same
 reason `register_resources()` gives it a `schema://` resource and no `state://` one. `query_history`
 reads past forecasts beside the actuals unchanged; a future range needs an explicit ISO end, since
-relative ranges only look back. A control cannot use one: the name is not in `configured_sources()`,
-and `validate_control_sources()` refuses a forecast field named on the forecasting source itself.
+relative ranges only look back. A control does not name `<source>_forecast`, which is not in
+`configured_sources()`: it names the forecast field on the forecasting source itself, and
+`toinflux/inputs.py` reads it from the forecast measurement, where `validate_control_sources()`
+has checked it is collected. See `CONTROLS.md`, "Reading a forecast".
 
 ### A tag is either a constant to pin or an axis to enumerate
 

@@ -171,8 +171,9 @@ ahead. Points for the hours still to come are in the future, which is why they a
 measurement of their own: a read of the live measurement's newest point never finds a forecast.
 
 Forecast fields are read over MCP through `openmeteo_forecast` and `carbonintensity_forecast`, which
-are offered only where forecasting is switched on. A forecast field cannot be a control's input, and a
-control naming one is refused: an input reads the source's live measurement, which does not hold it.
+are offered only where forecasting is switched on. A control input can name a forecast field the
+installation collects, and reads it from the forecast measurement; see
+[CONTROLS.md](CONTROLS.md#reading-a-forecast).
 
 ## Octopus Energy (`octopus`)
 

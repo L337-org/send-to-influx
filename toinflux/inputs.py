@@ -50,7 +50,14 @@ from toinflux.general import (
     resolve_state_dir,
     source_class,
 )
-from toinflux.influx import InfluxWriteError, build_latest_query, resolve_db, run_query, single_series
+from toinflux.influx import (
+    InfluxWriteError,
+    forecast_field_parts,
+    build_latest_query,
+    resolve_db,
+    run_query,
+    single_series,
+)
 
 #: A live read happens once per cycle per control that names the input, so a source that
 #: stays down would otherwise repeat its warning for as long as the service runs. Module
@@ -410,8 +417,11 @@ def handler_reading(session, settings, handler, field, now=None):
     return points[0] if points else None
 
 
-def handler_points(session, settings, handler, field, now=None, limit=1):
+def handler_points(session, settings, handler, field, now=None, limit=1, lead_hours=None):
     """Return the newest stored points for a field, newest first.
+
+    A forecast field is read from the source's forecast measurement, and its age judged
+    against the time it was forecast for: see :func:`forecast_lead_hours`.
 
     Args:
         session (requests.Session): the session to query through
@@ -421,6 +431,8 @@ def handler_points(session, settings, handler, field, now=None, limit=1):
         now (float or None): the clock, for tests; defaults to time.time()
         limit (int): how many of the newest points to ask for. Two where the caller reports
             a difference, one otherwise
+        lead_hours (int or None): the lead time of a forecast field, from
+            :func:`forecast_lead_hours`; None for an ordinary one
 
     Returns:
         list: up to ``limit`` InputReadings, newest first. A row that is not a reading - no
@@ -433,7 +445,11 @@ def handler_points(session, settings, handler, field, now=None, limit=1):
             timestamp column
     """
     _refuse_reserved_field(field)
-    measurement = handler.MCP_MEASUREMENT or handler.source
+    if lead_hours is None:
+        measurement = handler.MCP_MEASUREMENT or handler.source
+    else:
+        # The forecast measurement, never the live one: see DataHandler.FORECAST_HEADER.
+        measurement = handler.FORECAST_HEADER.split(",", 1)[0]
     try:
         query = build_latest_query(measurement, _read_filters(handler), {field}, limit=limit)
     except ToolParamError as exc:
@@ -451,6 +467,13 @@ def handler_points(session, settings, handler, field, now=None, limit=1):
     columns, values = single_series(run_query(session, settings["influx"], db, query))
     index = {name: position for position, name in enumerate(columns)}
     moment = time.time() if now is None else now
+    # A forecast is stamped at the time it is for. The newest one should be for about now
+    # plus its lead time, so that is the moment its age is measured from: one collected two
+    # hours ago is for two hours short of the lead, and reads as two hours old. One stamped
+    # past that moment is simply fresh - a slot starts at or after it - so a forecast is not
+    # refused for being ahead, only for a timestamp that is not a time at all.
+    forecast = lead_hours is not None
+    target = moment + lead_hours * 3600 if forecast else moment
     points = []
     for row in values[:limit]:
         stamp, value = _cell(row, index, TIME_COLUMN), _cell(row, index, field)
@@ -459,7 +482,7 @@ def handler_points(session, settings, handler, field, now=None, limit=1):
             # reading. Returning it with a substituted age would make a point that does not
             # exist look like a fresh one.
             continue
-        age = _usable_age(float(stamp), moment, handler.source, field)
+        age = _usable_age(float(stamp), target, handler.source, field, future_ok=forecast)
         if age is None:
             continue
         points.append(
@@ -480,7 +503,7 @@ def handler_points(session, settings, handler, field, now=None, limit=1):
 FUTURE_TOLERANCE_SECONDS = 60.0
 
 
-def _usable_age(stamp, moment, source, field):
+def _usable_age(stamp, moment, source, field, future_ok=False):
     """Return how old a stored point is, or None where its timestamp cannot be believed.
 
     **Every freshness check in this subsystem is an upper bound**, so a reading whose age is
@@ -504,6 +527,8 @@ def _usable_age(stamp, moment, source, field):
         moment (float): now, unix seconds
         source (str): the source, for the log line
         field (str): the field, for the log line
+        future_ok (bool): True for a forecast, which is stamped ahead by design and is fresh
+            while it is; the non-finite check still applies
 
     Returns:
         float or None: the age in seconds, or None where the timestamp is unusable
@@ -517,7 +542,7 @@ def _usable_age(stamp, moment, source, field):
             stamp,
         )
         return None
-    if age < -FUTURE_TOLERANCE_SECONDS:
+    if not future_ok and age < -FUTURE_TOLERANCE_SECONDS:
         logging.warning(
             "Ignoring the stored point for %r on %r: it is stamped %.0fs in the future, so its "
             "age cannot be judged and every freshness check would accept it",
@@ -849,8 +874,16 @@ def read_input(session, settings, spec, settings_file=None, now=None):
         # Two points where a difference is wanted, in the same round trip as the newest: the
         # previous one is needed whether or not the newest turns out fresh enough.
         depth = 2 if difference else 1
-        seen = handler_points(session, settings, handler, field, now, depth)
-        reading = _current_reading(session, settings, handler, spec, seen, trigger, settings_file, now, depth)
+        forecast = forecast_field_parts(handler, field)
+        lead = None if forecast is None else forecast[1]
+        seen = handler_points(session, settings, handler, field, now, depth, lead)
+        if lead is None:
+            reading = _current_reading(session, settings, handler, spec, seen, trigger, settings_file, now, depth)
+        else:
+            # **Never fetched live.** A control acts only on what the installation collects,
+            # so everything it acted on is in the history and can be read back; a stale
+            # forecast is the caller's to judge from its age, like any other old reading.
+            reading = _require(seen[0] if seen else None, source, field, "InfluxDB holds no forecast point for it")
     return _difference(reading, seen, source, field) if difference else reading
 
 

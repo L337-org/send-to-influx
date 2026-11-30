@@ -662,6 +662,7 @@ def _handler(live=True, timeout=5, data=None, fails=None, timestamp=None, instan
     handler.MCP_LIVE_STATE = live
     handler.MCP_INSTANCE_TAG = instance_tag
     handler.MCP_LIVE_STATE_COVERS_ALL_INSTANCES = covers_all
+    handler.FORECAST_HEADER = None
     handler.source_settings = {"timeout": timeout}
     handler.timestamp = timestamp
     if fails is not None:
@@ -1479,3 +1480,78 @@ class TestReadingSeveralStoredPoints:
         _seen, handler = self._rows(monkeypatch, [[9900, None], [9600, 100.0], [float("nan"), 1.0]])
         points = handler_points(None, SETTINGS | {"influx": {}}, handler, "litres_pumped", now=10000.0, limit=3)
         assert [p.value for p in points] == [100.0]
+
+
+#: Four hours ahead, the shape `forecast_field_name` builds; a pump planner's view of the sky.
+FORECAST = {"source": "hue", "field": "solar_forecast_4h", "max_age": 3600}
+
+
+class TestAForecastInput:
+    """A forecast is read from the forecast measurement and dated by the time it is for."""
+
+    def _stored(self, monkeypatch, stamp, now=100_000.0):
+        seen = {}
+
+        def fake_build(measurement, filters, fields, limit=1):
+            seen["measurement"] = measurement
+            return "SELECT 1"
+
+        handler = _handler(data={"solar_forecast_4h": 999.0})
+        handler.FORECAST_HEADER = "sky_forecast,source=somewhere "
+        handler.MCP_MEASUREMENT = "sky"
+        handler.source = "hue"
+        handler.mcp_tag_filters.return_value = {}
+        handler.source_settings = {"db": "x", "timeout": 5}
+        rows = [] if stamp is None else [[stamp, 420.0]]
+        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("toinflux.inputs.build_latest_query", fake_build)
+        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: (["time", "solar_forecast_4h"], rows))
+        return seen, handler
+
+    def test_a_fresh_forecast_is_read_from_the_forecast_measurement(self, monkeypatch):
+        """Stamped half an hour past now plus four hours, as a slot after the lead is: fresh."""
+        now = 100_000.0
+        seen, handler = self._stored(monkeypatch, now + 4 * 3600 + 1800, now)
+        reading = read_input(None, SETTINGS, FORECAST, now=now)
+        assert (reading.value, reading.age, reading.live) == (420.0, 0.0, False)
+        assert seen["measurement"] == "sky_forecast"
+        handler.get_data.assert_not_called()
+
+    def test_one_short_of_its_lead_is_as_old_as_the_shortfall(self, monkeypatch):
+        """Collected three hours ago, the newest four-hour forecast is for one hour from now:
+        three hours short of the lead, so three hours old, and gather will refuse it."""
+        now = 100_000.0
+        _seen, handler = self._stored(monkeypatch, now + 3600, now)
+        reading = read_input(None, SETTINGS, FORECAST, now=now)
+        assert reading.age == 3 * 3600
+        handler.get_data.assert_not_called()
+
+    def test_a_stale_forecast_is_never_fetched_live(self, monkeypatch, tmp_path):
+        """A control acts only on what is collected, so the history holds everything it used."""
+        monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+        now = 100_000.0
+        _seen, handler = self._stored(monkeypatch, now - 86400, now)
+        reading = read_input(None, SETTINGS, FORECAST, now=now)
+        assert reading.value == 420.0 and reading.age > 86400
+        handler.get_data.assert_not_called()
+
+    def test_no_forecast_point_is_unreadable(self, monkeypatch):
+        _seen, handler = self._stored(monkeypatch, None)
+        with pytest.raises(
+            SourceConnectionError, match="no value available for 'solar_forecast_4h'.*no forecast point"
+        ):
+            read_input(None, SETTINGS, FORECAST, now=100_000.0)
+        handler.get_data.assert_not_called()
+
+    def test_one_stamped_further_ahead_is_simply_fresh(self, monkeypatch):
+        """No limit on how far ahead: the newest forecast is read whatever slot it landed on."""
+        now = 100_000.0
+        self._stored(monkeypatch, now + 4 * 3600 + 3 * 3600, now)
+        assert read_input(None, SETTINGS, FORECAST, now=now).age == 0.0
+
+    def test_one_whose_time_is_not_a_time_is_still_refused(self, monkeypatch):
+        self._stored(monkeypatch, float("nan"))
+        with pytest.raises(SourceConnectionError, match="no forecast point"):
+            read_input(None, SETTINGS, FORECAST, now=100_000.0)

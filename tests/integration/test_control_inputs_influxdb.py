@@ -35,7 +35,7 @@ def weather(tmp_path, influx_server, influx_database):
     """
     installation = Installation(tmp_path, sources=["openmeteo"])
     installation.set_settings("influx", **influx_server.settings)
-    installation.set_settings("openmeteo", db=influx_database)
+    installation.set_settings("openmeteo", db=influx_database, forecast_hours=[4])
     yield installation.settings_file, load_settings(installation.settings_file)
 
 
@@ -71,3 +71,36 @@ def test_a_single_point_has_no_difference(weather):
     spec = {"source": "openmeteo", "field": "rain", "max_age": FRESH, "difference": True}
     with pytest.raises(SourceConnectionError, match="no difference available for 'rain'"):
         _read(settings_file, settings, spec)
+
+
+def _forecast(settings_file, points):
+    handler = OpenMeteo("openmeteo", settings_file=settings_file)
+    try:
+        handler.send_forecast(points)
+    finally:
+        handler.session.close()
+
+
+def test_a_forecast_is_read_from_the_forecast_measurement_dated_by_its_lead(weather):
+    """The newest four-hour forecast, collected now, is for the first hour after four hours
+    from now; an older one beside it in the live measurement must not be what is read."""
+    settings_file, settings = weather
+    now = int(time.time())
+    slot = now - now % 3600 + 5 * 3600
+    _forecast(
+        settings_file, [(slot - 3600, {"temperature_2m_forecast_4h": 3.0}), (slot, {"temperature_2m_forecast_4h": 4.5})]
+    )
+    _write(settings_file, [(now - 30, {"temperature_2m": 9.0})])
+    reading = _read(settings_file, settings, {"source": "openmeteo", "field": "temperature_2m_forecast_4h"})
+    assert (reading.value, reading.timestamp, reading.age, reading.live) == (4.5, slot, 0.0, False)
+
+
+def test_a_forecast_collected_hours_ago_reads_as_that_old(weather):
+    settings_file, settings = weather
+    now = int(time.time())
+    # Collected about three hours ago: its newest slot is about an hour from now.
+    slot = now - now % 3600 + 3600
+    _forecast(settings_file, [(slot, {"temperature_2m_forecast_4h": 4.5})])
+    reading = _read(settings_file, settings, {"source": "openmeteo", "field": "temperature_2m_forecast_4h"})
+    assert reading.age == pytest.approx(now + 4 * 3600 - slot, abs=5)
+    assert reading.age > 2 * 3600

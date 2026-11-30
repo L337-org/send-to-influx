@@ -26,7 +26,7 @@ import tempfile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from toinflux.exceptions import ConfigError
-from toinflux.general import render_external, resolve_state_dir
+from toinflux.general import render_external, render_values, resolve_state_dir
 
 # Where control documents live inside the state directory.
 CONTROL_DIR_NAME = "controls"
@@ -156,7 +156,8 @@ CONTROL_KEY_HELP = {
     "timezone": "an IANA zone name for the active period; absent means this machine's local time",
     "parameters": "constants the rules may read, such as a target temperature, adjustable at runtime",
     "inputs": (
-        "name -> {source, field, instance, max_age, difference}: the readings the rules may use. "
+        "name -> {source, field, instance, max_age, difference}: the readings the rules may use, "
+        "including a collected forecast field such as temperature_2m_forecast_4h. "
         "difference: true gives the newest value minus the one before it, sign kept. Source "
         f"{CLOCK_SOURCE!r} is built in and gives the local time, as field "
         + " or ".join(repr(field) for field in CLOCK_FIELDS)
@@ -1226,43 +1227,67 @@ def _check_entry_source(where, entry, must_actuate, settings, errors) -> None:
         return
     if must_actuate and _check_actuation(where, entry, source, handler, errors):
         return
-    unusable = (None if must_actuate else _forecast_input_problem(entry, handler)) or (
-        _installation_problem(source, settings) if settings is not None else None
+    unusable = (_installation_problem(source, settings) if settings is not None else None) or (
+        None if must_actuate else _forecast_input_problem(entry, handler, settings)
     )
     if unusable:
         errors.append(f"{where}: {unusable}")
 
 
-def _forecast_input_problem(entry, handler):
+def _forecast_input_problem(entry, handler, settings):
     """Return why an input naming a forecast field cannot be read, or None.
 
-    An input reads its source's live measurement - the stored point first, then the source's
-    own ``get_data()`` - and a forecast field is in neither: it is written to the source's
-    forecast measurement. So such an input would never have a reading, and the control would
-    sit in its safe state from its first cycle with nothing in the document to say why. Said
-    here instead, where ``--check-config`` and a save over MCP both see it.
-
-    Making it readable would take an input that reads the forecast measurement, and a forecast
-    stamped at the time it is for is in the future until that time has passed, so it would
-    also have to read ahead rather than take the newest point.
+    A forecast is read from what the installation collects and never fetched by the control,
+    so everything a control acts on is in the history. A forecast this installation does not
+    collect would therefore never have a reading, and the control would sit unable to act
+    with nothing in the document to say why. Said here instead, where ``--check-config`` and
+    a save over MCP both see it, naming the setting that would collect it.
 
     Args:
         entry (dict): the input's entry in the document
         handler (type): the source's class
+        settings (dict or None): the parsed settings; None checks only what the build can
+            forecast, not what this installation collects
 
     Returns:
-        str or None: the problem, or None where the field is not a forecast
+        str or None: the problem, or None where the field is not a forecast or is collected
     """
-    from toinflux.influx import FORECAST_FIELD_RE
+    from toinflux.general import FORECAST_LEADS_KEY
+    from toinflux.influx import forecast_field_parts
 
     field = entry.get("field")
-    if handler.FORECAST_HEADER is None or not isinstance(field, str) or not FORECAST_FIELD_RE.fullmatch(field):
+    parts = forecast_field_parts(handler, field)
+    if parts is None:
         return None
-    measurement = handler.FORECAST_HEADER.split(",", 1)[0]
-    return (
-        f"field {field!r} is a forecast, kept in the {measurement!r} measurement to compare with what "
-        f"happened; a control input reads the source's live measurement, which does not hold it"
-    )
+    base, lead = parts
+    if handler.FORECAST_MAX_LEAD_HOURS is not None and lead > handler.FORECAST_MAX_LEAD_HOURS:
+        return (
+            f"field {field!r} is a forecast {lead} hours ahead, and {entry['source']!r} forecasts at "
+            f"most {handler.FORECAST_MAX_LEAD_HOURS}"
+        )
+    if settings is None:
+        return None
+    section = settings.get(entry["source"].lower())
+    if not isinstance(section, dict):
+        # The missing section is the installation check's to report, in its own words.
+        return None
+    leads = handler.forecast_lead_hours_for(section)
+    if lead not in leads:
+        return (
+            f"field {field!r} is a forecast {lead} hours ahead, which this installation does not "
+            f"collect: add {lead} to {entry['source'].lower()}.{FORECAST_LEADS_KEY} "
+            # Joined rather than rendered: render_values orders by repr, which puts 12 before 4,
+            # and these are integers validate_settings has already checked.
+            f"(now {', '.join(str(hours) for hours in leads) or 'none'}). A control reads only "
+            f"forecasts that are collected"
+        )
+    if base not in handler.forecast_fields_for(section):
+        return (
+            f"field {field!r} is a forecast of {base!r}, which this installation does not forecast: "
+            f"it forecasts {render_values(handler.forecast_fields_for(section))}. A control reads only "
+            f"forecasts that are collected"
+        )
+    return None
 
 
 def _installation_problem(source, settings):
