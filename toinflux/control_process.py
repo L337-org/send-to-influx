@@ -580,8 +580,10 @@ class ControlProcess:
         self._bindings = None
         moment = moment or datetime.datetime.now(datetime.timezone.utc)
         # Whether this cycle is one the record covers. Unknown until the gate answers, and a
-        # gate that raises has already found the control enabled and inside its active period,
-        # because `enable_when` - the only thing it reads - is checked after both.
+        # gate that raises has already found the control enabled, and either inside its active
+        # period (where `enable_when` raised) or outside it deciding whether to act anyway
+        # (where `active_period.also_when` raised). Both are cycles the control might have
+        # acted in, so a raise is recorded as `fail_safe`.
         operating = None
         try:
             decision = self.gate.decide(self._gather, moment)
@@ -647,6 +649,7 @@ class ControlProcess:
             # one bad cycle is worse than one that skips it - so the devices go safe, the
             # reason is logged once here where it is handled, and the loop carries on.
             self._fail_safe(exc)
+            self.gate.failed()
             self._extended = False
             # Not where the failure was the closing edge's own command: that cycle is the first
             # one outside the active period, and nothing is recorded there.

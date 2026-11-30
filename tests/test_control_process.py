@@ -1989,3 +1989,66 @@ class TestActingOutsideTheActivePeriod:
         influx.clear()
         control.cycle(dt=60, moment=DAY, sleep=_never_sleep)
         assert influx.requests == []
+
+
+@pytest.fixture
+def pump(state_directory):
+    """Yield a control whose safe state is on and whose end state is off, widened by a rule.
+
+    The case the startup assertion was written for: a pump that must not be left running in
+    its failure state through normal scheduled downtime.
+
+    Yields:
+        ControlProcess: the control, closed afterwards
+    """
+    installation = state_directory
+    document = conservatory(safe_state="energised")
+    document["active_period"]["also_when"] = "outside > 30"
+    installation.write_control(document)
+    process = ControlProcess("conservatory", settings_file=installation.settings_file)
+    try:
+        yield process
+    finally:
+        process.guard.close()
+        process.close()
+
+
+class TestAFailedCycleIsFollowedByTheStateItShouldBeIn:
+    """After a fail-safe, the next cycle that is not acting must apply the closing state.
+
+    The failure put the devices in `safe_state`; the gate still believed it was not acting,
+    so the next not-acting cycle was no edge, and the devices stayed in their failure state
+    until the window next opened and closed.
+    """
+
+    def test_outside_the_window_a_failure_then_not_acting_returns_to_the_end_state(self, pump, bridge, monkeypatch):
+        assert pump.cycle(dt=60, moment=DAY, sleep=_never_sleep).actuating is False
+        assert bridge.energised() == {"far": False, "near": False}
+        real = pump._gather
+        monkeypatch.setattr(pump, "_gather", unittest.mock.MagicMock(side_effect=SourceConnectionError("gone")))
+        assert pump.cycle(dt=60, moment=DAY, sleep=_never_sleep) is None
+        assert bridge.energised() == {"far": True, "near": True}, "the failure applies the safe state"
+        monkeypatch.setattr(pump, "_gather", real)
+        decision = pump.cycle(dt=60, moment=DAY, sleep=_never_sleep)
+        assert (decision.actuating, decision.edge) == (False, "closed")
+        assert bridge.energised() == {"far": False, "near": False}
+
+    def test_inside_the_window_a_failure_then_gated_off_applies_the_end_state(
+        self, state_directory, bridge, monkeypatch
+    ):
+        """The same gap existed before `also_when`, inside the window with `enable_when`."""
+        document = conservatory(safe_state="energised", enable_when="outside < 0")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            real = process._gather
+            monkeypatch.setattr(process, "_gather", unittest.mock.MagicMock(side_effect=SourceConnectionError("gone")))
+            assert process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep) is None
+            assert bridge.energised() == {"far": True, "near": True}
+            monkeypatch.setattr(process, "_gather", real)
+            decision = process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            assert (decision.actuating, decision.edge) == (False, "closed")
+            assert bridge.energised() == {"far": False, "near": False}
+        finally:
+            process.guard.close()
+            process.close()

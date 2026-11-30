@@ -238,7 +238,7 @@ The clock
 ---------
 
 `source: clock` is built in rather than collected: the local time in the control's own
-`timezone`, as two numbers, because a rule handles numbers only.
+`timezone`, as numbers, because a rule handles numbers only.
 
 ```yaml
 inputs:
@@ -396,7 +396,9 @@ restart; disabling a running one stops it and puts its devices in their safe sta
 
 A control actuates when `enabled` **and** inside the active period **and** `enable_when`
 holds. Any falling edge applies the end state and holds the loop; any rising edge resumes it
-without the integral jumping.
+without the integral jumping. A cycle that fails puts the devices in their `safe_state`, and
+counts as acting for this: the next cycle that is not acting applies the end state again, so a
+failure never leaves them in the safe state through time the control should be idle.
 
 ### Acting outside the active period
 
@@ -424,9 +426,10 @@ power; a water heater can also heat while a car's charging makes the half-hour c
   the reason `enable_when` is not asked either; it acts from its first cycle that finds the
   rule holding, and the log says when it begins acting outside its window.
 * A rule that cannot be evaluated - an input with no usable reading and no `fallback` - fails
-  the cycle like any other, and the devices go to their `safe_state`. Give the inputs it reads
-  a `fallback` that means "not now", and an outage keeps the control in its `end_state`
-  instead.
+  the cycle like any other, and the devices go to their `safe_state` for that cycle. The next
+  cycle that finds the rule not holding returns them to the `end_state`. Give the inputs it
+  reads a `fallback` that means "not now", and an outage keeps the control in its `end_state`
+  throughout instead.
 
 The stage ladder
 ----------------

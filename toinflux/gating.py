@@ -90,8 +90,8 @@ class Gate:
             document (dict): the control document
 
         Raises:
-            ConfigError: where the period, the safe states or the ``enable_when`` rule are
-                unusable
+            ConfigError: where the period, the safe states, or the ``enable_when`` or
+                ``active_period.also_when`` rule are unusable
         """
         self.enabled = document.get("enabled", True)
         if not isinstance(self.enabled, bool):
@@ -134,8 +134,9 @@ class Gate:
             Decision: the answer for this cycle
 
         Raises:
-            RuleEvaluationError: where ``enable_when`` could not be evaluated this cycle, or
-                produced something that is not an answer
+            RuleEvaluationError: where ``enable_when``, or ``active_period.also_when`` outside
+                the window, could not be evaluated this cycle, or produced something that is
+                not an answer
             ConfigError: where the moment is naive
         """
         # Checked here rather than only inside `is_inside`, which is where it used to live:
@@ -171,6 +172,19 @@ class Gate:
         Idempotent: a second call while already closed changes nothing.
         """
         self._acting = False
+
+    def failed(self) -> None:
+        """Record that a cycle failed and the devices were put in their safe state.
+
+        The devices are no longer in whatever state the gate last decided, so the gate is
+        marked as acting: the next cycle that is not acting is then a closing edge, and
+        applies the closing state. Without this, a failed cycle followed by one that is not
+        acting was no edge at all, and the devices stayed in their failure state - a pump
+        with ``safe_state: energised`` left running through scheduled downtime until the
+        window next opened and closed. A next cycle that is acting needs nothing further:
+        the loop commands the devices itself.
+        """
+        self._acting = True
 
     def _assess(self, bindings, moment):
         """Return whether the three conditions all hold, and which one did not.
