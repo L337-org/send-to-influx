@@ -1943,3 +1943,49 @@ class TestAFallbackInACycle:
             r.getMessage() for r in caplog.records if "usable reading for input 'surplus' again" in r.getMessage()
         ]
         assert len(recovered) == 1, recovered
+
+
+@pytest.fixture
+def widened(state_directory):
+    """Yield the conservatory, also acting outside its window while it is mild outside.
+
+    Yields:
+        ControlProcess: the control, closed afterwards
+    """
+    installation = state_directory
+    installation.set_settings("controls", db="control_db")
+    document = conservatory()
+    document["active_period"]["also_when"] = "outside > 5"
+    installation.write_control(document)
+    process = ControlProcess("conservatory", settings_file=installation.settings_file)
+    try:
+        yield process
+    finally:
+        process.guard.close()
+        process.close()
+
+
+class TestActingOutsideTheActivePeriod:
+    def test_it_acts_by_day_while_the_rule_holds_and_stops_when_it_does_not(self, widened, bridge, influx, caplog):
+        """Against the stub bridge and InfluxDB, through the real cycle: the edge opens outside
+        the window, the loop runs and is recorded, and when the rule stops holding the devices
+        go to the end state, as they would when the window closed."""
+        with caplog.at_level(logging.INFO):
+            decision = widened.cycle(dt=60, moment=DAY, sleep=_never_sleep)
+        assert decision.actuating is True
+        assert any(bridge.energised().values()), "a cold room got no heat while the rule held"
+        assert "outside its active period, because active_period.also_when holds" in caplog.text
+        assert _fields(_recorded_points(influx)[-1])["state"] == '"active"'
+
+        influx.write_reading("temperature_2m", 4.0)
+        recorded = len(_recorded_points(influx))
+        decision = widened.cycle(dt=60, moment=DAY, sleep=_never_sleep)
+        assert (decision.edge, decision.actuating) == ("closed", False)
+        assert bridge.energised() == {"far": False, "near": False}
+        assert len(_recorded_points(influx)) == recorded, "nothing is recorded while not acting"
+
+    def test_without_it_the_same_cycle_reads_nothing(self, control, influx):
+        """The cost the rule brings: outside the window it has to read its inputs."""
+        influx.clear()
+        control.cycle(dt=60, moment=DAY, sleep=_never_sleep)
+        assert influx.requests == []

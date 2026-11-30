@@ -64,7 +64,7 @@ The document
 
 | Key | Required | What it is |
 | --- | --- | --- |
-| `active_period` | no | {from, to, end_state}: a daily wall-clock window in the control's own timezone |
+| `active_period` | no | {from, to, end_state, also_when}: a daily wall-clock window in the control's own timezone, and a rule that widens it |
 | `devices` | yes | name -> {source, device, instance, min_transition_seconds, parameter}: what the control drives |
 | `enable_when` | no | a rule gating actuation; the control acts only while it evaluates non-zero |
 | `enabled` | no | true or false; false keeps the document and runs no process for it at all |
@@ -277,6 +277,7 @@ These slots hold an expression:
 | `pid.starting_output` | optional, and may be a plain number | yes |
 | `output.max_level` | optional | yes |
 | `enable_when` | optional | no |
+| `active_period.also_when` | optional | no |
 
 Rules are **parsed, never evaluated as code**. The grammar is arithmetic over numbers and
 nothing else: no strings, no attribute access, no indexing, no assignment. There is no path
@@ -290,7 +291,8 @@ The one exception is `setpoint`, which is the value `pid.setpoint` produced this
 than a copy of its text, so a rule reading it follows the setpoint when the setpoint rule is
 edited. Only `pid.starting_output` and `output.max_level` can read it. `pid.setpoint` would be
 defined in terms of itself; `pid.input` would make the error a function of the setpoint rather
-than a measurement; and `enable_when` is decided before the setpoint is worked out. The name is
+than a measurement; and `enable_when` and `active_period.also_when` are decided before the
+setpoint is worked out. The name is
 reserved, so an input or parameter called `setpoint` is refused.
 
 | Function | |
@@ -395,6 +397,36 @@ restart; disabling a running one stops it and puts its devices in their safe sta
 A control actuates when `enabled` **and** inside the active period **and** `enable_when`
 holds. Any falling edge applies the end state and holds the loop; any rising edge resumes it
 without the integral jumping.
+
+### Acting outside the active period
+
+Every condition above narrows; `active_period.also_when` is the one that widens. It is a rule,
+and while it holds the control also acts outside its daily window, returning to its
+`end_state` when it stops holding, exactly as it does when the window closes:
+
+```yaml
+active_period:
+  from: "23:30"
+  to: "05:30"
+  end_state: unenergised
+  also_when: surplus > 0 or charging > 0   # spare solar power, or a car charging cheaply
+```
+
+A pool pump that runs overnight on a cheap tariff can also run whenever there is spare solar
+power; a water heater can also heat while a car's charging makes the half-hour cheap.
+
+* `enable_when` still applies to every cycle, extended or not.
+* It sits inside `active_period` because it widens that window, so a control without one
+  cannot have it: `active_period` needs its `from` and `to`.
+* It is read only outside the window, which means a control that has it reads its inputs
+  every cycle by day as well as by night. One without it reads nothing outside its window.
+* A control that starts outside its window starts in its `end_state` without asking it, for
+  the reason `enable_when` is not asked either; it acts from its first cycle that finds the
+  rule holding, and the log says when it begins acting outside its window.
+* A rule that cannot be evaluated - an input with no usable reading and no `fallback` - fails
+  the cycle like any other, and the devices go to their `safe_state`. Give the inputs it reads
+  a `fallback` that means "not now", and an outage keeps the control in its `end_state`
+  instead.
 
 The stage ladder
 ----------------
@@ -883,14 +915,14 @@ both where the switched devices put the window and where a held lamp would, so i
 first.
 
 **`state` is `active`** for a cycle that ran the loop, and **`fail_safe`** for a cycle inside
-the active period that could not - an input too old or unreadable, a rule that could not be
+the active period, or outside it deciding whether `also_when` held, that could not - an input too old or unreadable, a rule that could not be
 evaluated - and put the devices in their safe state instead. A `fail_safe` point carries
 `state` alone, because none of the rest was worked out. It is recorded so that a dip in the
 history is explained rather than read as the loop misbehaving. Not `held`, which already means
 a device inside its `min_transition_seconds`.
 
-**Nothing is written while a control is not acting**: disabled, outside its active period, or
-gated off by `enable_when`. Which of those it was can be read from the document, and points
+**Nothing is written while a control is not acting**: disabled, outside its active period (and
+not widened by `also_when`), or gated off by `enable_when`. Which of those it was can be read from the document, and points
 while nothing is happening would say nothing.
 
 **Recording never affects control.** Each control process writes its points to a buffer on disk

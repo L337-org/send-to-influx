@@ -108,7 +108,7 @@ DEVICE_KEYS = frozenset({"source", "device", "instance", "min_transition_seconds
 PID_KEYS = frozenset({"input", "setpoint", "kp", "ki", "kd", "starting_output"})
 OUTPUT_KEYS = frozenset({"cycle_seconds", "min_transition_seconds", "max_level", "stages"})
 STAGE_KEYS = frozenset({"level", "set"})
-ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state"})
+ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state", "also_when"})
 
 #: The input source built into a control rather than collected: the local time, in the
 #: control's own timezone. Not a `DataHandler`, and deliberately not a collector, because
@@ -176,7 +176,11 @@ CONTROL_KEY_HELP = {
     ),
     "enable_when": "a rule gating actuation; the control acts only while it evaluates non-zero",
     "safe_state": "what the devices do at startup, on failure and at shutdown",
-    "active_period": "{from, to, end_state}: a daily wall-clock window in the control's own timezone",
+    "active_period": (
+        "{from, to, end_state, also_when}: a daily wall-clock window in the control's own timezone. "
+        "also_when is a rule: while it holds the control also acts outside the window, and it "
+        "returns to end_state when it stops holding"
+    ),
 }
 
 #: The name a rule reads to get the setpoint as evaluated this cycle. Reserved: no input or
@@ -193,6 +197,7 @@ _SETPOINT_REFUSED = {
         "setpoint rather than a measurement"
     ),
     "enable_when": "the gate decides it before the setpoint is worked out",
+    "active_period.also_when": "the gate decides it before the setpoint is worked out",
 }
 
 #: Every slot in a control document holding a rule expression: where it lives, the name to call
@@ -211,6 +216,7 @@ CONTROL_RULE_SLOTS = (
     (("pid", "starting_output"), "pid.starting_output", True, True),
     (("output", "max_level"), "output.max_level", True, True),
     (("enable_when",), "enable_when", True, False),
+    (("active_period", "also_when"), "active_period.also_when", True, False),
 )
 
 
@@ -1034,6 +1040,8 @@ def _check_active_period(document, errors) -> None:
         errors.append(f"active_period: must be a mapping, got {type(period).__name__}")
         return
     _check_no_unknown_keys("active_period", period, ACTIVE_PERIOD_KEYS, errors)
+    if "also_when" in period and not isinstance(period["also_when"], str):
+        errors.append("active_period.also_when: must be a rule expression")
     for field in ("from", "to"):
         value = period.get(field)
         # fullmatch: `$` matches before a trailing newline, so "23:35\n" passed this and

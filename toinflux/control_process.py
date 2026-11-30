@@ -445,6 +445,8 @@ class ControlProcess:
         # fills: rebuilt per cycle, a backlog would be discarded with each one.
         self.record = ControlRecord(settings_file, instance=name) if record_destination(self.settings) else None
         self._bindings = None
+        # Whether the last cycle acted only because `active_period.also_when` held.
+        self._extended = False
         self.guard = DeviceGuard(
             name,
             self.document.get("safe_state", "unenergised"),
@@ -599,6 +601,15 @@ class ControlProcess:
             elif decision.edge == "opened":
                 self.controller.resume()
                 logging.info("Control %r resumed", self.name)
+            extended = decision.actuating and self.gate.extended
+            if extended and not self._extended:
+                # Said when it begins rather than on the opening edge, which a process
+                # starting into an extended cycle never sees: a heater on at noon should not
+                # need the document read to explain it.
+                logging.info(
+                    "Control %r is acting outside its active period, because active_period.also_when holds", self.name
+                )
+            self._extended = extended
             if decision.actuating:
                 # **Let go of any hold before stepping.** `_fail_safe` holds the controller so
                 # a failed cycle does not integrate an error the loop never acted on, and
@@ -636,6 +647,7 @@ class ControlProcess:
             # one bad cycle is worse than one that skips it - so the devices go safe, the
             # reason is logged once here where it is handled, and the loop carries on.
             self._fail_safe(exc)
+            self._extended = False
             # Not where the failure was the closing edge's own command: that cycle is the first
             # one outside the active period, and nothing is recorded there.
             if operating is not False:
