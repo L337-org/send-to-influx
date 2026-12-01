@@ -487,7 +487,7 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   step is ever run before the plan is remade. `TestAgainstEveryPossiblePlan` holds the bound,
   and that it never breaches more than the best plan, against exhaustive search.
 - **The options are whatever the caller offers**: the lookahead offers each rung and mixes of two
-  neighbouring rungs in quarters of a step. The planner knows no ladder.
+  neighbouring rungs at the shares `lookahead.MIX_SHARES` names. The planner knows no ladder.
 - **A step's options and price may depend on the reading at its start** (`Step.allowed`,
   `Step.pricing`), for a gate, cap or cost that reads the controlled reading. The exact limit
   check then opens each option only from the readings where it is allowed, found by `_where()`:
@@ -561,10 +561,9 @@ parses only the plan's own three rule slots, which
   the answer shared by every option at that reading. The cap is applied as `staging.cap_ladder()`
   reads one: a rung above it is removed, and so is any mix that spends time on one. `max_level`
   and `pid.setpoint` are the controller's parsed rules, handed to the lookahead, so neither slot is
-  parsed twice. **Rejected, and reversed:** leaving `max_level` out of the plan as a guard in the
-  present. It rested on the claim that a rule reading the controlled reading has no value ahead,
-  when the predicted reading is that value, and it lost a cap on grid carbon that a plan should
-  plan around.
+  parsed twice. **Rejected:** leaving `max_level` out of the plan as a guard in the present. A
+  rule reading the controlled reading does have a value ahead, the predicted reading, and a plan
+  that ignored the cap could not plan around one on grid carbon.
 - **Steps after the first start on fixed boundaries**, multiples of the step length since the
   epoch, so each cycle's recorded plan overwrites the last at the same timestamps rather than
   adding a plan's worth of points every cycle. The first step runs from now to the first

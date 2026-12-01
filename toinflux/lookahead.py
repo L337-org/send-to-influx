@@ -58,9 +58,9 @@ from toinflux.staging import build_ladder
 #: The key a control document plans under.
 PLAN_KEY = "plan"
 
-#: The shares of a step a mix of two neighbouring rungs spends at the upper one. Quarters: fine
-#: enough for a plan to say how hard to run, few enough that a ladder of four rungs is thirteen
-#: options a step rather than four, and planning time grows with the options.
+#: The shares of a step a mix of two neighbouring rungs spends at the upper one: fine enough for a
+#: plan to say how hard to run, few enough to keep the options a step - each rung, and one mix per
+#: share for each pair of neighbours - small, since planning time grows with them.
 MIX_SHARES = (0.25, 0.5, 0.75)
 
 #: The step length where a plan names none: see ``controls.DEFAULT_PLAN_STEP_MINUTES``.

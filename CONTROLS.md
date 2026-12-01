@@ -1559,15 +1559,18 @@ it resumes - not every cycle.
   price at the time, on nights with a plan and nights without one alike. Compare those, and how
   long the reading spent outside the limits, before and after.
 
-**What it can run at a step.** Each rung, and mixes of two neighbouring rungs held for a quarter,
-half or three quarters of the step, as the controller time-proportions between them, so a plan
-can say how hard to run as well as which rungs. Planning time grows with the options: a ladder of
-four rungs is thirteen.
+**What it can run at a step.** Each rung, and mixes of two neighbouring rungs, each held for a
+share of the step, as the controller time-proportions between them, so a plan can say how hard to
+run as well as which rungs. Planning time grows with the options: each rung, and for each pair of
+neighbours one mix per share the planner offers.
 
-**Accepted limitations.** Mixes come in quarters of a step. Its cost is the cheapest to within about one step's price: it scores what follows a
-step on a grid of readings, and where the cheapest plan turns on a threshold between two of them,
-deep in the horizon, it can take one a step dearer. Whether it keeps the limits is worked out
-exactly. The model is first order and linear, and a plan is only as good as it and the forecasts.
+**Accepted limitations.** Mixes come in a few fixed shares of a step rather than any share. The
+plan's cost is the cheapest to within about one step's price: it scores what follows a step on a
+grid of readings, and where the cheapest plan turns on a threshold between two of them, deep in
+the horizon, it can take one a step dearer. Whether it keeps the limits is worked out exactly,
+except that a rule on the controlled reading whose answer changes back and forth within a narrow
+range of readings can have that range missed. The model is first order and linear, and a plan is
+only as good as it and the forecasts.
 
 What is checked, and when
 -------------------------
