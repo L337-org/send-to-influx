@@ -204,7 +204,14 @@ class TestThePlanSource:
             if failure is not None:
                 raise failure
             assert text == 'SHOW FIELD KEYS FROM "control_plan"'
-            return [SimpleNamespace(values=[[key, "float"] for key in keys])]
+            return [
+                SimpleNamespace(
+                    values=[
+                        [key, "string" if key.endswith("_from") and key != "input_came_from" else "float"]
+                        for key in keys
+                    ]
+                )
+            ]
 
         monkeypatch.setattr(mcp_read, "run_query", query)
         monkeypatch.setattr(mcp_read, "resolve_db", lambda section, influx: "control_db")
@@ -228,6 +235,10 @@ class TestThePlanSource:
         described = self._described(monkeypatch, ["input_came_from", "input_came_from_from"])
         assert described["input_came_from"]["kind"] == "gauge"
         assert described["input_came_from_from"]["kind"] == "state"
+
+    def test_a_source_field_whose_value_field_has_gone_is_still_a_source(self, monkeypatch):
+        described = self._described(monkeypatch, ["input_outside_from"])
+        assert described["input_outside_from"]["kind"] == "state"
 
     def test_a_failed_read_leaves_the_fixed_fields_and_raises_nothing(self, monkeypatch):
         from toinflux.control_record import PlanRecord

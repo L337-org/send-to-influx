@@ -435,8 +435,8 @@ it with. Which sources have no state resource is decided by that same `MCP_FOREC
 per control, so `mcp_field_metadata()` reads the measurement's field keys, best effort as Hue's
 does, and **describes each by its exact key**: `metadata_for()` falls back to the longest `_`
 suffix, and an input named `price` would otherwise be described as the step's price.
-`get_documentation` reads the class attribute, and lists the fixed fields only. Exercised against real servers in
-`tests/integration/test_control_plan_influxdb.py`.
+`get_documentation` reads the class attribute, and lists the fixed fields only. Exercised against
+real servers in `tests/integration/test_control_plan_influxdb.py`.
 
 ### Forecasts are read the same way
 
