@@ -716,16 +716,16 @@ def _register_model_fit(server, settings, settings_file):
             Per hour: rate = model_constant + model_self * reading + sum(model_device_<device> *
             output) + sum(model_input_<input> * value). Output is a switched device's share of
             the cycle on (0 to 1), or a driven one's value. A positive device coefficient raises
-            the reading, a negative one lowers it; `rungs` gives each rung's rate. The returned
-            `parameters` go in the control's `parameters`; nothing is written.
+            the reading, a negative one lowers it; `rungs` gives each rung's rate and the level it
+            suggests. The `parameters` go in the control's `parameters`.
 
             `fields`: declared input names to fit against; default every input except the
             clock and what `pid.input` reads. `extra_inputs`: name -> input declaration, for an
             undeclared field. `start`/`end`: `now`, an offset such as `-14d`, or ISO 8601.
 
             The last quarter is held out: `prediction` gives the one-step and free-run error
-            there, in the reading's units, beside a no-change baseline a useful model beats
-            by far. `evidence: false` in `terms` marks a term to drop.
+            there, in the reading's units, beside a no-change baseline a useful model beats.
+            `evidence: false` in `terms` marks a term to drop.
 
             Refuses, saying what is missing: `controls.db` unset, too few cycles that ran the
             loop, a device or input that never varied or moved in step with another, an input

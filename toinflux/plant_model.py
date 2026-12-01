@@ -584,14 +584,74 @@ def fit(samples, devices, inputs, stages=None, driven=None):
     if model.self_rate < 0:
         result["time_constant_hours"] = _sig(-1.0 / model.self_rate)
     if stages:
-        result["rungs"] = [
-            {
-                "level": stage["level"],
-                "rate": _sig(sum(model.devices[d] * v for d, v in stage_outputs(stage, driven or {}).items())),
-            }
-            for stage in stages
-        ]
+        evidence = {name: entry["evidence"] for entry, (_, kind, name) in zip(result_terms, terms) if kind == "device"}
+        result["rungs"] = _rungs(model, stages, driven or {}, evidence)
     return result
+
+
+def _rungs(model, stages, driven, evidence):
+    """Return each rung's effect on the rate, and the level that effect suggests.
+
+    **A suggested level maps the measured rates onto the author's own scale**, keeping the
+    lowest and highest declared levels where they are: a rung whose rate is 70% of the way from
+    the lowest rung's to the highest's is suggested 70% of the way between their levels. The PID
+    and the plan both treat a level as how much the rung does, so a ladder whose levels say
+    otherwise has the loop proportioning between rungs on a false premise. Information only: the
+    ladder is the author's to change.
+
+    Given only where the fit supports it: none at all where a device on the lowest or highest rung
+    has no evidence, or those two rungs do the same; and none for a rung whose own devices lack it.
+    A rung declared below another and measured above it, or the other way about, is marked
+    ``order_differs`` - the ladder's order is wrong as well as its spacing.
+
+    Args:
+        model (PlantModel): the fitted model
+        stages (list): ``output.stages``, in declared order
+        driven (dict): device name -> parameter, for the devices set to a value
+        evidence (dict): device name -> whether its coefficient is distinguishable from zero
+
+    Returns:
+        list: one entry per stage in declared order: ``level`` and ``rate``, and either
+        ``suggested_level`` and ``order_differs`` or ``no_suggestion`` saying why not
+    """
+    outputs = [stage_outputs(stage, driven) for stage in stages]
+    rates = [sum(model.devices[d] * v for d, v in out.items()) for out in outputs]
+    levels = [stage["level"] for stage in stages]
+
+    def unsupported(index):
+        return sorted(d for d, v in outputs[index].items() if v and not evidence.get(d, False))
+
+    # The earliest declared of each extreme, as a level command lands on it.
+    bottom = min(range(len(stages)), key=lambda i: (levels[i], i))
+    top = min(range(len(stages)), key=lambda i: (-levels[i], i))
+    reason = None
+    ends = sorted(set(unsupported(bottom)) | set(unsupported(top)))
+    if levels[top] == levels[bottom]:
+        reason = "the ladder has one level, so there is no scale to map the rates onto"
+    elif ends:
+        reason = f"{render_values(ends)} on the lowest or highest rung has no evidence, so the scale has no ends"
+    elif rates[top] == rates[bottom]:
+        reason = "the lowest and highest rungs change the rate equally, so the rates give no scale"
+    suggested = [None] * len(stages)
+    entries = [{"level": levels[i], "rate": _sig(rates[i])} for i in range(len(stages))]
+    for i, entry in enumerate(entries):
+        missing = unsupported(i)
+        if reason is not None:
+            entry["no_suggestion"] = reason
+        elif missing:
+            entry["no_suggestion"] = f"{render_values(missing)} has no evidence"
+        else:
+            share = (rates[i] - rates[bottom]) / (rates[top] - rates[bottom])
+            suggested[i] = levels[bottom] + share * (levels[top] - levels[bottom])
+            entry["suggested_level"] = _sig(suggested[i])
+    for i, entry in enumerate(entries):
+        if suggested[i] is None:
+            continue
+        entry["order_differs"] = any(
+            suggested[j] is not None and (levels[j] - levels[i]) * (suggested[j] - suggested[i]) < 0
+            for j in range(len(stages))
+        )
+    return entries
 
 
 def _without(terms, index, fitting, holdout):

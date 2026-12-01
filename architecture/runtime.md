@@ -418,6 +418,13 @@ plant", has the formula and what each value means; the MCP tool is `fit_control_
   output is its share of the cycle on (switched) or its value (driven), read from
   `control_device`; a rung's effect is the sum of its devices' terms. Rejected: one term on
   `delivered`, which is right only where level is proportional to effect.
+- **A rung's `suggested_level` (`plant_model._rungs()`) is where its rate falls between the
+  lowest and highest rungs', on their declared levels**, so the author's scale keeps its ends.
+  The ends are the earliest declared of each extreme, the rungs a level command lands on. Given
+  only where every device on the rung, and on both ends, has `evidence`: a scale pinned to a
+  coefficient indistinguishable from zero says nothing. Information only; nothing applies it.
+  Rejected: leaving the arithmetic to each client, which would each have to rediscover the
+  scaling and the evidence rule; and a field in InfluxDB, since a fit is asked for, not run.
 - **Least squares by Householder QR in pure Python.** The reading and the constant are nearly
   collinear on a plant held near its setpoint, and the normal equations square the condition
   number that makes them so. No numpy: it is a compiled dependency, and the `.deb` is one
