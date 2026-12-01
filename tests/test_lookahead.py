@@ -14,8 +14,9 @@ import pytest
 from toinflux import lookahead
 from toinflux.carbonintensity import CarbonIntensity
 from toinflux.exceptions import ConfigError
-from toinflux.openmeteo import OpenMeteo
+from toinflux.general import known_sources, source_class
 from toinflux.lookahead import FROM_CLOCK, FROM_FALLBACK, FROM_READING, MAX_FORECAST_POINTS, Lookahead, stored_forecasts
+from toinflux.openmeteo import OpenMeteo
 from toinflux.planner import PlanningError
 
 HOUR = 3600.0
@@ -464,8 +465,10 @@ class TestStoredForecasts:
             self.found(heating())
 
     def test_the_bound_holds_the_longest_lead_any_source_allows(self):
-        """Quarter-hour slots are the finest any source here stores."""
-        longest = max(source.FORECAST_MAX_LEAD_HOURS for source in (OpenMeteo, CarbonIntensity))
+        """Every registered source that forecasts, so one added later is counted. Quarter-hour
+        slots are the finest any of them stores."""
+        leads = [source_class(name).FORECAST_MAX_LEAD_HOURS for name in known_sources()]
+        longest = max(lead for lead in leads if lead is not None)
         assert MAX_FORECAST_POINTS > (longest + 1) * 4 + lookahead._LOOKBACK_SECONDS / 900
 
     def test_the_clock_is_never_read(self, reads):
