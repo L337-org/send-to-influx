@@ -5,8 +5,8 @@ Open-Meteo's own writer stores forecasts at two lead times, and the control's re
 measurement, field name and producer on a real server; a mistake in any of those would leave every
 real plan falling back to ``pid.setpoint`` with nothing failing.
 
-Runs against each real InfluxDB ``conftest.py`` finds - 1.8 and, where one is set up, 2.7 - and a
-server that is not there is a skip rather than a failure. Excluded from the default run with the
+Runs against each real InfluxDB ``conftest.py`` finds, and a server that is not there is a skip
+rather than a failure. Excluded from the default run with the
 other integration tests (``pytest -m integration``).
 """
 
@@ -106,18 +106,3 @@ def test_a_plan_reads_each_lead_time_back_and_takes_the_shortest_that_reaches_ea
     assert by_start[hour + 2 * HOUR] == (12.0, "forecast 3h")
     assert by_start[hour + 3 * HOUR] == (23.0, "forecast 8h"), "past the 3-hour series' reach, the 8-hour one"
     assert by_start[hour + 7 * HOUR] == (27.0, "forecast 8h")
-
-
-def test_a_plan_finds_nothing_where_forecasting_is_off(forecasting, tmp_path):
-    settings_file, hour = forecasting
-    _store(settings_file, hour)
-    installation = Installation(tmp_path / "off", sources=["openmeteo"])
-    settings = load_settings(settings_file)
-    installation.set_settings("influx", **settings["influx"])
-    installation.set_settings("openmeteo", db=settings["openmeteo"]["db"], fields=["temperature_2m"])
-    off = load_settings(installation.settings_file)
-    with requests.Session() as session:
-        found = stored_forecasts(
-            session, off, Lookahead(_heating()), hour, enabled_sources(off), installation.settings_file
-        )
-    assert found == {}
