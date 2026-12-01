@@ -62,6 +62,12 @@ GRID_POINTS = 121
 EXCURSION_TOLERANCE = 1e-9
 
 
+#: The most consecutive slots a forecast series may be missing and still be read across: a fetch
+#: or two the collector missed. Beyond it the gap is an outage, and is left to another lead or to
+#: no plan, rather than filled with a straight line recorded as a forecast.
+MAX_GAP_SLOTS = 2
+
+
 class PlanningError(ToInfluxError):
     """No plan could be made, and why.
 
@@ -608,10 +614,10 @@ def forecast_value(series, moment):
     **The shortest lead time that reaches the moment.** Each lead time's series holds, for
     each slot, the last forecast made at least that long before it, so the shortest lead that
     has a slot covering the moment holds the freshest forecast for it. A slot covers the
-    moment where it begins at or before it and the next slot would begin after it. **A series
-    reaches a moment it holds slots either side of**, so a slot the collector missed is read
-    across, between the slots on each side of the gap; only a series that ends before the
-    moment leaves it to a longer lead.
+    moment where it begins at or before it and the next slot would begin after it. **Where no
+    lead has a slot covering it** - one missed fetch leaves a slot unwritten in every lead, and
+    near the longest reach no other lead covers it - the shortest series with slots either side
+    of a short gap is read across it; see :func:`_across_a_gap`.
 
     Args:
         series (dict): lead hours -> ``(unix seconds, value)`` tuples, oldest first
@@ -620,27 +626,62 @@ def forecast_value(series, moment):
     Returns:
         tuple or None: ``(value, lead hours)``, or None where no lead time reaches the moment
     """
+    # A slot that covers the moment, at any lead, before reading across a gap at all: a longer
+    # lead's real forecast is better than a shorter lead's line between two others.
     for lead in sorted(series):
-        points = series[lead]
-        spacing = forecast_spacing(points)
-        if spacing is None:
-            continue
-        stamps = [stamp for stamp, _ in points]
-        at = bisect.bisect_right(stamps, moment) - 1
-        if at < 0:
-            continue
-        stamp, value = points[at]
-        if moment < stamp + spacing:
-            return value, lead
-        if at + 1 < len(points):
-            # Inside the series but in a slot the collector missed - a failed fetch or a
-            # restart leaves one in every lead time, which a later fetch never fills. The series
-            # still reaches past it, so it is read across the gap between the slots either side;
-            # handed to a longer lead instead, a gap near the longest reach would leave no lead
-            # at all, and the control without a plan for as long as that lasts.
-            later, after = points[at + 1]
-            return value + (after - value) * (moment - stamp) / (later - stamp), lead
+        found = _slot_covering(series[lead], moment)
+        if found is not None:
+            return found[0], lead
+    for lead in sorted(series):
+        found = _across_a_gap(series[lead], moment)
+        if found is not None:
+            return found, lead
     return None
+
+
+def _slot_covering(points, moment):
+    """Return the value of the slot in a series that covers a moment, or None.
+
+    Args:
+        points (list): ``(unix seconds, value)`` tuples, oldest first
+        moment (float): unix seconds
+
+    Returns:
+        tuple or None: ``(value,)``, or None where no slot covers it
+    """
+    spacing = forecast_spacing(points)
+    if spacing is None:
+        return None
+    at = bisect.bisect_right([stamp for stamp, _ in points], moment) - 1
+    if at < 0:
+        return None
+    stamp, value = points[at]
+    return (value,) if moment < stamp + spacing else None
+
+
+def _across_a_gap(points, moment):
+    """Return a value read across a short gap in a series around a moment, or None.
+
+    Only across at most :data:`MAX_GAP_SLOTS` missing slots: a fetch or two the collector missed.
+    A longer gap is an outage, and a line drawn across it would be a guess recorded as a forecast.
+
+    Args:
+        points (list): ``(unix seconds, value)`` tuples, oldest first
+        moment (float): unix seconds
+
+    Returns:
+        float or None: the value, or None where the moment is not in a short gap
+    """
+    spacing = forecast_spacing(points)
+    if spacing is None:
+        return None
+    at = bisect.bisect_right([stamp for stamp, _ in points], moment) - 1
+    if at < 0 or at + 1 >= len(points):
+        return None
+    (stamp, value), (later, after) = points[at], points[at + 1]
+    if later - stamp > (MAX_GAP_SLOTS + 1) * spacing:
+        return None
+    return value + (after - value) * (moment - stamp) / (later - stamp)
 
 
 def draw(power, state):

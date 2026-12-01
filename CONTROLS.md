@@ -1484,8 +1484,9 @@ Every input the plan reads at a future step - the model's inputs, and what `lowe
   forecast holds levels rather than changes. A signal seen now, such as a car charging, so counts
   for the step it was seen in and no further.
 
-A slot the collector missed, from a failed fetch, is read across between the slots either side
-of it, so one missed fetch does not cost the plan.
+A slot the collector missed, from a failed fetch, is taken from a longer lead time that covers
+it, or where none does, read across between the slots either side, so a missed fetch or two does
+not cost the plan. A longer outage leaves no plan until the forecasts are stored again.
 
 The first step is the present, and takes this cycle's readings. An input read ahead with none of
 the three is refused when the control is saved. Nothing is fetched: a plan is made only from what

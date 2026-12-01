@@ -395,8 +395,8 @@ this is how it is wired and what must not change.
   or input the document stops having survives at slots already written. Each input the plan
   read ahead is a pair of fields, `input_<name>` and `from_<name>`, prefixed so an input named
   `price` cannot overwrite the step's own, and by two prefixes rather than a suffix so no two
-  inputs can make the same field (`x` and `x_from` did, with `input_x_from`); every such name is
-  an identifier, because a rule or the model reads it. The `control` point carries `planned`, `predicted` and
+  inputs can make the same field; every such name is an identifier, because a rule or the model
+  reads it. The `control` point carries `planned`, `predicted` and
   `prediction_error`, from the plan fields `ControlProcess._plan()` returns.
 
 ## The plant model (`toinflux/plant_model.py`)
@@ -503,10 +503,13 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   far ahead, so the shortest that covers a moment is the freshest. A slot covers from its stamp
   to where the next would begin, by the series' smallest gap (`forecast_spacing()`), so a slot
   the collector missed is a gap rather than a coarser series. A series of one point has no
-  spacing and is passed over. **A series reaches a moment it holds slots either side of**, and a
-  missed slot is read across between them. One failed fetch leaves a slot unwritten in every
-  lead time, which no later fetch fills; handed to a longer lead instead, a gap near the longest
-  reach left no lead at all, and the control without a plan for twelve hours or more.
+  spacing and is passed over. **A slot covering the moment at any lead comes before reading
+  across a gap**: a longer lead's real forecast is better than a line drawn across a shorter
+  lead's gap. Where no lead covers it, the shortest series with slots either side of a gap of at
+  most `MAX_GAP_SLOTS` is read across it, because one failed fetch leaves a slot unwritten in
+  every lead time, which no later fetch fills, and otherwise a gap near the longest reach leaves
+  no lead at all. A longer gap is an outage, left to no plan rather than filled with a straight
+  line recorded as a forecast.
 - **A driven device's draw is read off its own table, never extrapolated** (`draw()`): a value
   outside the table is a `PlanningError`, because a guessed draw would be a guessed cost.
 - **Pure Python, as the fit is**, for the same reason: no compiled dependency for the `.deb`.
@@ -603,13 +606,15 @@ are gathered and before the controller steps. This is what must not change and w
   would not remove it. Recorded on cycles without a plan too, wherever there is a model.
 - **Planning has `PLANNING_SHARE` of a cycle, the forecast reads included**, because both run
   before the window's first command and delay it by as long as they take. The deadline is set
-  before the reads and handed to the planner with the process's own clock, so reads that use the
-  allowance leave no plan rather than a late one; a read cannot be stopped part way, so one slow
-  read is bounded by its request timeout. Planning time grows in proportion to the number of
+  before the reads and checked before each read and through the planning, all on the process's
+  own clock, so reads or planning that use the allowance leave no plan rather than a late one. A
+  read under way cannot be stopped, so the delay can exceed the allowance by one read's request
+  timeout at most. Planning time grows in proportion to the number of
   steps; `tests/test_planner.py::TestTiming` prints the figure for a day of quarter-hours.
-- **A planning failure's reason is said once while it lasts**, identified without its numbers,
-  which move every cycle: how many steps were scored, how far the forecasts reach, which step a
-  rule failed at.
+- **A planning failure's reason is said once while it lasts**, identified without what moves every
+  cycle: addresses and durations, as for every repeating problem (`without_moving_detail()`), and
+  the planner's own step times, step counts and reach (`_PLAN_MOVING`). Named one by one, because
+  any other number - a status code, a digit in an input's name - may be the reason itself.
 
 ## The control rule language (`toinflux/rules.py`)
 

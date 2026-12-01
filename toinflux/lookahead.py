@@ -522,7 +522,7 @@ def forecast_of(handler, section, spec):
     return base, offset, leads
 
 
-def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=None):
+def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=None, deadline=None, clock=None):
     """Return the stored forecasts for every input the plan reads that has them.
 
     Read from InfluxDB, never fetched: one range query per input and collected lead time, from a
@@ -535,6 +535,10 @@ def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=N
         now (float): unix seconds
         enabled (frozenset): the sources enabled when the control started
         settings_file (str or None): the settings path the process was started with
+        deadline (float or None): when planning must finish, on ``clock``; checked before each
+            read, so reads that use the allowance stop rather than delay the window further. A
+            read under way cannot be stopped, so the overrun is at most one read's timeout
+        clock (callable or None): what the deadline is measured on
 
     Returns:
         dict: input name -> (lead hours of the input's own field, or 0 for a live one;
@@ -544,7 +548,8 @@ def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=N
 
     Raises:
         SourceConnectionError: where InfluxDB cannot be read
-        PlanningError: where a series is longer than :data:`MAX_FORECAST_POINTS`
+        PlanningError: where a series is longer than :data:`MAX_FORECAST_POINTS`, or the deadline
+            passes before the reads are done
         ConfigError: where a source is disabled or its section unusable
     """
     found = {}
@@ -562,6 +567,8 @@ def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=N
             base, offset, leads = forecast
             series = {}
             for lead in leads:
+                if deadline is not None and clock() > deadline:
+                    raise PlanningError("reading the stored forecasts took longer than planning may take")
                 points = history_points(
                     session,
                     settings,

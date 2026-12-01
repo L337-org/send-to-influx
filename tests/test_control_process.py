@@ -2328,6 +2328,35 @@ class TestWhenNoPlanCanBeMade:
             self._run(state_directory, _planning(), cycles=3)
         assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
 
+    def test_a_timeout_whose_address_moves_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
+        """A connect timeout names the connection object's address, which differs every time."""
+        addresses = iter(["0x10f2a3b4d", "0x10f2a9c1e", "0x10f2b0f02"])
+
+        def unreachable(*args, **kwargs):
+            raise SourceConnectionError(
+                "InfluxDB read failed: ConnectTimeoutError(<HTTPConnection(host='influx', port=8086) "
+                f"at {next(addresses)}>)"
+            )
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+
+    def test_a_reason_naming_another_input_is_said_again(self, state_directory, influx, monkeypatch, caplog):
+        """Digits in an input's name are part of the reason, not detail that moves."""
+        from toinflux.planner import PlanningError
+
+        names = iter(["zone1", "zone2", "zone2"])
+
+        def missing(*args, **kwargs):
+            raise PlanningError(f"input {next(names)!r} has no stored forecast for 2026-12-01T03:00:00Z")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", missing)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 2
+
     def test_reading_the_forecasts_counts_against_the_time_planning_may_take(
         self, state_directory, influx, monkeypatch
     ):
