@@ -479,11 +479,12 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   costed like any other. That is how a plan learns to act before a window closes rather than
   planning output it will never be allowed to deliver.
 - **No plan rather than part of one.** `make_plan()` raises `PlanningError` on no steps, a step
-  with no options, a model term no step gives a value, a price, limit or predicted reading that
-  is not finite (checked one by one, because `min` and `max` pass over a nan), a set of readings
-  that can keep the limits broken into more than `MAX_INTERVALS` pieces, or a deadline passed. A plan cut short scores its last steps as though nothing followed, so it is a
-  different and worse answer, not a cheaper version of the right one; a caller should fall back
-  on something that needs no plan.
+  with no options, a model term no step gives a value, a price, limit or predicted reading that is
+  not finite (checked one by one, because `min` and `max` pass over a nan), a set of readings that
+  can keep the limits broken into more than `MAX_INTERVALS` pieces, or a deadline passed. A plan
+  cut short scores its last steps as though nothing followed, so it is a different and worse
+  answer, not a cheaper version of the right one; a caller should fall back on something that
+  needs no plan.
 - **A future step takes the shortest collected lead time whose series reaches it**
   (`forecast_value()`): each lead's series holds, per slot, the last forecast made at least that
   far ahead, so the shortest that covers a moment is the freshest. A slot covers from its stamp
