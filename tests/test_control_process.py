@@ -2343,6 +2343,20 @@ class TestWhenNoPlanCanBeMade:
             self._run(state_directory, _planning(), cycles=3)
         assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
 
+    def test_a_reason_naming_a_step_by_its_position_is_said_once(self, state_directory, influx, monkeypatch, caplog):
+        """A step's position moves as the plan's start moves against the data."""
+        from toinflux.planner import PlanningError
+
+        positions = iter([12, 11, 10])
+
+        def unpriced(*args, **kwargs):
+            raise PlanningError(f"step {next(positions)}'s price is nan, which is not a finite number")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unpriced)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+
     def test_a_reason_naming_another_input_is_said_again(self, state_directory, influx, monkeypatch, caplog):
         """Digits in an input's name are part of the reason, not detail that moves."""
         from toinflux.planner import PlanningError

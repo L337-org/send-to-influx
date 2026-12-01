@@ -78,10 +78,11 @@ PLANNING_SHARE = 0.25
 PREDICTION_TOLERANCE = 0.5
 
 #: The parts of the planner's own reasons that move from one cycle to the next: the time of a
-#: step, how many steps were scored, and how far the stored forecasts reach. Named one by one,
+#: step or its position in the plan, how many steps were scored, and how far the stored
+#: forecasts reach. Named one by one,
 #: as ``general.without_moving_detail`` names addresses and durations, because every other
 #: number - a status code, a digit in an input's name - may be the reason itself.
-_PLAN_MOVING = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|\d+ of \d+ steps|reach \d+ minutes")
+_PLAN_MOVING = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|\d+ of \d+ steps|reach \d+ minutes|step \d+")
 
 #: How long a cycle waits when the document names nothing.
 
