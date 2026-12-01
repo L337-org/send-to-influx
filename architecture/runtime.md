@@ -412,6 +412,12 @@ plant", has the formula and what each value means; the MCP tool is `fit_control_
   `model_self`, `model_device_<device>`, `model_input_<input>`) are what a control document holds
   them as. A planner steps the same class a fit produced, so the two cannot disagree about what a
   number means. `TestTheParametersRoundTrip` in `tests/test_plant_model.py` holds the names.
+- **`PlantModel.step()` is the exact solution over the step**, the reading relaxing exponentially
+  toward where the rate is zero with the outputs and inputs held. Rejected: one straight-line
+  (forward-Euler) step from the starting rate, which overshoots once a step is long beside the
+  time constant and oscillates or diverges past twice it - a plan step is the user's choice, and
+  nothing bounded it against `model_self`. The fit still measures the rate between two cycles as
+  their difference over the gap, which over a cycle short beside the time constant is the same.
 - **A term per device, not per rung or per level.** A rung's level is on the author's own scale,
   not proportional to effect (a 500/750/1000 ladder of two unequal heaters), and a term per rung
   is unidentifiable where the recorded output is a time-weighted mix of two rungs. A device's
@@ -641,13 +647,17 @@ are gathered and before the controller steps. This is what must not change and w
   one. `output.max_level` may not read `setpoint` at all: a cap that moved with the setpoint
   would be no cap, and a plan choosing the setpoint would be moving its own limit.
 - **Before a stretch the devices are left unchanged through, the plan's rung is commanded.**
-  Where the step after the present one holds, `Lookahead.level_to_leave()` gives the level of the
-  rung the present step chose, and `Controller.step(level=...)` builds the window from it in place
-  of the PID's demand, through the same `plan_window()`, so a cap or a device's minimum constrains
-  it as it would the PID. The PID is still stepped, so its terms are recorded and it resumes from
-  where it was, and the cycle says at INFO that it overrode the demand. **Rejected: leaving it to
-  the PID**, which chases a setpoint and does not know the stretch is coming, so the devices
-  were left wherever its last window ended rather than at the rung the plan had costed.
+  `Lookahead.level_to_leave()` gives the level of the rung the step before the first holding one
+  chose, where that is the present step, or where the next cycle will not act
+  (`Lookahead.closes_before()`, with this cycle's bindings) and that step has begun by then. The
+  second case exists because the gate is asked only at each step's start: a period ending at 20:32
+  holds from the 20:45 step, so a cycle at 20:27 is the last that acts though the step after its own
+  does not hold. In both cases `Controller.step(level=...)` builds the window from it in place of
+  the PID's demand, through the same `plan_window()`, so a cap or a device's minimum constrains it
+  as it would the PID. The PID is still stepped, so its terms are recorded and it resumes from where
+  it was, and the cycle says at INFO that it overrode the demand. **Rejected: leaving it to the
+  PID**, which chases a setpoint and does not know the stretch is coming, so the devices were left
+  wherever its last window ended rather than at the rung the plan had costed.
 - **`prediction_error` is the model's error alone.** After each window `_expect_next()` steps the
   model from that cycle's reading and inputs with what the devices were actually told to do
   (`staging.device_windows()`), and the next cycle records its reading minus that, only where it

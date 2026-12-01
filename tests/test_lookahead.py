@@ -272,7 +272,12 @@ class TestTheGate:
         by_time = {planned.step.start: planned.reading for planned in outlook.plan.steps}
         assert outlook.plan.excursion == pytest.approx(0.0, abs=1e-6)
         assert by_time[NOW + 6 * HOUR] < 6.6
-        assert by_time[NOW + 9.25 * HOUR] > 7.4
+        assert by_time[NOW + 9.25 * HOUR] > 6.6
+        # The floor is held at every moment the rule says, 00:30 up to 06:30, and not after.
+        ends = {planned.step.start + planned.step.seconds: planned.reading for planned in outlook.plan.steps}
+        held = [moment for moment in ends if NOW + 4.5 * HOUR <= moment < NOW + 10.5 * HOUR]
+        assert len(held) == 24 and all(ends[moment] >= 6.0 - 1e-6 for moment in held)
+        assert ends[NOW + 10.75 * HOUR] < 6.0, "held a step past the rule's end"
 
     def test_an_end_state_left_on_is_costed(self):
         document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "energised"})
@@ -320,6 +325,27 @@ class TestTheGate:
         assert rung > 0
         assert lookahead.level_to_leave(late) == lookahead.ladder[int(rung)].level
 
+    def test_a_period_ending_between_step_boundaries_is_commanded_on_its_last_cycle(self):
+        """Ending at 21:47, the period holds from the 22:00 step, so the 21:45 step chooses. A cycle
+        at 21:42 is the last that acts, though the step after its own does not hold: told the
+        next cycle at 21:47 will not act, it commands the 21:45 step's rung."""
+        document = heating(active_period={"from": "20:00", "to": "21:47", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        lookahead = Lookahead(document)
+        bindings = {**BINDINGS, "floor": 6.0}
+        now = NOW + 102 * 60
+        outlook = lookahead.outlook(9.0, bindings, now, outside_forecast(value=5.0))
+        steps = outlook.plan.steps
+        assert not steps[1].step.holds and steps[2].step.holds
+        assert lookahead.level_to_leave(outlook) is None
+        following = now + 300
+        assert lookahead.closes_before(bindings, following)
+        assert not lookahead.closes_before(bindings, now)
+        rung = steps[1].option.rung
+        assert rung > 0
+        assert lookahead.level_to_leave(outlook, closing=following) == lookahead._level_of(rung)
+        assert lookahead.level_to_leave(outlook, closing=now + 120) is None, "the choosing step has not begun"
+
     def test_the_level_of_a_mix_lies_between_its_stages(self):
         document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
         document["output"]["stages"][1]["level"] = 10
@@ -327,7 +353,9 @@ class TestTheGate:
         lookahead = Lookahead(document)
         plan = types.SimpleNamespace(
             steps=(
-                types.SimpleNamespace(option=types.SimpleNamespace(rung=1.25)),
+                types.SimpleNamespace(
+                    option=types.SimpleNamespace(rung=1.25), step=types.SimpleNamespace(holds=False, start=NOW)
+                ),
                 types.SimpleNamespace(step=types.SimpleNamespace(holds=True)),
             )
         )
@@ -356,6 +384,33 @@ class TestTheGate:
         assert offered == {0.0, 1.0}
         assert late.plan.steps[0].option.rung == 1.0
         assert lookahead.level_to_leave(late) == 1.0
+
+    def test_a_plan_never_runs_a_stage_no_level_reaches(self):
+        """Near shares far's level and is declared after it, so no level runs it: the plan, which
+        would otherwise choose it for its lower draw, runs far, and mixes from far up to both, the
+        mix a level between 1 and 2 actually runs."""
+        document = heating()
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        document["output"]["stages"] = [
+            {"level": 0, "set": {"far": False, "near": False}},
+            {"level": 1, "set": {"far": True, "near": False}},
+            {"level": 1, "set": {"far": False, "near": True}},
+            {"level": 2, "set": {"far": True, "near": True}},
+        ]
+        document["devices"]["far"]["power"] = 2.0
+        document["devices"]["near"]["power"] = 1.0
+        lookahead = Lookahead(document)
+        outlook = lookahead.outlook(9.0, {**BINDINGS, "floor": 12.0}, NOW, outside_forecast(value=5.0))
+        assert [dict(stage.states) for stage in lookahead.ladder] == [
+            {"far": False, "near": False},
+            {"far": True, "near": False},
+            {"far": True, "near": True},
+        ]
+        offered = {option.rung for option in outlook.plan.steps[0].step.options}
+        assert {1.0, 1.5, 2.0} <= offered and max(offered) == 2.0
+        for planned in outlook.plan.steps:
+            stage = lookahead.ladder[int(planned.option.rung)]
+            assert bracket(lookahead.ladder, lookahead._level_of(planned.option.rung))[0] is stage
 
     def test_the_stage_left_is_the_one_commanded_where_a_cap_makes_its_level_the_top(self):
         """A cap of 1.5 makes level 1 the top of the capped ladder. The controller commands the

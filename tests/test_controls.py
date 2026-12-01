@@ -1952,6 +1952,25 @@ class TestThePlanSection:
         errors = validate_control_structure("c", document)
         assert any("shorter than two 15-minute steps" in error for error in errors) is refused
 
+    @pytest.mark.parametrize(
+        "key, value, planning",
+        [
+            ("active_period", "nightly", True),
+            ("output", ["x"], True),
+            ("pid", "inside", False),
+            ("output", ["x"], False),
+        ],
+        ids=["period-with-plan", "output-with-plan", "pid", "output"],
+    )
+    def test_a_section_that_is_not_a_mapping_is_reported_not_a_crash(self, key, value, planning):
+        """Every check that reads a section reaches it through `section()`, so a string or a list
+        is the structural check's to report, not an AttributeError on the way to it."""
+        document = a_planning_control() if planning else a_valid_control()
+        document[key] = value
+        errors = validate_control(document["name"], document)
+        assert any(error.startswith(f"{key}: must be a mapping") for error in errors), errors
+        control_warnings(document)
+
     @pytest.mark.parametrize("pid", ["x", ["x"]])
     def test_a_pid_that_is_not_a_mapping_is_reported_not_a_crash(self, pid):
         document = a_planning_control()

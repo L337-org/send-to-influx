@@ -69,6 +69,7 @@ from toinflux.controls import (
     controls_enabled,
     load_control,
     require_valid_control_name,
+    section,
     validate_control,
 )
 
@@ -157,8 +158,8 @@ def _describe(name, settings_file, supervision, settings=None):
         entry["errors"] = errors
         return entry
     entry["enabled"] = document.get("enabled", True)
-    entry["devices"] = sorted(document.get("devices") or {})
-    entry["cycle_seconds"] = (document.get("output") or {}).get("cycle_seconds")
+    entry["devices"] = sorted(section(document, "devices"))
+    entry["cycle_seconds"] = section(document, "output").get("cycle_seconds")
     return entry
 
 

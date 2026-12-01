@@ -13,6 +13,7 @@ __license__ = "MIT"
 import datetime
 import unittest.mock
 import logging
+import math
 import os
 import selectors
 import signal
@@ -2246,7 +2247,9 @@ class TestACycleWithAPlan:
             }
             assert sum(shares.values()) > 0, "the heaters must run for this to show anything"
             reading = float(_fields(_recorded_points(influx)[0])["input"])
-            expected = reading + (-reading + 10.0 * shares["far"] + 10.0 * shares["near"]) * 60 / 3600
+            # model_self -1: the reading relaxes toward the heaters' drive over the minute, exactly.
+            drive = 10.0 * shares["far"] + 10.0 * shares["near"]
+            expected = drive + (reading - drive) * math.exp(-60 / 3600)
             process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)
         finally:
             process.guard.close()
@@ -2254,23 +2257,35 @@ class TestACycleWithAPlan:
         second = _fields(_recorded_points(influx)[1])
         assert float(second["prediction_error"]) == pytest.approx(float(second["input"]) - expected)
 
-    @pytest.mark.parametrize("end_state, heated", [("leave_unchanged", True), ("unenergised", False)])
+    @pytest.mark.parametrize(
+        "end_state, to, cycle, heated",
+        [
+            ("leave_unchanged", "05:25", 60, True),
+            ("unenergised", "05:25", 60, False),
+            ("leave_unchanged", "05:32", 300, True),
+        ],
+        ids=["left", "switched-off", "left-closing-between-boundaries"],
+    )
     def test_before_the_devices_are_left_unchanged_the_plan_s_rung_is_commanded(
-        self, state_directory, influx, bridge, caplog, end_state, heated
+        self, state_directory, influx, bridge, caplog, end_state, to, cycle, heated
     ):
-        """Five minutes before the window closes, with a PID that asks for nothing: where the
+        """On the last cycle before the window closes, with a PID that asks for nothing: where the
         devices are then left as they are, they are put at the rung the plan chose for the
         stretch, which against a floor of 18 from 16 is both heaters; where they are switched
-        off anyway, the PID's demand stands."""
+        off anyway, the PID's demand stands. Closing at 05:32 with five-minute cycles, the cycle at
+        05:28 is the last: the step after its own, 05:30, does not hold, but the next cycle would
+        not act, so this is still the one to command it."""
         document = _planning()
         document["pid"].update({"kp": 0.0, "ki": 0.0})
-        document["active_period"] = {"from": "23:35", "to": "05:25", "end_state": end_state}
+        document["active_period"] = {"from": "23:35", "to": to, "end_state": end_state}
+        document["output"]["cycle_seconds"] = cycle
         state_directory.set_settings("controls", db="control_db")
         state_directory.write_control(document)
         process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
         try:
             with caplog.at_level(logging.INFO):
-                process.cycle(dt=60, moment=NIGHT.replace(hour=5, minute=20), sleep=_never_sleep)
+                minute = 20 if cycle == 60 else 28
+                process.cycle(dt=cycle, moment=NIGHT.replace(hour=5, minute=minute), sleep=_never_sleep)
         finally:
             process.guard.close()
             process.close()

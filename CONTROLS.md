@@ -294,9 +294,9 @@ one.
 A rule may read the keys of `inputs` and `parameters`, and nothing else. A name nothing
 declares is refused when the document is validated, not discovered at three in the morning.
 
-The one exception is `setpoint`, which is the value `pid.setpoint` produced this cycle rather
-than a copy of its text, so a rule reading it follows the setpoint when the setpoint rule is
-edited. Only `pid.starting_output` can read it, because starting near the output the setpoint
+The one exception is `setpoint`, which is the setpoint in force this cycle - the value
+`pid.setpoint` produced, or the plan's where a plan set it - rather than a copy of the rule's
+text, so a rule reading it follows the setpoint when the setpoint rule is edited. Only `pid.starting_output` can read it, because starting near the output the setpoint
 needs is what it is for. `pid.setpoint` would be defined in terms of itself; `pid.input` would
 make the error a function of the setpoint rather than a measurement; `output.max_level` would
 be no cap, because the setpoint can rise to any value and a plan choosing the setpoint would be
@@ -1450,8 +1450,9 @@ sum of its devices'. A value outside a driven device's table is refused rather t
 `safe_state` where it has none, is `leave_unchanged`), a plan decides what they are left at.
 It chooses the rung for the last step before the control stops acting knowing that rung runs
 on, at its cost, until it acts again, so running a heater on through a night it cannot switch
-is weighed against the reading it keeps. **Through that last step the control commands the
-plan's rung in place of the PID's demand**, because the PID does not know the stretch is
+is weighed against the reading it keeps. **Through that last step, and on the last cycle before
+the control stops acting where the period ends between step boundaries, the control commands
+the plan's rung in place of the PID's demand**, because the PID does not know the stretch is
 coming; the PID is still stepped and recorded, and picks up again when the control resumes. A
 cap or a device's `min_transition_seconds` still applies to that command. The rung is a whole
 one, or a mix only where the stages it mixes differ just in driven devices, since a mix that
@@ -1538,9 +1539,11 @@ well, because each step takes the shortest lead that reaches it, which is the fr
 for that step. A collector that has stopped shortens the horizon, and one stopped long enough
 leaves no plan at all.
 
-**Choosing a step.** Short enough to see the reading move within it - about a fifth of the
-plant's time constant, `-1 / model_self` hours, or less - and no longer than the price changes:
-a half-hourly tariff wants steps of 30 minutes or shorter. Steps start on fixed boundaries of the
+**Choosing a step.** The limits are held at each step's end and the devices choose once per step,
+so a step should be short enough that the reading cannot leave the limits and come back within
+one - a fraction of the plant's time constant, `-1 / model_self` hours - and no longer than the
+price changes: a half-hourly tariff wants steps of 30 minutes or shorter. Each step is predicted
+exactly from the model, so a long step is coarse but never unstable. Steps start on fixed boundaries of the
 step length, so each cycle's plan lands on the same times as the last. Planning time grows in
 proportion to the number of steps, and a plan that does not finish within a quarter of the cycle
 is not used: see [When there is no plan](#when-there-is-no-plan).
