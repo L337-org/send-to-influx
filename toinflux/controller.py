@@ -202,6 +202,24 @@ class Controller:
             time_fn=time_fn,
         )
 
+    @property
+    def setpoint_rule(self):
+        """Return the parsed ``pid.setpoint`` rule, for a planner working it out ahead.
+
+        Returns:
+            Rule: the rule
+        """
+        return self._setpoint_rule
+
+    @property
+    def max_level_rule(self):
+        """Return the parsed ``output.max_level`` rule, or None, for a planner applying it ahead.
+
+        Returns:
+            Rule or None: the rule
+        """
+        return self._max_level_rule
+
     def reading(self, bindings):
         """Return the controlled reading, ``pid.input`` evaluated with this cycle's bindings.
 

@@ -1480,9 +1480,16 @@ Every input the plan reads at a future step - the model's inputs, and what `lowe
   one on carbonintensity's `intensity_actual` takes `intensity_forecast_<N>h`. An input that
   names a forecast field itself takes the forecast that far past each step;
 * **the clock**, exactly;
-* **its `fallback`**, for any other input, and for any input with `difference: true`, since a
-  forecast holds levels rather than changes. A signal seen now, such as a car charging, so counts
-  for the step it was seen in and no further.
+* **its `fallback`**, for any other input. A signal seen now, such as a car charging, so counts for
+  the step it was seen in and no further.
+
+An input with `difference: true` whose field is forecast takes the forecast's change over the
+source's collection `interval`, which is how far apart its own points are. The input `pid.input`
+names is neither: the plan predicts it.
+
+A slot the collector missed, from a failed fetch, is taken from a longer lead time that covers
+it, or where none does, read across between the slots either side, so a missed fetch or two does
+not cost the plan. A longer outage leaves no plan until the forecasts are stored again.
 
 The first step is the present, and takes this cycle's readings. An input read ahead with none of
 the three is refused when the control is saved. Nothing is fetched: a plan is made only from what
@@ -1502,13 +1509,24 @@ step length, so each cycle's plan lands on the same times as the last. Planning 
 proportion to the number of steps, and a plan that does not finish within a quarter of the cycle
 is not used: see [When there is no plan](#when-there-is-no-plan).
 
-### `output.max_level` and a plan
+### The gate, the cap and the controlled reading
 
-A plan does not foresee `max_level`: it stays a guard on the ladder in the present, enforced as
-ever, and the plan neither evaluates it ahead nor plans around it. Leave it unset on a control
-with a plan, or use it only as a safety guard; a limit on the reading belongs in `plan.lower` or
-`plan.upper`, which the plan does keep. A cap that does bind - on grid carbon, say - can leave
-the plan relying on output it does not get, and the PID corrects what it can.
+A plan honours everything the control does in the present, at every step ahead: the active
+period, `active_period.also_when`, `enable_when` and `output.max_level`. A cap on grid carbon read
+from its stored forecast removes the rungs above it at the steps where the grid is forecast dirty,
+and the plan heats earlier, while it is clean, to make up for it.
+
+**A rule may read the reading the control steers on.** At a future step there is no stored value
+of it: the plan predicts it. So a gate, a cap or a cost that reads the input `pid.input` names is
+worked out at every reading the plan considers, and the plan knows, say, that with
+`enable_when: inside < 25` the heaters stop once it has heated the room to 25. That input needs no
+forecast and no fallback. Two things are refused when the control is saved:
+
+* a `plan.lower` or `plan.upper` that reads it - the plan keeps the reading within its limits by
+  predicting it, so a limit is a rule on everything else;
+* where `pid.input` combines several inputs, such as an average of two sensors, any rule the plan
+  works out ahead that reads one of them - the plan predicts the reading, not the inputs it is
+  made of.
 
 ### When there is no plan
 
@@ -1518,7 +1536,7 @@ The control runs on its `pid.setpoint` rule, exactly as one without a plan, and 
 * the parameters hold no usable model;
 * the stored forecasts are too short to measure, end before now, or reach less than a step;
 * InfluxDB cannot be read for them;
-* planning does not finish within a quarter of the cycle.
+* reading the forecasts and planning together take more than a quarter of the cycle.
 
 Why goes to the log, said once when planning stops, again if the reason changes, and once when
 it resumes - not every cycle.
@@ -1534,18 +1552,25 @@ it resumes - not every cycle.
 * **`control_plan`** holds the plan, one point per step at the time it is for: the expected
   `reading`, the `lower` and `upper` limits, the `price`, the `rung` and its `power`, whether the
   control may act, and each input it read ahead as `input_<name>` with where it came from in
-  `input_<name>_from`. Graph `reading` against the control's `input` to see the plan and what
+  `from_<name>`. Graph `reading` against the control's `input` to see the plan and what
   happened; a past slot holds the last plan made for it. See [UNITS.md](UNITS.md). Over MCP it is
   the source `controls_plan`.
 * **What it cost** is each device's on-time from `control_device` times its `power` times the
   price at the time, on nights with a plan and nights without one alike. Compare those, and how
   long the reading spent outside the limits, before and after.
 
-**Accepted limitations.** The plan picks one rung per step; the PID proportions between rungs in
-the present. Its cost is the cheapest to within about one step's price: it scores what follows a
-step on a grid of readings, and where the cheapest plan turns on a threshold between two of them,
-deep in the horizon, it can take one a step dearer. Whether it keeps the limits is worked out
-exactly. The model is first order and linear, and a plan is only as good as it and the forecasts.
+**What it can run at a step.** Each rung, and mixes of two neighbouring rungs, each held for a
+share of the step, as the controller time-proportions between them, so a plan can say how hard to
+run as well as which rungs. Planning time grows with the options: each rung, and for each pair of
+neighbours one mix per share the planner offers.
+
+**Accepted limitations.** Mixes come in a few fixed shares of a step rather than any share. The
+plan's cost is the cheapest to within about one step's price: it scores what follows a step on a
+grid of readings, and where the cheapest plan turns on a threshold between two of them, deep in
+the horizon, it can take one a step dearer. Whether it keeps the limits is worked out exactly,
+except that a rule on the controlled reading whose answer changes back and forth within a narrow
+range of readings can have that range missed. The model is first order and linear, and a plan is
+only as good as it and the forecasts.
 
 What is checked, and when
 -------------------------

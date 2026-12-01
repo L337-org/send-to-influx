@@ -191,13 +191,18 @@ def exhaustive(model, reading, horizon):
     """
     best = None
     for sequence in itertools.product(*(step.options for step in horizon)):
-        current, excursion, cost = reading, 0.0, 0.0
+        current, excursion, cost, open_ = reading, 0.0, 0.0, True
         for step, option in zip(horizon, sequence):
+            if step.allowed is not None and not step.allowed(current, option):
+                open_ = False
+                break
+            cost += step.price_at(current) * option.power * step.seconds / 3600.0
             current = model.step(current, option.outputs, step.inputs, step.seconds)
             lower = -math.inf if step.lower is None else step.lower
             upper = math.inf if step.upper is None else step.upper
             excursion += max(0.0, lower - current) + max(0.0, current - upper)
-            cost += step.price * option.power * step.seconds / 3600.0
+        if not open_:
+            continue
         excursion *= QUARTER / 3600.0
         if best is None or excursion < best[0] - 1e-9 or (abs(excursion - best[0]) <= 1e-9 and cost < best[1]):
             best = (excursion, cost)
@@ -268,6 +273,76 @@ class TestAgainstEveryPossiblePlan:
         plan = make_plan(model, 6.669057778893201, horizon)
         assert plan.excursion == 0.0
         assert plan.cost == pytest.approx(22.25)
+
+
+class TestOptionsThatDependOnTheReading:
+    """A gate or cap that reads the controlled reading: which options are open at a step depends
+    on the reading the plan predicts there, and the planner works that out at every reading it
+    considers, and in its exact check of the limits."""
+
+    @staticmethod
+    def cut_out(at):
+        """Return an ``allowed`` that closes the heater from a reading of ``at`` up."""
+        return lambda reading, option: option is OFF or reading < at
+
+    @staticmethod
+    def respects(plan, reading):
+        """Assert every planned option was open from the reading it was planned from."""
+        for planned in plan.steps:
+            assert planned.step.allowed is None or planned.step.allowed(
+                reading, planned.option
+            ), f"{planned.option} planned from {reading} where it is not open"
+            reading = planned.reading
+
+    def test_a_floor_above_the_cut_out_is_missed_by_as_little_as_the_cut_out_allows(self):
+        """Heating past the cut-out would reach the late floor of 6.5; the cut-out at 6 forbids
+        it, so the plan has to miss the floor, and by no more than the best plan that respects
+        the cut-out does."""
+        floors = [5.0] * 6 + [6.5, 6.5]
+        horizon = [
+            Step(**{**vars(step), "lower": floor, "allowed": self.cut_out(6.0)})
+            for step, floor in zip(steps(8, 1.0), floors)
+        ]
+        plan = make_plan(heater(), 5.5, horizon)
+        self.respects(plan, 5.5)
+        best = exhaustive(heater(), 5.5, horizon)
+        assert best[0] > 0.0, "the floor above the cut-out cannot be held"
+        # Where a limit cannot be kept, the shortfall is minimised on the grid rather than
+        # exactly, so within a small share of the best rather than equal to it.
+        assert best[0] <= plan.excursion <= best[0] * 1.1
+
+    def test_a_cut_out_holds_the_heater_off_above_it_and_the_plan_knows_it(self):
+        """The floor is 5 from the third step; heating is cut out from 5.5. So the plan cannot
+        heat late from high up, and has to time it from below the cut-out."""
+        horizon = [Step(**{**vars(step), "allowed": self.cut_out(5.5)}) for step in steps(8, 1.0, lower=5.0)]
+        plan = make_plan(heater(), 6.0, horizon)
+        self.respects(plan, 6.0)
+        assert plan.excursion == pytest.approx(exhaustive(heater(), 6.0, horizon)[0], abs=1e-9)
+
+    def test_a_cost_that_reads_the_reading_is_charged_at_the_reading_predicted(self):
+        horizon = [Step(**{**vars(step), "pricing": lambda reading: 10.0 * reading}) for step in steps(2, 0.0)]
+        plan = make_plan(heater(), 6.0, horizon)
+        assert plan.cost == 0.0, "heating costs, and with no limit nothing calls for it"
+        forced = [Step(**{**vars(step), "options": (ON,)}) for step in horizon]
+        expected = sum(10.0 * before * 0.25 for before in [6.0, make_plan(heater(), 6.0, forced).steps[0].reading])
+        assert make_plan(heater(), 6.0, forced).cost == pytest.approx(expected)
+
+    @pytest.mark.parametrize("seed", [1, 2, 3])
+    def test_against_every_possible_plan_with_a_cut_out(self, seed):
+        holding, exact = 0, 0
+        for model, reading, horizon in TestAgainstEveryPossiblePlan().cases("lower", count=40, seed=seed):
+            cut = (horizon[0].lower or 0.0) + random.Random(seed).uniform(0.3, 2.0)
+            horizon = [Step(**{**vars(step), "allowed": self.cut_out(cut)}) for step in horizon]
+            plan = make_plan(model, reading, horizon)
+            self.respects(plan, reading)
+            excursion, cost = exhaustive(model, reading, horizon)
+            assert plan.excursion <= excursion + 1e-6
+            if excursion <= 1e-9:
+                holding += 1
+                assert plan.cost <= cost + max(abs(step.price) for step in horizon) * QUARTER / 3600.0 + 1e-9
+                exact += plan.cost <= cost + 1e-9
+        assert holding >= 10
+        assert exact >= 0.9 * holding
 
 
 class TestStepsWhereTheControlMayNotAct:
@@ -396,8 +471,9 @@ class TestForecastValue:
         assert forecast_value(stored, 0.5 * self.HOUR) == (200.0, 24)
 
     def test_a_missed_slot_is_a_gap_rather_than_a_coarser_series(self):
+        """Read across between its neighbours, not as the slot before it stretched to two."""
         points = [(0.0, 1.0), (self.HOUR, 2.0), (3 * self.HOUR, 4.0)]
-        assert forecast_value({4: points}, 2.5 * self.HOUR) is None
+        assert forecast_value({4: points}, 2.5 * self.HOUR) == (pytest.approx(3.5), 4)
 
     def test_reach_is_the_end_of_the_last_slot(self):
         assert forecast_reach(self.series(0, 5, 0.0)) == 5 * self.HOUR
@@ -433,3 +509,32 @@ class TestTheModuleStandsAlone:
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "[]"
+
+
+class TestASlotTheCollectorMissed:
+    """One failed fetch leaves a slot unwritten in every lead time, and no later fetch fills it."""
+
+    HOUR = 3600.0
+
+    def test_a_series_that_reaches_past_the_gap_is_read_across_it(self):
+        points = [(index * self.HOUR, float(index)) for index in range(25) if index != 20]
+        assert forecast_value({24: points}, 20.5 * self.HOUR) == (pytest.approx(20.5), 24)
+
+    def test_a_shorter_lead_still_wins_where_it_reaches(self):
+        short = [(index * self.HOUR, 100.0 + index) for index in range(4)]
+        long = [(index * self.HOUR, float(index)) for index in range(25) if index != 2]
+        assert forecast_value({3: short, 24: long}, 2.5 * self.HOUR) == (102.0, 3)
+
+    def test_a_longer_lead_s_real_slot_beats_reading_across_a_shorter_lead_s_gap(self):
+        """One fetch missed: the 6-hour series lacks the slot, the 24-hour one holds a forecast for it."""
+        short = [(index * self.HOUR, 100.0 + index) for index in range(7) if index != 3]
+        long = [(index * self.HOUR, float(index)) for index in range(25)]
+        assert forecast_value({6: short, 24: long}, 3.5 * self.HOUR) == (3.0, 24)
+
+    def test_a_gap_longer_than_a_missed_fetch_or_two_is_not_read_across(self):
+        """An outage: a straight line across it would be a guess recorded as a forecast."""
+        points = [(0.0, 0.0)] + [(index * self.HOUR, float(index)) for index in range(10, 25)]
+        assert forecast_value({24: points}, 5 * self.HOUR) is None
+
+    def test_a_series_that_ends_before_the_moment_does_not_reach_it(self):
+        assert forecast_value({3: [(0.0, 1.0), (self.HOUR, 2.0)]}, 5 * self.HOUR) is None

@@ -45,6 +45,7 @@ __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
 import bisect
+import functools
 import math
 import time
 from dataclasses import dataclass
@@ -60,6 +61,12 @@ GRID_POINTS = 121
 #: Two excursions closer than this, in reading-hours, are the same excursion, and cost decides.
 #: Compared only where no option can keep the limits, between plans that cannot; only rounding.
 EXCURSION_TOLERANCE = 1e-9
+
+
+#: The most consecutive slots a forecast series may be missing and still be read across: a fetch
+#: or two the collector missed. Beyond it the gap is an outage, and is left to another lead or to
+#: no plan, rather than filled with a straight line recorded as a forecast.
+MAX_GAP_SLOTS = 2
 
 
 class PlanningError(ToInfluxError):
@@ -100,8 +107,13 @@ class Step:
         upper (float or None): and at or below this; None where there is no upper limit
         price (float): the cost of drawing one unit of power for an hour over this step. May be
             negative, for power that is better used than not
-        options (tuple): the Options open over the step: every rung the control may run, or
-            only the state it is left in where it may not act
+        options (tuple): every Option that may be open over the step: the rungs and the mixes
+            between them where the control may act, and the state it is left in where it may not
+        allowed (callable or None): ``(reading, option) -> bool``, whether an option is open from
+            a reading at the step's start, for a step whose gate or cap reads the controlled
+            reading; None where every option in ``options`` is open whatever the reading
+        pricing (callable or None): ``reading -> price``, for a step whose cost reads the
+            controlled reading; None where ``price`` holds whatever the reading
     """
 
     start: float
@@ -111,6 +123,46 @@ class Step:
     upper: object
     price: float
     options: tuple
+    allowed: object = None
+    pricing: object = None
+
+    def open_from(self, reading):
+        """Return the options open from a reading at the step's start.
+
+        Args:
+            reading (float): the reading
+
+        Returns:
+            list: Options
+
+        Raises:
+            PlanningError: where none is
+        """
+        if self.allowed is None:
+            return list(self.options)
+        found = [option for option in self.options if self.allowed(reading, option)]
+        if not found:
+            raise PlanningError(f"no option is open from a reading of {reading:g} at a step")
+        return found
+
+    def price_at(self, reading):
+        """Return the price of power over the step from a reading at its start.
+
+        Args:
+            reading (float): the reading
+
+        Returns:
+            float: the price
+
+        Raises:
+            PlanningError: where it is not a finite number
+        """
+        if self.pricing is None:
+            return self.price
+        price = self.pricing(reading)
+        if not math.isfinite(price):
+            raise PlanningError(f"the price from a reading of {reading:g} is {price!r}, which is not a finite number")
+        return price
 
 
 @dataclass(frozen=True)
@@ -299,16 +351,96 @@ def _preimage(intervals, slope, offset):
     return [(min(pair), max(pair)) for pair in pairs]
 
 
-def _keepable(model, steps):
+#: Readings a rule that reads the controlled reading is sampled at, across the readings the plant
+#: can reach at a step, before each change in its answer is refined by bisection. A region
+#: narrower than the spacing between two samples can be missed; the refinement then places each
+#: boundary to :data:`_ROUNDING`.
+REGION_SAMPLES = 64
+
+
+def _where(holds, low, high):
+    """Return the readings between two ends at which a predicate holds, as intervals.
+
+    The ends are extended to infinity, since no reading beyond them can be reached.
+
+    Args:
+        holds (callable): ``reading -> bool``
+        low (float): the lowest reading reachable
+        high (float): the highest
+
+    Returns:
+        list: sorted disjoint ``(low, high)`` pairs
+    """
+    if high <= low:
+        return [(-math.inf, math.inf)] if holds(low) else []
+    readings = [low + (high - low) * index / (REGION_SAMPLES - 1) for index in range(REGION_SAMPLES)]
+    answers = [holds(reading) for reading in readings]
+    intervals, opened = [], -math.inf if answers[0] else None
+    for index in range(1, REGION_SAMPLES):
+        if answers[index] == answers[index - 1]:
+            continue
+        edge = _edge(holds, readings[index - 1], readings[index], answers[index - 1])
+        if answers[index]:
+            opened = edge
+        else:
+            intervals.append((opened, edge))
+            opened = None
+    if opened is not None:
+        intervals.append((opened, math.inf))
+    return intervals
+
+
+def _edge(holds, inside, outside, answer):
+    """Return where a predicate's answer changes between two readings, by bisection.
+
+    Args:
+        holds (callable): ``reading -> bool``
+        inside (float): a reading where it gives ``answer``
+        outside (float): a reading where it does not
+        answer (bool): its answer at ``inside``
+
+    Returns:
+        float: the reading it changes at, to within rounding
+    """
+    while abs(outside - inside) > _ROUNDING * max(1.0, abs(inside)):
+        middle = (inside + outside) / 2
+        if holds(middle) == answer:
+            inside = middle
+        else:
+            outside = middle
+    return (inside + outside) / 2
+
+
+def _allows(allowed, option, reading):
+    """Return whether an option is open from a reading, for :func:`_where`.
+
+    Args:
+        allowed (callable): the step's ``allowed``
+        option (Option): the option
+        reading (float): the reading
+
+    Returns:
+        bool: whether it is open
+    """
+    return bool(allowed(reading, option))
+
+
+def _keepable(model, steps, bounds=None):
     """Return, per step boundary, the readings from which every later step can end within its limits.
 
     Worked backward exactly rather than on the grid: the model is affine in the reading and the
     limits are intervals, so each such set is a union of intervals. Knowing it exactly is what
     keeps the grid's blur out of the question the planner answers first.
 
+    **A step whose options depend on the reading** - a gate or a cap that reads it - opens each
+    option only from the readings where it is allowed, found by :func:`_where`, and the set from
+    which that step keeps the limits is each option's preimage within its own.
+
     Args:
         model (PlantModel): the plant
         steps (list): every Step
+        bounds (list or None): from :func:`_envelope`, the readings reachable at each boundary;
+            needed where a step's options depend on the reading
 
     Returns:
         list: per step, the readings it must end in to keep the limits from there on
@@ -325,7 +457,12 @@ def _keepable(model, steps):
         targets[index] = _intersect(sets[index + 1], low, high)
         pieces = []
         for option in step.options:
-            pieces += _preimage(targets[index], *_affine(model, step, option))
+            reached = _preimage(targets[index], *_affine(model, step, option))
+            if step.allowed is not None:
+                low, high = bounds[index]
+                where = _where(functools.partial(_allows, step.allowed, option), low, high)
+                reached = [piece for one in _union(reached) for piece in _intersect(where, one[0], one[1])]
+            pieces += reached
         sets[index] = _union(pieces)
         if len(sets[index]) > MAX_INTERVALS:
             raise PlanningError(
@@ -443,7 +580,7 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
     """
     steps = list(steps)
     bounds = _bounds(model, reading, steps)
-    targets = _keepable(model, steps)
+    targets = _keepable(model, steps, bounds)
     grids = [_Grid(low, high, points) for low, high in bounds]
     # Backward: each grid reading's best outcome from there to the end. The last boundary has
     # nothing after it, so its scores stay zero.
@@ -539,7 +676,7 @@ def _score(model, start, step, after, option):
         raise PlanningError("the model predicts a reading that is not a finite number within the horizon")
     rest_excursion, rest_cost = after.score(end)
     own_excursion = _excursion(end, step)
-    own_cost = step.price * option.power * step.seconds / SECONDS_PER_HOUR
+    own_cost = step.price_at(start) * option.power * step.seconds / SECONDS_PER_HOUR
     return _Choice(option, end, own_excursion, own_cost, own_excursion + rest_excursion, own_cost + rest_cost)
 
 
@@ -561,7 +698,7 @@ def _choose(model, start, step, after, target):
     Returns:
         _Choice: the best option
     """
-    scored = [_score(model, start, step, after, option) for option in step.options]
+    scored = [_score(model, start, step, after, option) for option in step.open_from(start)]
     keeping = [choice for choice in scored if _contains(target, choice.end)]
     if keeping:
         best = min(keeping, key=lambda each: each.cost)
@@ -608,7 +745,10 @@ def forecast_value(series, moment):
     **The shortest lead time that reaches the moment.** Each lead time's series holds, for
     each slot, the last forecast made at least that long before it, so the shortest lead that
     has a slot covering the moment holds the freshest forecast for it. A slot covers the
-    moment where it begins at or before it and the next slot would begin after it.
+    moment where it begins at or before it and the next slot would begin after it. **Where no
+    lead has a slot covering it** - one missed fetch leaves a slot unwritten in every lead, and
+    near the longest reach no other lead covers it - the shortest series with slots either side
+    of a short gap is read across it; see :func:`_across_a_gap`.
 
     Args:
         series (dict): lead hours -> ``(unix seconds, value)`` tuples, oldest first
@@ -617,19 +757,88 @@ def forecast_value(series, moment):
     Returns:
         tuple or None: ``(value, lead hours)``, or None where no lead time reaches the moment
     """
+    # A slot that covers the moment, at any lead, before reading across a gap at all: a longer
+    # lead's real forecast is better than a shorter lead's line between two others.
     for lead in sorted(series):
-        points = series[lead]
-        spacing = forecast_spacing(points)
-        if spacing is None:
-            continue
-        stamps = [stamp for stamp, _ in points]
-        at = bisect.bisect_right(stamps, moment) - 1
-        if at < 0:
-            continue
-        stamp, value = points[at]
-        if moment < stamp + spacing:
-            return value, lead
+        found = _slot_covering(series[lead], moment)
+        if found is not None:
+            return found[0], lead
+    for lead in sorted(series):
+        found = _across_a_gap(series[lead], moment)
+        if found is not None:
+            return found, lead
     return None
+
+
+def forecast_change(series, moment, seconds):
+    """Return how much the stored forecast changes over a span ending at a moment, and its lead.
+
+    For an input that reports a difference, whose future value is the forecast's change over the
+    span its own points are apart. Taken from the lead :func:`forecast_value` would use, as the
+    slope between the slot covering the moment and its neighbour, times the span, so a span
+    shorter than a slot still shows which way the forecast is going.
+
+    Args:
+        series (dict): lead hours -> ``(unix seconds, value)`` tuples, oldest first
+        moment (float): unix seconds
+        seconds (float): the span
+
+    Returns:
+        tuple or None: ``(change, lead hours)``, or None where no lead reaches the moment
+    """
+    found = forecast_value(series, moment)
+    if found is None:
+        return None
+    points = series[found[1]]
+    stamps = [stamp for stamp, _ in points]
+    at = max(0, min(bisect.bisect_right(stamps, moment) - 1, len(points) - 2))
+    (first, before), (second, after) = points[at], points[at + 1]
+    return (after - before) / (second - first) * seconds, found[1]
+
+
+def _slot_covering(points, moment):
+    """Return the value of the slot in a series that covers a moment, or None.
+
+    Args:
+        points (list): ``(unix seconds, value)`` tuples, oldest first
+        moment (float): unix seconds
+
+    Returns:
+        tuple or None: ``(value,)``, or None where no slot covers it
+    """
+    spacing = forecast_spacing(points)
+    if spacing is None:
+        return None
+    at = bisect.bisect_right([stamp for stamp, _ in points], moment) - 1
+    if at < 0:
+        return None
+    stamp, value = points[at]
+    return (value,) if moment < stamp + spacing else None
+
+
+def _across_a_gap(points, moment):
+    """Return a value read across a short gap in a series around a moment, or None.
+
+    Only across at most :data:`MAX_GAP_SLOTS` missing slots: a fetch or two the collector missed.
+    A longer gap is an outage, and a line drawn across it would be a guess recorded as a forecast.
+
+    Args:
+        points (list): ``(unix seconds, value)`` tuples, oldest first
+        moment (float): unix seconds
+
+    Returns:
+        float or None: the value, or None where the moment is not in a short gap
+    """
+    spacing = forecast_spacing(points)
+    if spacing is None:
+        return None
+    at = bisect.bisect_right([stamp for stamp, _ in points], moment) - 1
+    if at < 0 or at + 1 >= len(points):
+        return None
+    (stamp, value), (later, after) = points[at], points[at + 1]
+    if later - stamp > (MAX_GAP_SLOTS + 1) * spacing:
+        return None
+    return value + (after - value) * (moment - stamp) / (later - stamp)
 
 
 def draw(power, state):

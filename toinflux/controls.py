@@ -190,8 +190,9 @@ CONTROL_KEY_HELP = {
         "in parameters and stored forecasts. lower and upper are rules on the reading, held at every "
         "step where the plant can; write them with the clock for the hours they matter. cost is a rule "
         "pricing a unit of power for an hour at each step. Without a usable model or stored "
-        "forecasts the control runs on pid.setpoint. output.max_level is not foreseen by a plan: "
-        "leave it unset, or use it only as a safety guard"
+        "forecasts the control runs on pid.setpoint. The gate and output.max_level are honoured at every "
+        "step; one that reads the input pid.input names is worked out at the reading the plan predicts, "
+        "and lower and upper may not read it"
     ),
 }
 
@@ -1297,6 +1298,37 @@ def _values_states_give(name, document):
     return [commanded[name]] if commanded is not None and _is_number(commanded.get(name)) else []
 
 
+def _power_table(power):
+    """Return a driven device's power table with its values as numbers, or None where it is not one.
+
+    **A key may arrive as text.** A document saved over MCP is JSON, whose object keys are always
+    strings, so ``{0: 0, 100: 40}`` written in YAML arrives as ``{"0": 0, "100": 40}`` from a
+    client, and a read-modify-write of a YAML document turns one into the other. The planner
+    reads keys with ``float()`` too, so a key is a value wherever it reads as a finite number.
+
+    Args:
+        power (object): the ``power`` as written
+
+    Returns:
+        dict or None: value -> draw, or None where it is not a mapping of numbers to draws of at
+        least zero
+    """
+    if not isinstance(power, dict):
+        return None
+    table = {}
+    for value, drawn in power.items():
+        if isinstance(value, bool) or not (_is_number(drawn) and drawn >= 0):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        table[number] = drawn
+    return table
+
+
 def _check_power(name, spec, driven, document, errors) -> None:
     """Check one device's ``power``, which a plan needs to cost a step.
 
@@ -1316,17 +1348,14 @@ def _check_power(name, spec, driven, document, errors) -> None:
         if not (_is_number(power) and 0 <= power < math.inf):
             errors.append(f"{where}: must be a number of at least zero, its draw when on; got {power!r}")
         return
-    if not (
-        isinstance(power, dict)
-        and len(power) >= 2
-        and all(_is_number(value) and _is_number(drawn) and drawn >= 0 for value, drawn in power.items())
-    ):
+    table = _power_table(power)
+    if table is None or len(table) < 2:
         errors.append(
             f"{where}: must map at least two of its values to what it draws there, such as {{0: 0, 100: 40}}, "
             f"because it is set to a value; got {power!r}"
         )
         return
-    low, high = min(power), max(power)
+    low, high = min(table), max(table)
     values = [
         stage["set"][name]
         for stage in (document.get("output") or {}).get("stages") or []
@@ -1494,6 +1523,58 @@ def validate_control_sources(document, settings=None):
     return errors
 
 
+def _check_rules_on_the_reading(document, plan, errors) -> None:
+    """Refuse a rule a plan cannot work out ahead because it reads the controlled reading.
+
+    The plan predicts the reading ``pid.input`` gives. A gate, a cap or a cost that reads the one
+    input ``pid.input`` names is worked out at the reading the plan predicts. A limit cannot
+    be: the plan keeps the reading within its limits by predicting it, so a limit that moved
+    with the reading would have no fixed place to keep it. And where ``pid.input`` combines
+    several inputs, none of them is the reading, so no rule the plan works out ahead may read
+    one.
+
+    Args:
+        document (dict): the control document
+        plan (dict): its plan section
+        errors (list): appended to with any problems found
+    """
+    from toinflux.lookahead import controlled_input, pid_inputs
+    from toinflux.plant_model import rule_reads
+
+    steered = pid_inputs(document)
+    if not steered:
+        return
+    names = rule_names(document)
+    period = document.get("active_period") if isinstance(document.get("active_period"), dict) else {}
+    for where, text in (("plan.lower", plan.get("lower")), ("plan.upper", plan.get("upper"))):
+        read = sorted(rule_reads(text, names) & steered) if isinstance(text, str) else []
+        if read:
+            errors.append(
+                f"{where}: reads {_render_names(read)}, which pid.input reads; the plan keeps the reading "
+                f"within its limits by predicting it, so a limit is a rule on everything else"
+            )
+    if controlled_input(document) is not None:
+        return
+    cap = (document.get("output") or {}).get("max_level")
+    ahead = [
+        ("plan.cost", plan.get("cost")),
+        ("enable_when", document.get("enable_when")),
+        ("active_period.also_when", period.get("also_when")),
+        ("output.max_level", cap),
+    ]
+    if isinstance(cap, str) and SETPOINT_NAME in rule_reads(cap, names + (SETPOINT_NAME,)):
+        # The plan works the setpoint out ahead too, where the cap reads it.
+        ahead.append(("pid.setpoint (output.max_level reads it)", (document.get("pid") or {}).get("setpoint")))
+    for where, text in ahead:
+        read = sorted(rule_reads(text, names) & steered) if isinstance(text, str) else []
+        if read:
+            errors.append(
+                f"{where}: reads {_render_names(read)}, which pid.input combines into the reading; the plan "
+                f"predicts the reading, not the inputs it is made of, so it cannot work this rule out ahead. "
+                f"Have pid.input name a single input, or write the rule without it"
+            )
+
+
 def _check_plan_inputs(document, settings, errors) -> None:
     """Check that a plan has a value for every input it reads at future steps.
 
@@ -1526,11 +1607,7 @@ def _check_plan_inputs(document, settings, errors) -> None:
         if forecast_of(handler, settings.get(spec["source"].lower()), spec) is not None:
             forecast = True
         elif "fallback" not in spec:
-            why = (
-                "it reports a difference, which a forecast cannot give"
-                if spec.get("difference") is True
-                else f"{spec['source']!r} collects no forecast of {spec.get('field')!r} here"
-            )
+            why = f"{spec['source']!r} collects no forecast of {spec.get('field')!r} here"
             errors.append(
                 f"inputs[{name!r}]: the plan reads it at future steps, but {why} and it has no fallback; give it a "
                 f"fallback, or collect its forecast with {spec['source'].lower()}.forecast_hours"
@@ -1761,6 +1838,8 @@ def validate_control_rules(document):
         except RuleSyntaxError as exc:
             errors.append(f"{where}: {_setpoint_hint(text, names, where, reads_setpoint) or exc}")
     _check_no_fallback_steers(document, names, errors)
+    if isinstance(document.get("plan"), dict):
+        _check_rules_on_the_reading(document, document["plan"], errors)
     return errors
 
 

@@ -24,6 +24,7 @@ import datetime
 import logging
 import math
 import os
+import re
 import time
 
 import requests
@@ -49,6 +50,7 @@ from toinflux.general import (
     render_external,
     render_values,
     source_class,
+    without_moving_detail,
 )
 from toinflux.inputs import input_max_age, read_input, source_handler
 from toinflux.lookahead import PLAN_KEY, Lookahead, stored_forecasts
@@ -65,14 +67,22 @@ from toinflux import writer
 #: the room instead. Erring short costs only the settling time a restart already costs today.
 RESUMABLE_CYCLES = 5
 
-#: The share of a cycle a plan may take to make. It is made before the window's first command,
-#: so it delays that command by as long as it takes; a quarter of a cycle bounds the delay well
-#: inside the window. ``tests/test_planner.py::TestTiming`` prints what a day ahead takes.
+#: The share of a cycle reading the forecasts and making a plan may take. Both happen before the
+#: window's first command and delay it; a quarter of a cycle keeps the delay well inside the
+#: window, give or take one forecast read's request timeout, since a read under way cannot be
+#: stopped. ``tests/test_planner.py::TestTiming`` prints what planning a day ahead takes.
 PLANNING_SHARE = 0.25
 
 #: How far from when it was predicted for a reading may be and still be compared with the
 #: prediction, as a share of a cycle. A cycle late by more than this is not the one predicted.
 PREDICTION_TOLERANCE = 0.5
+
+#: The parts of the planner's own reasons that move from one cycle to the next: the time of a
+#: step or its position in the plan, how many steps were scored, and how far the stored
+#: forecasts reach. Named one by one, as ``general.without_moving_detail`` names addresses and
+#: durations, because every other number - a status code, a digit in an input's name - may be
+#: the reason itself.
+_PLAN_MOVING = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|\d+ of \d+ steps|reach \d+ minutes|step \d+")
 
 #: How long a cycle waits when the document names nothing.
 
@@ -463,7 +473,7 @@ class ControlProcess:
         # The inputs this cycle used a fallback for, which a plan records as such.
         self._fallen_back = frozenset()
         # Built once: it parses the plan's rules, so a fault in one stops the control here.
-        self.lookahead = Lookahead(self.document) if self.document.get(PLAN_KEY) is not None else None
+        self.lookahead = Lookahead(self.document, self.controller) if self.document.get(PLAN_KEY) is not None else None
         # What the model expects the reading to be at the next cycle, given what the devices were
         # actually told to do over this one, and when for: (reading, unix seconds).
         self._expected = None
@@ -931,9 +941,20 @@ class ControlProcess:
             if abs(now - due) <= self.cycle_seconds * PREDICTION_TOLERANCE:
                 fields["prediction_error"] = reading - expected
         self._expected = None
+        # Set before the reads, which delay the window's first command as planning does, and
+        # checked before each read and through the planning. A read under way cannot be stopped,
+        # so the delay can exceed the allowance by at most one read's request timeout.
+        deadline = time.monotonic() + self.cycle_seconds * PLANNING_SHARE
         try:
             forecasts = stored_forecasts(
-                self._session, self.settings, self.lookahead, now, self.enabled, settings_file=self.settings_file
+                self._session,
+                self.settings,
+                self.lookahead,
+                now,
+                self.enabled,
+                settings_file=self.settings_file,
+                deadline=deadline,
+                clock=time.monotonic,
             )
             outlook = self.lookahead.outlook(
                 reading,
@@ -941,17 +962,23 @@ class ControlProcess:
                 now,
                 forecasts,
                 fallen_back=self._fallen_back,
-                deadline=time.monotonic() + self.cycle_seconds * PLANNING_SHARE,
+                deadline=deadline,
+                clock=time.monotonic,
             )
         except (PlanningError, SourceConnectionError) as exc:
             # Tolerated, and said once per reason rather than every cycle: the control carries on
             # under its setpoint rule, which is what it did before it had a plan.
+            reason = render_external(exc)
             self._problems.report(
                 "plan",
                 logging.WARNING,
                 "Control %r cannot plan, so its setpoint comes from pid.setpoint: %s",
                 self.name,
-                render_external(exc),
+                reason,
+                # The reason without what moves every cycle - addresses and durations, as for every
+                # repeating problem, and the planner's own step times and counts - so a reason
+                # that persists is said once, and a different one is said again.
+                identity=without_moving_detail(_PLAN_MOVING.sub("#", reason)),
             )
             fields["planned"] = False
             return None, fields, None

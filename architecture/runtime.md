@@ -393,9 +393,10 @@ this is how it is wired and what must not change.
   field the new point leaves out** (InfluxDB merges points at one series and time), so every
   field a plan always has is always written, `rung` as -1 where the control may not act; a limit
   or input the document stops having survives at slots already written. Each input the plan
-  read ahead is a pair of fields, `input_<name>` and `input_<name>_from`, prefixed so an input
-  named `price` cannot overwrite the step's own; every such name is an identifier, because a rule
-  or the model reads it. The `control` point carries `planned`, `predicted` and
+  read ahead is a pair of fields, `input_<name>` and `from_<name>`, prefixed so an input named
+  `price` cannot overwrite the step's own, and by two prefixes rather than a suffix so no two
+  inputs can make the same field; every such name is an identifier, because a rule or the model
+  reads it. The `control` point carries `planned`, `predicted` and
   `prediction_error`, from the plan fields `ControlProcess._plan()` returns.
 
 ## The plant model (`toinflux/plant_model.py`)
@@ -485,8 +486,14 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   cheapest turns on a threshold between two grid readings, deep in the horizon. Only the first
   step is ever run before the plan is remade. `TestAgainstEveryPossiblePlan` holds the bound,
   and that it never breaches more than the best plan, against exhaustive search.
-- **One rung per step.** Time-proportioning between two rungs is the PID's job in the present;
-  planning mixes would multiply the options for a saving the next cycle's replan recovers.
+- **The options are whatever the caller offers**: the lookahead offers each rung and mixes of two
+  neighbouring rungs at the shares `lookahead.MIX_SHARES` names. The planner knows no ladder.
+- **A step's options and price may depend on the reading at its start** (`Step.allowed`,
+  `Step.pricing`), for a gate, cap or cost that reads the controlled reading. The exact limit
+  check then opens each option only from the readings where it is allowed, found by `_where()`:
+  sampled at `REGION_SAMPLES` readings across what the plant can reach, each change of answer
+  refined by bisection. A region narrower than the sampling spacing can be missed; a rule that is
+  a single comparison has one boundary and is exact.
 - **Steps where the control may not act offer one option**, the state its devices are left in,
   costed like any other. That is how a plan learns to act before a window closes rather than
   planning output it will never be allowed to deliver.
@@ -502,7 +509,13 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   far ahead, so the shortest that covers a moment is the freshest. A slot covers from its stamp
   to where the next would begin, by the series' smallest gap (`forecast_spacing()`), so a slot
   the collector missed is a gap rather than a coarser series. A series of one point has no
-  spacing and is passed over.
+  spacing and is passed over. **A slot covering the moment at any lead comes before reading
+  across a gap**: a longer lead's real forecast is better than a line drawn across a shorter
+  lead's gap. Where no lead covers it, the shortest series with slots either side of a gap of at
+  most `MAX_GAP_SLOTS` is read across it, because one failed fetch leaves a slot unwritten in
+  every lead time, which no later fetch fills, and otherwise a gap near the longest reach leaves
+  no lead at all. A longer gap is an outage, left to no plan rather than filled with a straight
+  line recorded as a forecast.
 - **A driven device's draw is read off its own table, never extrapolated** (`draw()`): a value
   outside the table is a `PlanningError`, because a guessed draw would be a guessed cost.
 - **Pure Python, as the fit is**, for the same reason: no compiled dependency for the `.deb`.
@@ -532,22 +545,25 @@ parses only the plan's own three rule slots, which
   intensity's measured `intensity_actual` is forecast as `intensity`. `TestStoredForecasts`
   drives the real source classes rather than a stand-in, because that behaviour is the
   classes' own.
-- **A `difference` input takes its fallback ahead, never a forecast.** It reads a change
-  between two of its points; a forecast series holds levels, and the change between two slots
-  is over a slot rather than a cycle.
+- **A `difference` input whose field is forecast takes the forecast's change** over the source's
+  collection `interval` (`planner.forecast_change()`: the slope between the slot covering the
+  moment and its neighbour, times the span), because its own points are written that far apart.
 - **Only inputs the plan reads are asked for future values** (`inputs_read()`, shared with
   validation): the model's input terms, and every input read by `plan.lower`, `plan.upper`,
-  `plan.cost`, `enable_when` and `active_period.also_when`. An input nothing there reads neither
+  `plan.cost`, `enable_when`, `active_period.also_when` and `output.max_level`, and by
+  `pid.setpoint` where the cap reads the setpoint - less the input `pid.input` names, which the
+  plan predicts rather than reads. An input nothing there reads neither
   shortens the horizon nor needs a fallback. Which names a rule reads is asked of the parser, by
   `plant_model.rule_reads()`, shared with the fit.
-- **`output.max_level` is not part of the plan.** It stays a guard on the ladder in the present,
-  enforced by the controller, and every rung is offered at every step where the control may act.
-  **Rejected:** evaluating it ahead, because a cap that reads the controlled reading has no value
-  at a future step but the plan's own prediction, and the rung set would then depend on the
-  reading, which the exact limit check in the planner cannot allow for; and honouring it only
-  where it reads no controlled reading, a distinction the author would have to know to predict
-  what a plan does. Accepted: a cap that binds, on grid carbon say, can leave a plan relying on
-  output it does not get, and the PID corrects what it can.
+- **The gate and `output.max_level` are honoured at every step.** Rules that read nothing of the
+  controlled reading are worked out once per step; one that reads the input `pid.input` names is
+  worked out at each reading the plan considers, through the Step's `allowed` and `pricing`, with
+  the answer shared by every option at that reading. The cap is applied as `staging.cap_ladder()`
+  reads one: a rung above it is removed, and so is any mix that spends time on one. `max_level`
+  and `pid.setpoint` are the controller's parsed rules, handed to the lookahead, so neither slot is
+  parsed twice. **Rejected:** leaving `max_level` out of the plan as a guard in the present. A
+  rule reading the controlled reading does have a value ahead, the predicted reading, and a plan
+  that ignored the cap could not plan around one on grid carbon.
 - **Steps after the first start on fixed boundaries**, multiples of the step length since the
   epoch, so each cycle's recorded plan overwrites the last at the same timestamps rather than
   adding a plan's worth of points every cycle. The first step runs from now to the first
@@ -597,9 +613,17 @@ are gathered and before the controller steps. This is what must not change and w
   the plan's own expectation: the PID's demand is not the plan's rung, so that figure also
   measured the loop not following the plan, was not zero for a perfect model, and refitting
   would not remove it. Recorded on cycles without a plan too, wherever there is a model.
-- **Planning has `PLANNING_SHARE` of a cycle**, because it runs before the window's first command
-  and delays it by as long as it takes. Planning time grows in proportion to the number of steps;
-  `tests/test_planner.py::TestTiming` prints the figure for a day of quarter-hours.
+- **Planning has `PLANNING_SHARE` of a cycle, the forecast reads included**, because both run
+  before the window's first command and delay it by as long as they take. The deadline is set
+  before the reads and checked before each read and through the planning, all on the process's
+  own clock, so reads or planning that use the allowance leave no plan rather than a late one. A
+  read under way cannot be stopped, so the delay can exceed the allowance by one read's request
+  timeout at most. Planning time grows in proportion to the number of
+  steps; `tests/test_planner.py::TestTiming` prints the figure for a day of quarter-hours.
+- **A planning failure's reason is said once while it lasts**, identified without what moves every
+  cycle: addresses and durations, as for every repeating problem (`without_moving_detail()`), and
+  the planner's own step times, step counts and reach (`_PLAN_MOVING`). Named one by one, because
+  any other number - a status code, a digit in an input's name - may be the reason itself.
 
 ## The control rule language (`toinflux/rules.py`)
 

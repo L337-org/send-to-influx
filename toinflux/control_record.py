@@ -61,9 +61,10 @@ PLAN_MEASUREMENT = "control_plan"
 PLAN_SOURCE = "controls_plan"
 
 #: Each input a plan reads ahead is recorded as ``input_<name>``, and where its value came from
-#: as ``input_<name>_from``.
+#: as ``from_<name>``. Two prefixes rather than a prefix and a suffix, so no two inputs' names
+#: can make the same field: with a suffix, an input ``x_from`` wrote ``input_x_from`` as well.
 INPUT_FIELD_PREFIX = "input_"
-INPUT_SOURCE_SUFFIX = "_from"
+INPUT_SOURCE_PREFIX = "from_"
 
 #: ``state`` for a cycle that ran the loop.
 ACTIVE = "active"
@@ -331,7 +332,7 @@ class ControlRecord(DataHandler):
         Args:
             outlook (Outlook): the plan and what it was made from
             inputs (collections.abc.Iterable): the inputs the plan read ahead, whose values and
-                sources each point records as ``input_<name>`` and ``input_<name>_from``; each
+                sources each point records as ``input_<name>`` and ``from_<name>``; each
                 is an identifier, because a rule or the model reads it
         """
         control = escape_key_or_tag_value(self.instance)
@@ -358,7 +359,7 @@ class ControlRecord(DataHandler):
                 origin = outlook.sources[index].get(name)
                 if origin is not None:
                     fields[f"{INPUT_FIELD_PREFIX}{name}"] = float(outlook.values[index][name])
-                    fields[f"{INPUT_FIELD_PREFIX}{name}{INPUT_SOURCE_SUFFIX}"] = origin
+                    fields[f"{INPUT_SOURCE_PREFIX}{name}"] = origin
             self.send_data(fields, timestamp=int(step.start))
 
 
@@ -422,8 +423,9 @@ class PlanRecord(DataHandler):
         },
         "rung": {
             "kind": "state",
-            "description": "The planned stage's position in output.stages, counting from 0, or -1 where acting "
-            "is false.",
+            "description": "Where the plan runs on the ladder, its stages ordered by level and counted from 0. A "
+            "fraction is a mix of two neighbouring stages: 1.25 is a quarter of the step at the stage above 1. "
+            "It is -1 where acting is false.",
         },
     }
 
@@ -443,12 +445,10 @@ class PlanRecord(DataHandler):
         """Describe the fixed fields, and each input field a plan has written, by its own key.
 
         Each input a plan reads ahead is two fields named after the control's own input,
-        ``input_<name>`` and ``input_<name>_from``, so no static table can hold them. They are
-        read from InfluxDB, as Hue reads its device names, and described **by their exact
-        keys**: the read layer falls back to the longest ``_``-suffix match, so an input named
-        ``price`` would otherwise be described as the step's price. ``input_<name>_from`` is
-        told apart from an input whose own name ends ``_from`` by its type: it is the only text
-        an input records.
+        ``input_<name>`` and ``from_<name>``, so no static table can hold them. They are read
+        from InfluxDB, as Hue reads its device names, and described **by their exact keys**: the
+        read layer falls back to the longest ``_``-suffix match, so an input named ``price`` would
+        otherwise be described as the step's price.
 
         **Best-effort, and never raises**, as the hook's contract requires: a failure leaves the
         input fields undescribed, which is a smaller fault than a schema call that errors.
@@ -466,25 +466,21 @@ class PlanRecord(DataHandler):
             db = resolve_db(self.source_settings, influx_settings)
             # Every part is a literal: nothing from a caller or a document reaches the query.
             series = run_query(self.session, influx_settings, db, f'SHOW FIELD KEYS FROM "{PLAN_MEASUREMENT}"')
-            keys = {row[0]: row[1] for one in series for row in one.values if len(row) > 1 and isinstance(row[0], str)}
+            keys = {row[0] for one in series for row in one.values if row and isinstance(row[0], str)}
         except Exception as exc:  # noqa: BLE001 - the hook's contract: annotation only, never an error
             logging.debug("Could not read the plan's input fields: %r", exc)
             return described
         for key in keys:
-            if not key.startswith(INPUT_FIELD_PREFIX) or key in described:
+            if key in described:
                 continue
-            # By type as well as name: where it came from is the only text an input records, so an
-            # input whose own name ends `_from` is still a number, and a `_from` field still reads
-            # as one after its value field has passed out of the horizon.
-            if key.endswith(INPUT_SOURCE_SUFFIX) and keys[key] == "string":
-                name = key[len(INPUT_FIELD_PREFIX) : -len(INPUT_SOURCE_SUFFIX)]
+            if key.startswith(INPUT_SOURCE_PREFIX):
+                name = key[len(INPUT_SOURCE_PREFIX) :]
                 described[key] = {
                     "kind": "state",
                     "description": f"Where the value of the control's input {name!r} at the step came from: "
-                    "'reading' (this cycle's), 'clock', 'fallback', or 'forecast <N>h' (the stored forecast "
-                    "from that lead time).",
+                    "'clock', 'fallback', or 'forecast <N>h' (the stored forecast from that lead time).",
                 }
-            else:
+            elif key.startswith(INPUT_FIELD_PREFIX):
                 name = key[len(INPUT_FIELD_PREFIX) :]
                 described[key] = {
                     "kind": "gauge",

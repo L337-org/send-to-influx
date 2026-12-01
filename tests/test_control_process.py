@@ -2257,7 +2257,7 @@ class TestACycleWithAPlan:
             process.close()
         fields = _fields(_plan_points(influx)[0])
         assert float(fields["input_outside"]) == 5.0
-        assert fields["input_outside_from"] == '"fallback"'
+        assert fields["from_outside"] == '"fallback"'
 
 
 class TestWhenNoPlanCanBeMade:
@@ -2312,6 +2312,81 @@ class TestWhenNoPlanCanBeMade:
         document["inputs"]["outside"]["fallback"] = 5.0
         monkeypatch.setattr("toinflux.control_process.stored_forecasts", lambda *a, **k: {"outside": (0, {3: []})})
         self._run(state_directory, document)
+        self._assert_on_the_rule(influx)
+
+    def test_a_reason_whose_numbers_move_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
+        """A plan out of time names how many steps it scored, which differs every cycle."""
+        from toinflux.planner import PlanningError
+
+        counts = iter(range(1, 10))
+
+        def slow(*args, **kwargs):
+            raise PlanningError(f"planning did not finish in time: {next(counts)} of 96 steps scored")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+
+    def test_a_timeout_whose_address_moves_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
+        """A connect timeout names the connection object's address, which differs every time."""
+        addresses = iter(["0x10f2a3b4d", "0x10f2a9c1e", "0x10f2b0f02"])
+
+        def unreachable(*args, **kwargs):
+            raise SourceConnectionError(
+                "InfluxDB read failed: ConnectTimeoutError(<HTTPConnection(host='influx', port=8086) "
+                f"at {next(addresses)}>)"
+            )
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+
+    def test_a_reason_naming_a_step_by_its_position_is_said_once(self, state_directory, influx, monkeypatch, caplog):
+        """A step's position moves as the plan's start moves against the data."""
+        from toinflux.planner import PlanningError
+
+        positions = iter([12, 11, 10])
+
+        def unpriced(*args, **kwargs):
+            raise PlanningError(f"step {next(positions)}'s price is nan, which is not a finite number")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unpriced)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+
+    def test_a_reason_naming_another_input_is_said_again(self, state_directory, influx, monkeypatch, caplog):
+        """Digits in an input's name are part of the reason, not detail that moves."""
+        from toinflux.planner import PlanningError
+
+        names = iter(["zone1", "zone2", "zone2"])
+
+        def missing(*args, **kwargs):
+            raise PlanningError(f"input {next(names)!r} has no stored forecast for 2026-12-01T03:00:00Z")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", missing)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 2
+
+    def test_reading_the_forecasts_counts_against_the_time_planning_may_take(
+        self, state_directory, influx, monkeypatch
+    ):
+        """The reads delay the window's first command as planning does; reads that use the whole
+        allowance leave no plan rather than a late one."""
+        import toinflux.control_process as control_process
+
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
+
+        def slow_reads(*args, **kwargs):
+            clock["now"] += 60 * control_process.PLANNING_SHARE + 1
+            return {}
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow_reads)
+        self._run(state_directory, _planning())
         self._assert_on_the_rule(influx)
 
     def test_planning_again_is_said_once(self, state_directory, influx, monkeypatch, caplog):
