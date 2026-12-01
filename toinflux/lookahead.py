@@ -31,7 +31,7 @@ __license__ = "MIT"
 import datetime
 from dataclasses import dataclass
 
-from toinflux.controls import SETPOINT_NAME, is_clock_input, parameter_devices, rule_names
+from toinflux.controls import SETPOINT_NAME, is_clock_input, rule_names
 from toinflux.exceptions import ConfigError, ToolParamError
 from toinflux.gating import Gate, commands_for
 from toinflux.general import render_external
@@ -61,8 +61,9 @@ FROM_FALLBACK = "fallback"
 #: whatever its spacing.
 _LOOKBACK_SECONDS = 3 * 3600
 
-#: The most points read from one forecast series. A lead time of up to 382 hours in slots of
-#: 15 minutes is under 1,600; more than this is a series to refuse rather than buffer.
+#: The most points read from one forecast series: more than this is a series to refuse rather
+#: than buffer. ``tests/test_lookahead.py`` holds it above what the longest lead any source
+#: allows (``FORECAST_MAX_LEAD_HOURS``) can hold at quarter-hour slots, plus the lookback.
 MAX_FORECAST_POINTS = 2000
 
 
@@ -95,7 +96,7 @@ def _rfc3339(moment):
 
 
 class Lookahead:
-    """One control's planning, built once from its document and asked every cycle.
+    """One control's planning, to be built once per process from its document and asked each cycle.
 
     Parses everything the document says about planning when built, so a rule that does not
     parse is a configuration fault at start rather than a failed plan every cycle.
@@ -108,15 +109,16 @@ class Lookahead:
             document (dict): the control document, with a ``plan`` section
 
         Raises:
-            ConfigError: where the plan section or a rule it names is unusable
+            ConfigError: where the plan section is not a mapping, its step or horizon is not a
+                positive number, or a rule it names does not parse
         """
         self.document = document
         plan = document.get(PLAN_KEY)
         if not isinstance(plan, dict):
             raise ConfigError(f"{PLAN_KEY} must be a mapping, got {type(plan).__name__}")
-        self.step_seconds = float(plan.get("step_minutes", DEFAULT_STEP_MINUTES)) * 60.0
+        self.step_seconds = _positive(plan.get("step_minutes", DEFAULT_STEP_MINUTES), "plan.step_minutes") * 60.0
         horizon = plan.get("horizon_hours")
-        self.horizon_seconds = None if horizon is None else float(horizon) * 3600.0
+        self.horizon_seconds = None if horizon is None else _positive(horizon, "plan.horizon_hours") * 3600.0
         names = rule_names(document)
         self.lower = _optional_rule(plan.get("lower"), names, "plan.lower")
         self.upper = _optional_rule(plan.get("upper"), names, "plan.upper")
@@ -128,7 +130,6 @@ class Lookahead:
         self.max_level = _optional_rule(output.get("max_level"), names + (SETPOINT_NAME,), "output.max_level")
         self.ladder = build_ladder(output.get("stages") or [])
         self.devices = document.get("devices") or {}
-        self.driven = parameter_devices(self.devices)
         self.inputs = document.get("inputs") or {}
         self.gate = Gate(document)
         self.zone = control_zone(document)
@@ -141,6 +142,10 @@ class Lookahead:
         except ToolParamError as exc:
             self.model, self.model_problem = None, str(exc)
         self.reads = self._inputs_read(names)
+        # Once, here: asked of the parser, which costs a parse per declared name.
+        self.cap_reads_setpoint = self.max_level is not None and SETPOINT_NAME in rule_reads(
+            self.max_level.source, names + (SETPOINT_NAME,)
+        )
 
     def _inputs_read(self, names):
         """Return the inputs a plan reads at future steps.
@@ -189,15 +194,22 @@ class Lookahead:
             float: unix seconds
 
         Raises:
-            PlanningError: where nothing bounds the horizon, or a forecast the plan reads reaches
-                no further than now
+            PlanningError: where nothing bounds the horizon, an input's stored forecasts hold
+                fewer than two points at every lead time so how far they reach cannot be told,
+                or they end at or before now
         """
         ends = []
         for name, (offset, series) in sorted(forecasts.items()):
             reaches = [reach for reach in (forecast_reach(points) for points in series.values()) if reach is not None]
             if not reaches:
-                raise PlanningError(f"input {name!r} has a collected forecast, but none is stored ahead of now")
-            ends.append(max(reaches) - offset * 3600.0)
+                raise PlanningError(
+                    f"input {name!r}: no collected lead time of its forecast has two stored points around now, so "
+                    f"how far it reaches cannot be told"
+                )
+            end = max(reaches) - offset * 3600.0
+            if end <= now:
+                raise PlanningError(f"input {name!r}: its stored forecasts end at {_rfc3339(end)}, before now")
+            ends.append(end)
         if self.horizon_seconds is not None:
             ends.append(now + self.horizon_seconds)
         if not ends:
@@ -328,18 +340,10 @@ class Lookahead:
         ladder = self.ladder
         if self.max_level is not None:
             later = (
-                {**values, SETPOINT_NAME: self.setpoint_rule.evaluate(values)} if self._cap_reads_setpoint() else values
+                {**values, SETPOINT_NAME: self.setpoint_rule.evaluate(values)} if self.cap_reads_setpoint else values
             )
             ladder = cap_ladder(ladder, self.max_level.evaluate(later))
         return tuple(self._option(stage.declared, stage.states) for stage in ladder)
-
-    def _cap_reads_setpoint(self):
-        """Return whether the cap reads the setpoint.
-
-        Returns:
-            bool: True where it does
-        """
-        return SETPOINT_NAME in rule_reads(self.max_level.source, rule_names(self.document) + (SETPOINT_NAME,))
 
     def _left_in(self):
         """Return the state the devices are left in while the control may not act.
@@ -396,6 +400,24 @@ def _present_source(spec):
     return FROM_CLOCK if is_clock_input(spec) else FROM_READING
 
 
+def _positive(value, where):
+    """Return a setting that must be a positive number.
+
+    Args:
+        value (object): the setting as written
+        where (str): its place in the document, for the message
+
+    Returns:
+        float: the value
+
+    Raises:
+        ConfigError: where it is not a positive finite number
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+        raise ConfigError(f"{where} must be a positive number, got {value!r}")
+    return float(value)
+
+
 def _optional_rule(text, names, where):
     """Parse a rule that may be absent.
 
@@ -434,8 +456,9 @@ def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=N
 
     Returns:
         dict: input name -> (lead hours of the input's own field, or 0 for a live one;
-        lead hours -> ``(unix seconds, value)`` oldest first). An input whose field is not
-        forecast here is left out
+        lead hours -> ``(unix seconds, value)`` oldest first). An input is left out, and takes
+        its fallback ahead, where its field is not forecast here, forecasting is off, or it
+        reports a difference
 
     Raises:
         SourceConnectionError: where InfluxDB cannot be read
@@ -445,15 +468,23 @@ def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=N
     found = {}
     for name in lookahead.forecast_inputs():
         spec = lookahead.inputs[name]
+        if spec.get("difference") is True:
+            # A difference input reads a change between two of its points; a forecast series
+            # holds levels, and the change between two forecast slots is over a slot rather than
+            # a cycle, a different quantity. Left to its fallback rather than fed either.
+            continue
         source, field = spec["source"], spec["field"]
         with source_handler(source, enabled, settings_file=settings_file, instance=spec.get("instance")) as handler:
             parts = forecast_field_parts(handler, field)
             base, offset = (field, 0) if parts is None else parts
-            section = settings.get(source.lower())
-            if not isinstance(section, dict) or base not in handler.forecast_fields_for(section):
+            # The handler's own section, which is also what the reads resolve the database from.
+            # Both lists, because a source reports which fields it would forecast whether or not
+            # forecasting is switched on.
+            leads = handler.forecast_lead_hours()
+            if not leads or base not in handler.forecast_fields():
                 continue
             series = {}
-            for lead in handler.forecast_lead_hours_for(section):
+            for lead in leads:
                 points = history_points(
                     session,
                     settings,

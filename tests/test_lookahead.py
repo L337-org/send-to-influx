@@ -12,7 +12,9 @@ import datetime
 import pytest
 
 from toinflux import lookahead
+from toinflux.carbonintensity import CarbonIntensity
 from toinflux.exceptions import ConfigError
+from toinflux.openmeteo import OpenMeteo
 from toinflux.lookahead import FROM_CLOCK, FROM_FALLBACK, FROM_READING, MAX_FORECAST_POINTS, Lookahead, stored_forecasts
 from toinflux.planner import PlanningError
 
@@ -107,10 +109,10 @@ class TestTheHorizon:
 
     def test_it_is_the_soonest_end_among_the_forecast_inputs(self):
         document = heating()
-        document["inputs"]["grid"] = {"source": "carbonintensity", "field": "intensity_forecast"}
-        document["plan"]["cost"] = "grid"
-        forecasts = {**outside_forecast(reach_hours=24), "grid": (0, {47: hourly(NOW - HOUR, NOW + 10 * HOUR, 200)})}
-        assert Lookahead(document).horizon(forecasts, NOW) == NOW + 10 * HOUR
+        document["inputs"]["dew"] = {"source": "openmeteo", "field": "dew_point_2m"}
+        document["plan"]["lower"] = "dew + 3"
+        forecasts = {**outside_forecast(reach_hours=24), "dew": (0, {8: hourly(NOW - HOUR, NOW + 8 * HOUR, 3.0)})}
+        assert Lookahead(document).horizon(forecasts, NOW) == NOW + 8 * HOUR
 
     def test_horizon_hours_caps_it(self):
         document = heating(plan={"lower": "floor", "horizon_hours": 6})
@@ -129,9 +131,14 @@ class TestTheHorizon:
             NOW + 20 * HOUR
         )
 
-    def test_a_forecast_stored_no_further_than_now_is_no_plan(self):
-        with pytest.raises(PlanningError, match="none is stored ahead"):
-            Lookahead(heating()).horizon({"outside": (0, {24: [(NOW, 1.0)]})}, NOW)
+    def test_a_forecast_too_short_to_tell_how_far_it_reaches_is_no_plan(self):
+        with pytest.raises(PlanningError, match="two stored points"):
+            Lookahead(heating()).horizon({"outside": (0, {24: [(NOW + 10 * HOUR, 1.0)]})}, NOW)
+
+    def test_a_forecast_that_ends_before_now_is_no_plan(self):
+        """A collector that stopped hours ago leaves a series that ends in the past."""
+        with pytest.raises(PlanningError, match="end at 2026-12-01T19:00:00Z, before now"):
+            Lookahead(heating()).horizon({"outside": (0, {24: [(NOW - 3 * HOUR, 1.0), (NOW - 2 * HOUR, 1.0)]})}, NOW)
 
 
 class TestWhereEachStepsValuesComeFrom:
@@ -241,6 +248,22 @@ class TestTheGate:
         assert len(outlook.plan.steps[4].step.options) == 3
         assert len(outlook.plan.steps[30].step.options) == 1
 
+    def test_an_input_only_enable_when_reads_is_given_values_ahead(self):
+        document = heating(enable_when="door < 1")
+        document["inputs"]["door"] = {"source": "nuki", "field": "door_state", "fallback": 0}
+        outlook = Lookahead(document).outlook({**BINDINGS, "door": 1.0}, NOW, outside_forecast())
+        assert len(outlook.plan.steps[0].step.options) == 1
+        assert outlook.sources[1]["door"] == FROM_FALLBACK
+        assert len(outlook.plan.steps[1].step.options) == 3
+
+    def test_an_input_only_also_when_reads_is_given_values_ahead(self):
+        document = heating(active_period={"from": "23:30", "to": "05:30", "also_when": "boost > 0"})
+        document["inputs"]["boost"] = {"source": "myenergi", "field": "che", "fallback": 0}
+        outlook = Lookahead(document).outlook({**BINDINGS, "boost": 1.0}, NOW, outside_forecast())
+        assert len(outlook.plan.steps[0].step.options) == 3
+        assert outlook.sources[1]["boost"] == FROM_FALLBACK
+        assert len(outlook.plan.steps[1].step.options) == 1
+
 
 class TestTheRungs:
     def test_the_cap_removes_rungs_above_it_at_each_step(self):
@@ -252,9 +275,24 @@ class TestTheRungs:
         assert len(outlook.plan.steps[16].step.options) == 3
 
     def test_a_cap_reading_the_setpoint_reads_it_as_the_setpoint_rule_gives_it_then(self):
+        """The setpoint here follows the clock, so the cap it drives changes through the
+        horizon: evaluated once, now, it would hold one answer throughout."""
         document = heating()
-        document["output"]["max_level"] = "if(setpoint > 7, 1, 2)"
-        assert len(Lookahead(document).outlook(BINDINGS, NOW, outside_forecast()).plan.steps[3].step.options) == 2
+        document["pid"]["setpoint"] = "if(time >= 1410 or time < 330, 10, 6)"
+        document["output"]["max_level"] = "if(setpoint > 7, 2, 1)"
+        steps = Lookahead(document).outlook(BINDINGS, NOW, outside_forecast()).plan.steps
+        assert len(steps[0].step.options) == 2
+        assert len(steps[16].step.options) == 3
+
+    def test_an_input_only_the_setpoint_reads_is_given_values_ahead_where_the_cap_reads_it(self):
+        document = heating()
+        document["inputs"]["dew"] = {"source": "openmeteo", "field": "dew_point_2m", "fallback": 2.0}
+        document["pid"]["setpoint"] = "dew + 5"
+        document["output"]["max_level"] = "if(setpoint > 8, 2, 1)"
+        outlook = Lookahead(document).outlook({**BINDINGS, "dew": 6.0}, NOW, outside_forecast())
+        assert outlook.sources[1]["dew"] == FROM_FALLBACK
+        assert len(outlook.plan.steps[0].step.options) == 3
+        assert len(outlook.plan.steps[1].step.options) == 2
 
     def test_a_rungs_power_is_the_sum_of_its_devices(self):
         outlook = Lookahead(heating()).outlook(BINDINGS, NOW, outside_forecast())
@@ -289,7 +327,7 @@ class TestWhenThereIsNoPlan:
             Lookahead(document).outlook(BINDINGS, NOW, outside_forecast())
 
     def test_forecasts_reaching_less_than_one_step(self):
-        forecasts = {"outside": (0, {3: [(NOW - HOUR, 1.0), (NOW - 0.9 * HOUR, 1.0)]})}
+        forecasts = {"outside": (0, {3: [(NOW - 0.05 * HOUR, 1.0), (NOW + 0.05 * HOUR, 1.0)]})}
         with pytest.raises(PlanningError, match="less than one"):
             Lookahead(heating()).outlook(BINDINGS, NOW, forecasts)
 
@@ -303,30 +341,50 @@ class TestWhenThereIsNoPlan:
         with pytest.raises(ConfigError, match="plan.lower"):
             Lookahead(heating(plan={"lower": "floor +"}))
 
+    @pytest.mark.parametrize("key", ["step_minutes", "horizon_hours"])
+    @pytest.mark.parametrize("value", [0, -15, "15m", True, float("inf")])
+    def test_a_step_or_horizon_that_is_not_a_positive_number_is_a_configuration_fault(self, key, value):
+        with pytest.raises(ConfigError, match=f"plan.{key} must be a positive number"):
+            Lookahead(heating(plan={"lower": "floor", key: value}))
 
-class _Forecasting:
-    """Stands in for a forecasting source's handler."""
 
-    FORECAST_HEADER = "weather_forecast,source=open-meteo "
-    source = "openmeteo"
+def real_handler(source_class, section):
+    """Return a real source class's handler for a settings section, without a settings file.
 
-    @staticmethod
-    def forecast_fields_for(section):
-        return list(section.get("fields", []))
+    The real class rather than a stand-in, because what a source says it forecasts, and whether
+    that depends on forecasting being switched on, is the class's own behaviour.
 
-    @staticmethod
-    def forecast_lead_hours_for(section):
-        return sorted(section.get("forecast_hours", []))
+    Args:
+        source_class (type): the source's class
+        section (dict): its settings section
+
+    Returns:
+        DataHandler: the handler, holding only its section
+    """
+    handler = source_class.__new__(source_class)
+    handler.source = source_class.__name__.lower()
+    handler.source_settings = section
+    return handler
 
 
 class TestStoredForecasts:
+    SECTIONS = {
+        "openmeteo": (OpenMeteo, {"latitude": 1, "longitude": 1, "forecast_hours": [24, 3]}),
+        "carbonintensity": (CarbonIntensity, {"forecast_hours": [4]}),
+    }
+
+    class Asked(list):
+        """The range reads made, oldest first, and the sections the stand-in handlers hold."""
+
     @pytest.fixture
     def reads(self, monkeypatch):
-        asked = []
+        asked = self.Asked()
+        sections = dict(self.SECTIONS)
 
         @contextlib.contextmanager
         def handler(source, enabled, settings_file=None, instance=None):
-            yield _Forecasting()
+            source_class, section = sections[source]
+            yield real_handler(source_class, section)
 
         def history(session, settings, handler, field, start, end, limit):
             asked.append((field, start, end, limit))
@@ -334,13 +392,14 @@ class TestStoredForecasts:
 
         monkeypatch.setattr(lookahead, "source_handler", handler)
         monkeypatch.setattr(lookahead, "history_points", history)
+        asked.sections = sections
         return asked
 
-    def settings(self, fields=("temperature_2m",)):
-        return {"openmeteo": {"fields": list(fields), "forecast_hours": [24, 3]}}
+    def found(self, document):
+        return stored_forecasts(None, {}, Lookahead(document), NOW, frozenset())
 
     def test_each_collected_lead_time_is_read_from_before_now_to_as_far_as_it_reaches(self, reads):
-        found = stored_forecasts(None, self.settings(), Lookahead(heating()), NOW, frozenset({"openmeteo"}))
+        found = self.found(heating())
         assert sorted(found["outside"][1]) == [3, 24]
         assert found["outside"][0] == 0
         assert [(field, start, end) for field, start, end, _ in reads] == [
@@ -348,29 +407,71 @@ class TestStoredForecasts:
             ("temperature_2m_forecast_24h", "2026-12-01T17:00:00Z", "2026-12-02T21:00:00Z"),
         ]
 
-    def test_an_input_whose_field_is_not_forecast_is_left_out(self, reads):
-        found = stored_forecasts(None, self.settings(fields=("dew_point_2m",)), Lookahead(heating()), NOW, frozenset())
-        assert found == {}
+    def test_with_forecasting_switched_off_an_input_takes_its_fallback(self, reads):
+        """The source still says which fields it would forecast; that is not a forecast."""
+        reads.sections["openmeteo"] = (OpenMeteo, {"latitude": 1, "longitude": 1})
+        document = heating(plan={"lower": "floor", "horizon_hours": 6})
+        document["inputs"]["outside"]["fallback"] = 5.0
+        assert self.found(document) == {}
         assert reads == []
+        outlook = Lookahead(document).outlook(BINDINGS, NOW, {})
+        assert outlook.sources[1]["outside"] == FROM_FALLBACK
+
+    def test_an_input_whose_field_is_not_forecast_is_left_out(self, reads):
+        reads.sections["openmeteo"] = (
+            OpenMeteo,
+            {"latitude": 1, "longitude": 1, "fields": ["dew_point_2m"], "forecast_hours": [3]},
+        )
+        assert self.found(heating()) == {}
+        assert reads == []
+
+    def test_an_input_reporting_a_difference_takes_its_fallback_rather_than_a_forecast_level(self, reads):
+        document = heating()
+        document["inputs"]["falling"] = {
+            "source": "openmeteo",
+            "field": "temperature_2m",
+            "difference": True,
+            "fallback": 0,
+        }
+        document["plan"]["cost"] = "if(falling < 0, 6.6, 36.3)"
+        found = self.found(document)
+        assert "falling" not in found
+        outlook = Lookahead(document).outlook({**BINDINGS, "falling": -0.5}, NOW, found)
+        assert outlook.plan.steps[0].step.price == 6.6
+        assert outlook.sources[1]["falling"] == FROM_FALLBACK
+        assert outlook.plan.steps[1].step.price == 36.3
 
     def test_an_input_naming_a_forecast_field_reads_the_base_fields_forecasts(self, reads):
         document = heating()
         document["inputs"]["outside"]["field"] = "temperature_2m_forecast_3h"
-        found = stored_forecasts(None, self.settings(), Lookahead(document), NOW, frozenset())
+        found = self.found(document)
         assert found["outside"][0] == 3
         assert reads[0][0] == "temperature_2m_forecast_3h"
+
+    def test_carbon_intensitys_live_fields_are_not_its_forecasts_base(self, reads):
+        """The forecast is of ``intensity``, which is not a live field: an input on
+        ``intensity_actual`` has no forecast of its own field, and takes its fallback ahead."""
+        document = heating()
+        document["inputs"]["grid"] = {"source": "carbonintensity", "field": "intensity_actual", "fallback": 200}
+        document["plan"]["cost"] = "grid"
+        assert "grid" not in self.found(document)
 
     def test_a_series_too_long_to_be_one_plans_is_refused_rather_than_buffered(self, reads, monkeypatch):
         monkeypatch.setattr(
             lookahead, "history_points", lambda *args: [(NOW + index, 1.0) for index in range(MAX_FORECAST_POINTS + 1)]
         )
         with pytest.raises(PlanningError, match="more than"):
-            stored_forecasts(None, self.settings(), Lookahead(heating()), NOW, frozenset())
+            self.found(heating())
+
+    def test_the_bound_holds_the_longest_lead_any_source_allows(self):
+        """Quarter-hour slots are the finest any source here stores."""
+        longest = max(source.FORECAST_MAX_LEAD_HOURS for source in (OpenMeteo, CarbonIntensity))
+        assert MAX_FORECAST_POINTS > (longest + 1) * 4 + lookahead._LOOKBACK_SECONDS / 900
 
     def test_the_clock_is_never_read(self, reads):
         document = heating()
         document["plan"]["cost"] = "time"
-        stored_forecasts(None, self.settings(), Lookahead(document), NOW, frozenset())
+        self.found(document)
         assert all("minute" not in field for field, *_ in reads)
 
 

@@ -501,14 +501,23 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
 ## The steps ahead (`toinflux/lookahead.py`)
 
 Builds the `Step` list `make_plan()` plans over from a control document, this cycle's bindings
-and the stored forecasts, and records where each future value came from. `Lookahead` is built
-once per process from the document; `stored_forecasts()` does the reads; `outlook()` plans.
+and the stored forecasts, and records where each future value came from. The contract for a
+caller: build `Lookahead` once per process from the document, read with `stored_forecasts()`
+each cycle, and plan with `outlook()`.
 
 - **Three sources for an input at a future step, and no others.** A collected forecast of the
   input's field, through `planner.forecast_value()`; the clock, exactly, through
   `schedule.clock_reading()`; or the input's `fallback`. The first step is the present and takes
   this cycle's bindings as gathered, so a reactive signal counts only for the step it was seen
   in. An input the plan reads with none of the three is a `PlanningError` naming it.
+- **An input has a forecast only where its source both forecasts its field and has forecasting
+  switched on.** A source reports which fields it would forecast whether or not
+  `forecast_hours` is set, so both of the handler's lists are asked, the lead times first.
+  `TestStoredForecasts` drives the real source classes rather than a stand-in, because that
+  behaviour is the classes' own.
+- **A `difference` input takes its fallback ahead, never a forecast.** It reads a change
+  between two of its points; a forecast series holds levels, and the change between two slots
+  is over a slot rather than a cycle.
 - **Only inputs the plan reads are asked for future values**: the model's input terms, and
   every input read by `plan.lower`, `plan.upper`, `plan.cost`, `enable_when`,
   `active_period.also_when` and `output.max_level` (and `pid.setpoint`, where the cap reads the
@@ -519,7 +528,8 @@ once per process from the document; `stored_forecasts()` does the reads; `outloo
   step**: what it will read when the step arrives. Its series therefore reaches that much less
   far, and the horizon accounts for it.
 - **The horizon is the soonest end among the forecast inputs the plan reads**, from what is
-  stored rather than what is configured, so a collector that has missed runs shortens it.
+  stored rather than what is configured, so a collector that has missed runs shortens it, and
+  one that stopped long enough ago that every series ends before now is a `PlanningError`.
   `plan.horizon_hours` caps it, and is the only bound where the plan reads no forecast.
 - **The gate is asked about every step** through `Gate.would_act()`, on a `Gate` of the
   lookahead's own, which reports and consumes no edge and leaves `extended` as it was: asked of
