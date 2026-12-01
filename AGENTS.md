@@ -30,7 +30,7 @@ background.
 | writing to InfluxDB: `toinflux/writer.py`, or `DataHandler.send_data()` | [architecture/collectors.md](architecture/collectors.md), "Writing to InfluxDB" |
 | reading from InfluxDB, or any query construction | `toinflux/influx.py`'s read half, and [architecture/collectors.md](architecture/collectors.md) |
 | `sendtoinflux.py`, `toinflux/general.py`, `toinflux/process.py`, `toinflux/controls.py`, `toinflux/rules.py` | [architecture/runtime.md](architecture/runtime.md) |
-| the control loop: `toinflux/supervision.py`, `control_process.py`, `controller.py`, `gating.py`, `schedule.py`, `staging.py`, `transitions.py`, `inputs.py`, `control_record.py`, `plant_model.py` | [CONTROLS.md](CONTROLS.md) for the document format, [architecture/runtime.md](architecture/runtime.md) for how it runs |
+| the control loop: `toinflux/supervision.py`, `control_process.py`, `controller.py`, `gating.py`, `schedule.py`, `staging.py`, `transitions.py`, `inputs.py`, `control_record.py`, `plant_model.py`, `planner.py` | [CONTROLS.md](CONTROLS.md) for the document format, [architecture/runtime.md](architecture/runtime.md) for how it runs |
 | running an external command from anywhere | `toinflux.process.run_command`, and [architecture/runtime.md](architecture/runtime.md) |
 | `packaging/`, `toinflux/credentials.py`, `toinflux/credential_cli.py`, or adding a settings section | [architecture/packaging.md](architecture/packaging.md) |
 | adding a data source | the checklist in [CONTRIBUTING.md](CONTRIBUTING.md) |
@@ -167,6 +167,8 @@ keeps these names honest, and each guard's docstring carries the reasoning.
   left out of `sources:`
 - `tests/test_plant_model.py::TestTheModuleStandsAlone` - the plant model imports nothing from
   the MCP layer, so a control process can step the model a fit produced
+- `tests/test_planner.py::TestTheModuleStandsAlone` - nor does the planner, which a control
+  process runs every cycle
 - `tests/test_rules.py::TestTheLanguageHasNoWayOut` - a rule cannot reach an attribute, a
   string, an import or any call outside `FUNCTION_ARITY`
 
