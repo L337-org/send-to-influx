@@ -192,7 +192,9 @@ CONTROL_KEY_HELP = {
         "pricing a unit of power for an hour at each step. Without a usable model or stored "
         "forecasts the control runs on pid.setpoint. The gate and output.max_level are honoured at every "
         "step; one that reads the input pid.input names is worked out at the reading the plan predicts, "
-        "and lower and upper may not read it"
+        "and lower and upper may not read it. Where the devices are left unchanged while the control may "
+        "not act (leave_unchanged), the plan decides what they are left at, and commands it before the "
+        "control stops; that is refused where enable_when or also_when reads the input pid.input names"
     ),
 }
 
@@ -1207,15 +1209,31 @@ def _check_plan(document, devices, errors) -> None:
     if "lower" not in plan and "upper" not in plan:
         errors.append("plan: needs lower, upper or both - a limit on the reading is what a plan keeps")
     _check_plan_step(document, plan, errors)
-    _check_plan_can_cost_the_closing_state(document, errors)
+    _check_plan_knows_what_is_held(document, errors)
+    _check_no_model_term_for_the_reading(document, errors)
     driven = parameter_devices(devices)
     for name, spec in devices.items():
         if isinstance(spec, dict):
             _check_power(name, spec, name in driven, document, errors)
 
 
+def _check_no_model_term_for_the_reading(document, errors) -> None:
+    """Refuse a model term for the input ``pid.input`` names, which a plan has no future value of.
+
+    Args:
+        document (dict): the control document
+        errors (list): appended to with any problems found
+    """
+    from toinflux.lookahead import controlled_input, controlled_model_term_problem
+
+    controlled = controlled_input(document)
+    parameters = document.get("parameters")
+    if controlled is not None and isinstance(parameters, dict) and f"model_input_{controlled}" in parameters:
+        errors.append(f"parameters.model_input_{controlled}: {controlled_model_term_problem(controlled)}")
+
+
 def _check_plan_step(document, plan, errors) -> None:
-    """Refuse a plan step shorter than a cycle.
+    """Refuse a plan step shorter than a cycle, or a horizon shorter than a step.
 
     Args:
         document (dict): the control document
@@ -1229,9 +1247,18 @@ def _check_plan_step(document, plan, errors) -> None:
             f"plan.step_minutes: is {step!r}, shorter than output.cycle_seconds ({cycle!r}s); the setpoint a "
             f"plan sets is followed for a whole cycle, so a step must be at least one"
         )
+    # Two steps, not one: a plan needs one whole step after the next boundary, which can be
+    # almost a step away, so a horizon shorter than two plans only in the cycles that happen to
+    # start near a boundary.
+    horizon = plan.get("horizon_hours")
+    if _is_number(step) and _is_number(horizon) and 0 < horizon * 60 < 2 * step:
+        errors.append(
+            f"plan.horizon_hours: is {horizon!r}, shorter than two {step!r}-minute steps; a plan needs one whole "
+            f"step after the next step boundary, so make it at least two"
+        )
 
 
-def _check_plan_can_cost_the_closing_state(document, errors) -> None:
+def _check_plan_knows_what_is_held(document, errors) -> None:
     """Refuse a plan whose devices are left unchanged where it cannot know when that happens.
 
     Left unchanged, the devices run whatever the plan last chose before the control stopped

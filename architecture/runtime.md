@@ -586,9 +586,10 @@ parses only the plan's own three rule slots, which
   across the whole block, so the rung chosen before the control stops acting is the one that
   runs through the stretch. That choosing step is offered only what can be left in place
   (`Lookahead._can_be_left()`): whole rungs, and mixes whose stages differ only in driven
-  devices. Which steps hold must be known before choosing, so where the gate
+  devices, and of either only those a level lands on through `staging.bracket()`, since the
+  choice is commanded as a level and of stages sharing one a level reaches only one. Which steps hold must be known before choosing, so where the gate
   reads the controlled reading it is a `PlanningError` (`Lookahead._open_by_reading()`), and
-  `controls._check_plan_can_cost_the_closing_state()` refuses that document first; both ask
+  `controls._check_plan_knows_what_is_held()` refuses that document first; both ask
   `lookahead.gate_reads_reading()`, so they cannot disagree. A plan whose
   first step holds has no choice to hold, and is a `PlanningError` too.
 - **A rung's draw is the sum of its devices'** `power`, through `planner.draw()`; a driven

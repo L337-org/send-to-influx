@@ -1940,6 +1940,20 @@ class TestThePlanSection:
         document = a_planning_control(step_minutes=2)
         assert any("shorter than output.cycle_seconds" in error for error in validate_control_structure("c", document))
 
+    @pytest.mark.parametrize("hours, refused", [(0.2, True), (0.45, True), (0.5, False)])
+    def test_a_horizon_shorter_than_two_steps(self, hours, refused):
+        """A plan needs a whole step after the next boundary, up to a step away, so two steps."""
+        document = a_planning_control(horizon_hours=hours)
+        errors = validate_control_structure("c", document)
+        assert any("shorter than two 15-minute steps" in error for error in errors) is refused
+
+    def test_a_model_term_for_the_controlled_input(self):
+        """The plan predicts that input, so it has no future value for the term to read."""
+        document = a_planning_control()
+        document["parameters"]["model_input_inside"] = 0.1
+        errors = validate_control_structure("c", document)
+        assert any(error.startswith("parameters.model_input_inside: ") for error in errors), errors
+
     def test_an_unknown_key(self):
         document = a_planning_control(horizon=6)
         assert any(error.startswith("plan: unknown key") for error in validate_control_structure("c", document))

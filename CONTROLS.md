@@ -1417,7 +1417,7 @@ devices:
 | `lower`, `upper` | at least one | rules on the reading, worked out at every future step with that step's inputs: the plan keeps the reading at or above `lower` and at or below `upper` wherever the plant can |
 | `cost` | no | a rule worked out at every future step: the cost of drawing one unit of power for an hour. A price, a carbon intensity, a cheap window written with the clock, a negative figure for spare solar, or any mix. Absent is zero |
 | `step_minutes` | no | how long each planned step is; 15 where absent, and no shorter than `output.cycle_seconds` |
-| `horizon_hours` | where nothing is forecast | a cap on how far ahead to plan; required only where the plan reads no input this installation forecasts |
+| `horizon_hours` | where nothing is forecast | a cap on how far ahead to plan, at least two steps; required only where the plan reads no input this installation forecasts |
 
 **Each device needs a `power`**, in whatever unit `cost` prices: a number for a switched device,
 its draw when on, and for a driven one a table of the values it is set to and what it draws at
@@ -1488,7 +1488,8 @@ devices:
 ### Where each future step's inputs come from
 
 Every input the plan reads at a future step - the model's inputs, and what `lower`, `upper`,
-`cost`, `enable_when` and `active_period.also_when` read - takes one of:
+`cost`, `enable_when`, `active_period.also_when` and `output.max_level` read, and `pid.setpoint`
+where `output.max_level` reads `setpoint` - takes one of:
 
 * **a stored forecast of its field**, from the shortest collected lead time whose series reaches
   the step. An input on `temperature_2m` takes the stored `temperature_2m_forecast_<N>h` series;
@@ -1535,22 +1536,31 @@ and the plan heats earlier, while it is clean, to make up for it.
 of it: the plan predicts it. So a gate, a cap or a cost that reads the input `pid.input` names is
 worked out at every reading the plan considers, and the plan knows, say, that with
 `enable_when: inside < 25` the heaters stop once it has heated the room to 25. That input needs no
-forecast and no fallback. Two things are refused when the control is saved:
+forecast and no fallback. These are refused when the control is saved:
 
 * a `plan.lower` or `plan.upper` that reads it - the plan keeps the reading within its limits by
   predicting it, so a limit is a rule on everything else;
 * where `pid.input` combines several inputs, such as an average of two sensors, any rule the plan
   works out ahead that reads one of them - the plan predicts the reading, not the inputs it is
-  made of.
+  made of;
+* a `model_input_<name>` term for it - the plan has no future value to give the term, and the
+  model's own term for the reading is `model_self`;
+* devices left unchanged (`leave_unchanged`) where `enable_when` or `active_period.also_when`
+  reads it - see [Planning ahead](#planning-ahead).
 
 ### When there is no plan
 
 The control runs on its `pid.setpoint` rule, exactly as one without a plan, and records
-`planned` false, where:
+`planned` false, wherever no plan can be made this cycle. Among the reasons:
 
 * the parameters hold no usable model;
-* the stored forecasts are too short to measure, end before now, or reach less than a step;
+* the stored forecasts are too short to measure, end before now, reach too little for a whole
+  step, or miss a step by more than a short gap;
 * InfluxDB cannot be read for them;
+* a rule cannot be worked out at a future step, or the model predicts something that is not a
+  number;
+* the readings that can keep the limits break into too many separate ranges to follow, which
+  takes a gate or cap that switches back and forth with the reading;
 * reading the forecasts and planning together take more than a quarter of the cycle.
 
 Why goes to the log, said once when planning stops, again if the reason changes, and once when

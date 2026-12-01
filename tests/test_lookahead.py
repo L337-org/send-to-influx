@@ -339,6 +339,36 @@ class TestTheGate:
         late = lookahead.outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW + 105 * 60, outside_forecast(value=5.0))
         assert lookahead.level_to_leave(late) is None
 
+    def test_of_stages_sharing_a_level_only_the_one_a_level_reaches_can_be_left(self):
+        """Far and near both at level 1: a level of 1 is the top of the ladder, which lands on the
+        last declared, near, so far cannot be commanded and is not offered for the stretch."""
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        document["output"]["stages"] = [
+            {"level": 0, "set": {"far": False, "near": False}},
+            {"level": 1, "set": {"far": True, "near": False}},
+            {"level": 1, "set": {"far": False, "near": True}},
+        ]
+        lookahead = Lookahead(document)
+        late = lookahead.outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW + 105 * 60, outside_forecast(value=5.0))
+        offered = {option.rung for option in late.plan.steps[0].step.options}
+        assert offered == {0.0, 2.0}
+        assert late.plan.steps[0].option.rung == 2.0
+        assert lookahead.level_to_leave(late) == 1.0
+
+    def test_a_model_term_for_the_controlled_input_is_no_plan(self):
+        document = heating()
+        document["parameters"]["model_input_inside"] = 0.1
+        with pytest.raises(PlanningError, match="model_input_inside is a term for the input pid.input names"):
+            Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
+
+    def test_a_horizon_that_fits_only_the_short_first_step_is_no_plan(self):
+        """From 20:10, a 15-minute horizon reaches 20:25: the short step to 20:15 fits, but no
+        whole step does, and the message names the setting that bounds it."""
+        document = heating(plan={"lower": "floor", "horizon_hours": 0.25})
+        with pytest.raises(PlanningError, match="plan.horizon_hours reaches 15 minutes ahead, not far enough"):
+            Lookahead(document).outlook(READING, BINDINGS, NOW + 600, outside_forecast())
+
     def test_a_mix_that_differs_only_in_a_driven_device_can_be_left(self):
         """A driven device holds one interpolated value across the window, so a mix between two
         stages that differ only in it is a state the devices can be left in; one that switches
@@ -420,6 +450,14 @@ class TestTheRungs:
         assert max(option.rung for option in steps[0].step.options) == 1.0
         assert max(option.rung for option in steps[20].step.options) == 2.0
 
+    def test_a_cap_below_the_lowest_rung_leaves_the_lowest_as_the_ladder_does(self):
+        """`staging.cap_ladder` keeps the lowest rung under any cap, so the plan must too, or it
+        offers nothing to run."""
+        document = heating()
+        document["output"]["max_level"] = "-1"
+        outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
+        assert [option.rung for option in outlook.plan.steps[0].step.options] == [0.0]
+
     def test_a_cap_on_the_controlled_reading_is_worked_out_at_the_reading_predicted(self):
         """A cut-out on the room itself: open below 9, closed from it. The plan offers the rungs
         and decides at each reading it considers whether they are open."""
@@ -481,7 +519,7 @@ class TestWhenThereIsNoPlan:
 
     def test_forecasts_reaching_less_than_one_step(self):
         forecasts = {"outside": (0, {3: [(NOW - 0.05 * HOUR, 1.0), (NOW + 0.05 * HOUR, 1.0)]})}
-        with pytest.raises(PlanningError, match="less than one"):
+        with pytest.raises(PlanningError, match="not far enough for one whole"):
             Lookahead(heating()).outlook(READING, BINDINGS, NOW, forecasts)
 
     def test_a_rule_that_cannot_be_evaluated_at_a_step(self):

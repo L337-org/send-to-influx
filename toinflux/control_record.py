@@ -205,8 +205,9 @@ class ControlRecord(DataHandler):
         "planned": {
             "kind": "state",
             "description": "Whether the setpoint in force this cycle came from the control's plan (true) or its "
-            "pid.setpoint rule (false), where it has a plan section. False while the plan cannot be made - no "
-            "usable model, no stored forecast, or planning not finishing in time - and the log says why. "
+            "pid.setpoint rule (false), where it has a plan section. False while the plan cannot be made - for "
+            "example no usable model, no stored forecast, a rule failing ahead, or planning not finishing in time - "
+            "and the log says why. "
             "Absent for a control with no plan.",
         },
         "predicted": {
@@ -343,7 +344,9 @@ class ControlRecord(DataHandler):
             step = planned.step
             fields = {
                 "reading": float(before.reading),
-                "price": float(step.price),
+                # At the reading the step starts from, which is the price it was costed at where
+                # the cost reads the controlled reading and `price` alone is not.
+                "price": float(step.price_at(before.reading)),
                 "power": float(planned.option.power),
             }
             # Always written, -1 where the control may not act and the devices are put in their end

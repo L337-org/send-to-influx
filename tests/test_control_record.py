@@ -301,6 +301,22 @@ class TestThePlanAsWritten:
         )
         assert float(_plan_fields(influx)[0]["rung"]) == 0.5
 
+    def test_a_cost_on_the_reading_is_recorded_at_the_reading_the_step_starts_from(self, record, influx):
+        """Such a step's `price` is a placeholder and its `pricing` the real cost, so recording
+        `price` would write 0 for every step."""
+        from toinflux.planner import Step
+
+        outlook = self._outlook([])
+        steps = tuple(
+            type(planned)(
+                **{**vars(planned), "step": Step(**{**vars(planned.step), "price": 0.0, "pricing": lambda r: 2.0 * r})}
+            )
+            for planned in outlook.plan.steps
+        )
+        record.write_plan(type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, steps)}), [])
+        prices = [float(fields["price"]) for fields in _plan_fields(influx)]
+        assert prices == pytest.approx([2.0 * planned.reading for planned in outlook.plan.steps[:-1]])
+
     def test_inputs_named_x_and_x_from_each_keep_their_own_fields(self, record, influx):
         record.write_plan(self._outlook(["x", "x_from"]), ["x", "x_from"])
         fields = _plan_fields(influx)[0]
