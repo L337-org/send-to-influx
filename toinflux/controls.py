@@ -104,11 +104,12 @@ BUILT_IN_SAFE_STATES = (SAFE_STATE_UNENERGISED, SAFE_STATE_ENERGISED, SAFE_STATE
 # `parameters` is deliberately not here - its keys are the operator's own names - and
 # neither is a stage's `set`, whose keys are checked against the device list instead.
 INPUT_KEYS = frozenset({"source", "field", "instance", "max_age", "difference", "fallback"})
-DEVICE_KEYS = frozenset({"source", "device", "instance", "min_transition_seconds", "parameter"})
+DEVICE_KEYS = frozenset({"source", "device", "instance", "min_transition_seconds", "parameter", "power"})
 PID_KEYS = frozenset({"input", "setpoint", "kp", "ki", "kd", "starting_output"})
 OUTPUT_KEYS = frozenset({"cycle_seconds", "min_transition_seconds", "max_level", "stages"})
 STAGE_KEYS = frozenset({"level", "set"})
 ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state", "also_when"})
+PLAN_KEYS = frozenset({"step_minutes", "horizon_hours", "lower", "upper", "cost"})
 
 #: The input source built into a control rather than collected: the local time, in the
 #: control's own timezone. Not a `DataHandler`, and deliberately not a collector, because
@@ -141,6 +142,7 @@ CONTROL_KEYS = frozenset(
         "enable_when",
         "safe_state",
         "active_period",
+        "plan",
     }
 )
 
@@ -170,9 +172,11 @@ CONTROL_KEY_HELP = {
     ),
     "output": "cycle_seconds, min_transition_seconds, an optional max_level rule, and the stage ladder",
     "devices": (
-        "name -> {source, device, instance, min_transition_seconds, parameter}: what the control "
+        "name -> {source, device, instance, min_transition_seconds, parameter, power}: what the control "
         "drives. A device with no `parameter` is switched on and off; one that names a parameter "
-        "is set to a value on it, and its stage entries are numbers rather than true/false"
+        "is set to a value on it, and its stage entries are numbers rather than true/false. power, "
+        "required where there is a plan, is what it draws in the unit plan.cost prices: a number "
+        "for a switched device (its draw when on), or value -> draw for a driven one"
     ),
     "enable_when": "a rule gating actuation; the control acts only while it evaluates non-zero",
     "safe_state": "what the devices do at startup, on failure and at shutdown",
@@ -180,6 +184,14 @@ CONTROL_KEY_HELP = {
         "{from, to, end_state, also_when}: a daily wall-clock window in the control's own timezone. "
         "also_when is a rule: while it holds the control also acts outside the window, and it "
         "returns to end_state when it stops holding"
+    ),
+    "plan": (
+        "{lower, upper, cost, step_minutes, horizon_hours}: plan the setpoint ahead from the model "
+        "in parameters and stored forecasts. lower and upper are rules on the reading, held at every "
+        "step where the plant can; write them with the clock for the hours they matter. cost is a rule "
+        "pricing a unit of power for an hour at each step. Without a usable model or stored "
+        "forecasts the control runs on pid.setpoint. output.max_level is not foreseen by a plan: "
+        "leave it unset, or use it only as a safety guard"
     ),
 }
 
@@ -198,6 +210,9 @@ _SETPOINT_REFUSED = {
     ),
     "enable_when": "the gate decides it before the setpoint is worked out",
     "active_period.also_when": "the gate decides it before the setpoint is worked out",
+    "plan.lower": "it is worked out at future steps, where the setpoint is what the plan decides",
+    "plan.upper": "it is worked out at future steps, where the setpoint is what the plan decides",
+    "plan.cost": "it is worked out at future steps, where the setpoint is what the plan decides",
 }
 
 #: Every slot in a control document holding a rule expression: where it lives, the name to call
@@ -217,6 +232,9 @@ CONTROL_RULE_SLOTS = (
     (("output", "max_level"), "output.max_level", True, True),
     (("enable_when",), "enable_when", True, False),
     (("active_period", "also_when"), "active_period.also_when", True, False),
+    (("plan", "lower"), "plan.lower", True, False),
+    (("plan", "upper"), "plan.upper", True, False),
+    (("plan", "cost"), "plan.cost", True, False),
 )
 
 
@@ -523,6 +541,57 @@ CONTROL_EXAMPLES = {
             "safe_state": "unenergised",
             # The seedlings' day: the lamp tops up daylight only inside it.
             "active_period": {"from": "06:00", "to": "22:00", "end_state": "unenergised"},
+        },
+    },
+    "with_a_plan": {
+        "use_when": (
+            "the cost of running varies through the day and the plant holds heat or cold for a while, so "
+            "acting early at a cheap time can replace acting later at a dear one. Needs a model fitted with "
+            "fit_control_model; until its coefficients are in parameters the control runs on pid.setpoint"
+        ),
+        "tuning": (
+            "kp 500 against a ladder topping out at 1000 means full output at 2 degrees below the planned "
+            "setpoint, which the plan moves cycle by cycle, so the PID only has to correct the model's error. "
+            "The model_ parameters here are placeholders: fit your own. See `tuning` in the schema"
+        ),
+        "document": {
+            "name": "overnight_heater",
+            "enabled": True,
+            "timezone": "Europe/London",
+            "parameters": {
+                "floor": 8.0,
+                # Placeholders for the coefficients fit_control_model returns for your own plant.
+                "model_constant": 0.0,
+                "model_self": -0.9,
+                "model_device_heater": 1.2,
+                "model_input_outside": 0.9,
+            },
+            "inputs": {
+                "inside": {"source": "hue", "field": "workshop_temperature", "max_age": 300},
+                # Read ahead from the stored forecast where Open-Meteo collects one; the fallback
+                # stands in where it does not.
+                "outside": {"source": "openmeteo", "field": "temperature_2m", "max_age": 10800, "fallback": 5.0},
+                "time": {"source": "clock", "field": "minute_of_day"},
+            },
+            "pid": {"input": "inside", "setpoint": "floor", "kp": 500.0, "ki": 0.1, "kd": 0.0},
+            "output": {
+                "cycle_seconds": 300,
+                "min_transition_seconds": 300,
+                "stages": [
+                    {"level": 0, "set": {"heater": False}},
+                    {"level": 1000, "set": {"heater": True}},
+                ],
+            },
+            "devices": {"heater": {"source": "hue", "device": "Workshop heater", "power": 2.0}},
+            "safe_state": "unenergised",
+            # The cheap overnight hours, when the heater may run.
+            "active_period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"},
+            "plan": {
+                # Held from 23:30 to 08:00: the plan heats before 05:30 to carry it past then.
+                "lower": "if(time >= 1410 or time < 480, floor, 0)",
+                "cost": "if(time >= 1410 or time < 330, 6.6, 36.3)",
+                "horizon_hours": 24,
+            },
         },
     },
 }
@@ -926,7 +995,7 @@ def _check_stages(document, devices, errors) -> None:
 #: against it. A transition minimum is a promise about how often the device may move, not
 #: about what the recorded value means, so editing it must not discard the record and with it
 #: the very timing the setting is about.
-_DEVICE_IRRELEVANT = frozenset({"min_transition_seconds"})
+_DEVICE_IRRELEVANT = frozenset({"min_transition_seconds", "power"})
 
 
 def device_identity(spec):
@@ -1102,6 +1171,176 @@ def _check_active_period(document, errors) -> None:
         _check_state_reaches_the_devices("active_period.end_state", end_state, document, errors)
 
 
+#: The plan's step length where the document names none, in minutes. Short against most plants'
+#: time constants, which is what a step must be to see the reading move within it, and half a
+#: half-hourly price slot, so a tariff's changes fall on step boundaries.
+DEFAULT_PLAN_STEP_MINUTES = 15
+
+
+def _check_plan(document, devices, errors) -> None:
+    """Check the plan section, and what having one asks of the rest of the document.
+
+    A plan needs each device's draw to cost a step, and something to plan towards: a limit on
+    the reading. It plans in steps no shorter than a cycle, because the setpoint it sets is
+    followed for a cycle at a time. And it cannot plan a step where the devices are left
+    unchanged, because nothing says what they do then.
+
+    Args:
+        document (dict): the control document
+        devices (dict): the validated devices section
+        errors (list): appended to with any problems found
+    """
+    plan = document.get("plan")
+    if plan is None:
+        return
+    if not isinstance(plan, dict):
+        errors.append(f"plan: must be a mapping, got {type(plan).__name__}")
+        return
+    _check_no_unknown_keys("plan", plan, PLAN_KEYS, errors)
+    for field in ("step_minutes", "horizon_hours"):
+        if field in plan and not (_is_number(plan[field]) and 0 < plan[field] < math.inf):
+            errors.append(f"plan.{field}: must be a positive number, got {plan[field]!r}")
+    for field in ("lower", "upper", "cost"):
+        if field in plan and not isinstance(plan[field], str):
+            errors.append(f"plan.{field}: must be a rule expression")
+    if "lower" not in plan and "upper" not in plan:
+        errors.append("plan: needs lower, upper or both - a limit on the reading is what a plan keeps")
+    _check_plan_step(document, plan, errors)
+    _check_plan_can_cost_the_closing_state(document, errors)
+    driven = parameter_devices(devices)
+    for name, spec in devices.items():
+        if isinstance(spec, dict):
+            _check_power(name, spec, name in driven, document, errors)
+
+
+def _check_plan_step(document, plan, errors) -> None:
+    """Refuse a plan step shorter than a cycle.
+
+    Args:
+        document (dict): the control document
+        plan (dict): its plan section
+        errors (list): appended to with any problems found
+    """
+    step = plan.get("step_minutes", DEFAULT_PLAN_STEP_MINUTES)
+    cycle = (document.get("output") or {}).get("cycle_seconds", DEFAULT_CYCLE_SECONDS)
+    if _is_number(step) and _is_number(cycle) and 0 < step * 60 < cycle:
+        errors.append(
+            f"plan.step_minutes: is {step!r}, shorter than output.cycle_seconds ({cycle!r}s); the setpoint a "
+            f"plan sets is followed for a whole cycle, so a step must be at least one"
+        )
+
+
+def _check_plan_can_cost_the_closing_state(document, errors) -> None:
+    """Refuse a plan where the devices are left unchanged while the control may not act.
+
+    See :func:`_plan_closing_state` for which state that is, and when there is none.
+
+    Args:
+        document (dict): the control document
+        errors (list): appended to with any problems found
+    """
+    if _plan_closing_state(document) == SAFE_STATE_LEAVE_UNCHANGED:
+        errors.append(
+            f"plan: cannot plan the steps where the control may not act, because its devices are left unchanged "
+            f"then and nothing says what they do; use {SAFE_STATE_UNENERGISED!r}, {SAFE_STATE_ENERGISED!r} or a value"
+        )
+
+
+def _plan_closing_state(document):
+    """Return the state a plan costs at steps where the control may not act, or None.
+
+    The active period's ``end_state`` where there is a period; ``safe_state`` where only
+    ``enable_when`` can stop the control; None where nothing can, because such a control always
+    acts and ``safe_state`` then governs only startup, failure and shutdown, none of which a plan
+    costs. As the gate has it, in ``closing_state()``.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        str or float or None: the state
+    """
+    period = document.get("active_period")
+    if isinstance(period, dict):
+        return period.get("end_state", SAFE_STATE_UNENERGISED)
+    if document.get("enable_when") is not None:
+        return document.get("safe_state", SAFE_STATE_UNENERGISED)
+    return None
+
+
+def _values_states_give(name, document):
+    """Return the value the plan's closing state sets a driven device to, as a list.
+
+    Through the gate's own ``commands_for``, so a named state counts as the value it commands:
+    ``unenergised`` is 0, and ``energised`` the parameter's full scale where that is known
+    without asking the device. Only the closing state a plan costs: see
+    :func:`_plan_closing_state`.
+
+    Args:
+        name (str): the device
+        document (dict): the control document
+
+    Returns:
+        list: the value, or nothing
+    """
+    from toinflux.gating import commands_for
+
+    state = _plan_closing_state(document)
+    if state is None:
+        return []
+    try:
+        commanded = commands_for(state, document.get("devices") or {})
+    except ConfigError:
+        # A state that is unusable, or a full scale only the device can say, is reported, or
+        # checked at the far end, elsewhere.
+        return []
+    return [commanded[name]] if commanded is not None and _is_number(commanded.get(name)) else []
+
+
+def _check_power(name, spec, driven, document, errors) -> None:
+    """Check one device's ``power``, which a plan needs to cost a step.
+
+    Args:
+        name (str): the device's name
+        spec (dict): its declaration
+        driven (bool): whether it is set to a value rather than switched
+        document (dict): the control document, for the values its stages and states give it
+        errors (list): appended to with any problems found
+    """
+    where = f"devices[{name!r}].power"
+    power = spec.get("power")
+    if power is None:
+        errors.append(f"{where}: is required where there is a plan, to cost the steps it plans")
+        return
+    if not driven:
+        if not (_is_number(power) and 0 <= power < math.inf):
+            errors.append(f"{where}: must be a number of at least zero, its draw when on; got {power!r}")
+        return
+    if not (
+        isinstance(power, dict)
+        and len(power) >= 2
+        and all(_is_number(value) and _is_number(drawn) and drawn >= 0 for value, drawn in power.items())
+    ):
+        errors.append(
+            f"{where}: must map at least two of its values to what it draws there, such as {{0: 0, 100: 40}}, "
+            f"because it is set to a value; got {power!r}"
+        )
+        return
+    low, high = min(power), max(power)
+    values = [
+        stage["set"][name]
+        for stage in (document.get("output") or {}).get("stages") or []
+        if isinstance(stage, dict) and isinstance(stage.get("set"), dict) and _is_number(stage["set"].get(name))
+    ]
+    values += _values_states_give(name, document)
+    outside = sorted({value for value in values if not low <= value <= high})
+    if outside:
+        errors.append(
+            f"{where}: runs {low:g} to {high:g}, but the device is set to {render_values(outside)}; a draw "
+            f"outside the table would be a guess"
+        )
+
+
 def _unquoted_time_hint(value):
     """Return the explanation for a time that YAML turned into a number, or nothing.
 
@@ -1250,7 +1489,57 @@ def validate_control_sources(document, settings=None):
             if not isinstance(entry_name, str) or not isinstance(entry, dict):
                 continue
             _check_entry_source(f"{key}[{entry_name!r}]", entry, must_actuate, settings, errors)
+    if settings is not None:
+        _check_plan_inputs(document, settings, errors)
     return errors
+
+
+def _check_plan_inputs(document, settings, errors) -> None:
+    """Check that a plan has a value for every input it reads at future steps.
+
+    Each needs a forecast this installation collects, a ``fallback``, or to be the clock; and
+    where none of those it reads is forecast, nothing bounds the horizon but
+    ``plan.horizon_hours``. Said here rather than left to the first cycle, where the control
+    would quietly run on its setpoint rule for ever.
+
+    Args:
+        document (dict): the control document
+        settings (dict): the parsed settings
+        errors (list): appended to with any problems found
+    """
+    from toinflux.general import source_class
+    from toinflux.lookahead import forecast_of, inputs_read
+
+    plan = document.get("plan")
+    inputs = document.get("inputs")
+    if not isinstance(plan, dict) or not isinstance(inputs, dict):
+        return
+    forecast = False
+    for name in sorted(inputs_read(document)):
+        spec = inputs[name]
+        if not isinstance(spec, dict) or is_clock_input(spec) or not isinstance(spec.get("source"), str):
+            continue
+        try:
+            handler = source_class(spec["source"])
+        except ConfigError:
+            continue  # named by the source check above
+        if forecast_of(handler, settings.get(spec["source"].lower()), spec) is not None:
+            forecast = True
+        elif "fallback" not in spec:
+            why = (
+                "it reports a difference, which a forecast cannot give"
+                if spec.get("difference") is True
+                else f"{spec['source']!r} collects no forecast of {spec.get('field')!r} here"
+            )
+            errors.append(
+                f"inputs[{name!r}]: the plan reads it at future steps, but {why} and it has no fallback; give it a "
+                f"fallback, or collect its forecast with {spec['source'].lower()}.forecast_hours"
+            )
+    if not forecast and "horizon_hours" not in plan:
+        errors.append(
+            "plan.horizon_hours: is required, because the plan reads no input this installation forecasts, so "
+            "nothing else says how far ahead to plan"
+        )
 
 
 def _check_entry_source(where, entry, must_actuate, settings, errors) -> None:
@@ -1593,6 +1882,7 @@ def validate_control_structure(name, document):
     _check_pid(document, errors)
     _check_stages(document, devices, errors)
     _check_active_period(document, errors)
+    _check_plan(document, devices, errors)
     return errors
 
 
@@ -1767,7 +2057,61 @@ def control_warnings(document, settings=None):
     """
     warnings = []
     _warn_about_stale_feedback(document, settings, warnings)
+    _warn_about_the_plan(document, warnings)
     return warnings
+
+
+def _warn_about_the_plan(document, warnings) -> None:
+    """Warn where a plan will not plan yet, or will plan in a way its author may not mean.
+
+    **A limit that applies where the control can never act.** The plan puts keeping its limits
+    before cost, so where a limit holds at times the control may not act and the plant cannot
+    keep it there, the plan acts as hard as it can beforehand to shorten that breach. Written
+    with the clock for the hours it matters, the same limit plans what was meant. Judged
+    narrowly: an active period with nothing to widen it, and limits that read no clock input.
+
+    Args:
+        document (dict): the control document
+        warnings (list): appended to with anything worth saying
+    """
+    plan = document.get("plan")
+    if not isinstance(plan, dict):
+        return
+    parameters = document.get("parameters") or {}
+    if not ("model_constant" in parameters and "model_self" in parameters):
+        warnings.append(
+            "plan: the parameters hold no model, so the control runs on pid.setpoint until one is fitted "
+            "(fit_control_model) and its coefficients saved into parameters"
+        )
+    period = document.get("active_period")
+    if not isinstance(period, dict) or "also_when" in period:
+        return
+    inputs = document.get("inputs") or {}
+    clocks = tuple(name for name, spec in inputs.items() if isinstance(spec, dict) and is_clock_input(spec))
+    for key in ("lower", "upper"):
+        text = plan.get(key)
+        if isinstance(text, str) and not _reads_any(text, rule_names(document), clocks):
+            warnings.append(
+                f"plan.{key}: applies around the clock, but the control acts only within its active period; "
+                f"where the plant cannot hold it outside, the plan acts as hard as it can beforehand to shorten the "
+                f"breach. Write it with a clock input for the hours it matters"
+            )
+
+
+def _reads_any(text, names, wanted):
+    """Return whether a rule reads any of some names.
+
+    Args:
+        text (str): the rule
+        names (tuple): every name it may read
+        wanted (tuple): the names asked about
+
+    Returns:
+        bool: True where it reads at least one
+    """
+    from toinflux.plant_model import rule_reads
+
+    return bool(rule_reads(text, names) & set(wanted))
 
 
 def _warn_about_stale_feedback(document, settings, warnings) -> None:

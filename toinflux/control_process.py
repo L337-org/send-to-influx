@@ -51,6 +51,8 @@ from toinflux.general import (
     source_class,
 )
 from toinflux.inputs import input_max_age, read_input, source_handler
+from toinflux.lookahead import PLAN_KEY, Lookahead, stored_forecasts
+from toinflux.planner import PlanningError
 from toinflux.rules import RuleEvaluationError
 from toinflux.schedule import clock_reading, control_zone
 from toinflux.staging import build_ladder, delivered_level, device_windows, pinned_plan
@@ -62,6 +64,15 @@ from toinflux import writer
 #: generously, while a machine that has been down long enough for the room to change looks at
 #: the room instead. Erring short costs only the settling time a restart already costs today.
 RESUMABLE_CYCLES = 5
+
+#: The share of a cycle a plan may take to make. It is made before the window's first command,
+#: so it delays that command by as long as it takes; a quarter of a cycle bounds the delay well
+#: inside the window. ``tests/test_planner.py::TestTiming`` prints what a day ahead takes.
+PLANNING_SHARE = 0.25
+
+#: How far from when it was predicted for a reading may be and still be compared with the
+#: prediction, as a share of a cycle. A cycle late by more than this is not the one predicted.
+PREDICTION_TOLERANCE = 0.5
 
 #: How long a cycle waits when the document names nothing.
 
@@ -449,6 +460,13 @@ class ControlProcess:
         # fills: rebuilt per cycle, a backlog would be discarded with each one.
         self.record = ControlRecord(settings_file, instance=name) if record_destination(self.settings) else None
         self._bindings = None
+        # The inputs this cycle used a fallback for, which a plan records as such.
+        self._fallen_back = frozenset()
+        # Built once: it parses the plan's rules, so a fault in one stops the control here.
+        self.lookahead = Lookahead(self.document) if self.document.get(PLAN_KEY) is not None else None
+        # What the model expects the reading to be at the next cycle, given what the devices were
+        # actually told to do over this one, and when for: (reading, unix seconds).
+        self._expected = None
         # Whether the last cycle acted only because `active_period.also_when` held.
         self._extended = False
         self.guard = DeviceGuard(
@@ -522,6 +540,7 @@ class ControlProcess:
             self._bindings = gather(
                 self.document, self.settings, self._session, settings_file=self.settings_file, fallbacks=fallbacks
             )
+            self._fallen_back = frozenset(fallbacks)
             self._report_fallbacks(fallbacks)
         return self._bindings
 
@@ -698,7 +717,10 @@ class ControlProcess:
         # Read once, before anything is commanded: the step plans from it, and the record counts
         # this window's changes against it.
         before = self.transitions.states()
-        demand = self.controller.step(bindings, dt, frozen=frozenset(frozen - set(driven)), states=before)
+        planned_setpoint, plan_fields, outlook = self._plan(bindings, moment)
+        demand = self.controller.step(
+            bindings, dt, frozen=frozenset(frozen - set(driven)), states=before, setpoint=planned_setpoint
+        )
         if self.controller.started_now:
             # Once per stretch of control, because it decides how the first hour goes and is
             # otherwise visible only as an `i` that did or did not begin at zero.
@@ -757,7 +779,10 @@ class ControlProcess:
         # From the plan as commanded, after `_hold`, so a device pinned by its minimum shows
         # as what it was told rather than what the loop wanted.
         terms = self.controller.last_step
-        self._record(ACTIVE, moment, terms, delivered_level(demand, terms.curve, driven))
+        self._expect_next(terms.input, bindings, moment, demand, before, driven)
+        self._record(ACTIVE, moment, terms, delivered_level(demand, terms.curve, driven), plan_fields)
+        if self.record is not None and outlook is not None:
+            self.record.write_plan(outlook, self.lookahead.reads)
         if self.record is not None:
             windows = device_windows(demand, before, driven)
             self.record.write_devices(
@@ -822,7 +847,7 @@ class ControlProcess:
         pinned = {device: known[device] for device in held if holdable_value(known.get(device))}
         return pinned_plan(plan, pinned, self.controller.last_step.curve, self.controller.driven)
 
-    def _record(self, state, moment, terms=None, delivered=None) -> None:
+    def _record(self, state, moment, terms=None, delivered=None, plan=None) -> None:
         """Write this cycle to the control's history, where there is one.
 
         Args:
@@ -830,10 +855,110 @@ class ControlProcess:
             moment (datetime.datetime or None): when the cycle began; now when None
             terms (StepTerms or None): the step's terms, for an active cycle
             delivered (float or None): the level the plan delivered, for an active cycle
+            plan (dict or None): what the plan contributes to the point, for a control with one
         """
         if self.record is None:
             return
-        self.record.write(state, terms, delivered, timestamp=self._stamp(moment))
+        self.record.write(state, terms, delivered, timestamp=self._stamp(moment), plan=plan)
+
+    def _expect_next(self, reading, bindings, moment, demand, before, driven) -> None:
+        """Keep what the model expects the reading to be when the next cycle begins.
+
+        **From what the devices were actually told to do over this window**, not from what the
+        plan chose: the PID's demand is not the plan's rung, so an expectation from the plan
+        would make ``prediction_error`` measure the loop not following the plan as well as the
+        model being wrong, and refitting would not remove that part. Stepped from this cycle's
+        reading and inputs over the window's own length, so the error is the model's alone.
+
+        Args:
+            reading (float): this cycle's reading
+            bindings (dict): this cycle's bindings
+            moment (datetime.datetime): when the cycle began
+            demand (tuple): the window's dwells, as commanded
+            before (dict): each device's state before the window
+            driven (dict): device name -> parameter, for the devices set to a value
+        """
+        model = None if self.lookahead is None else self.lookahead.model
+        seconds = sum(dwell.seconds for dwell in demand)
+        if model is None or seconds <= 0:
+            return
+        outputs = {}
+        for name, window in device_windows(demand, before, driven).items():
+            if window.seconds > 0:
+                outputs[name] = window.value if name in driven else window.on_seconds / window.seconds
+        try:
+            expected = model.step(reading, outputs, {name: bindings[name] for name in model.inputs}, seconds)
+        except KeyError:
+            # A device or input the model has a term for and this window did not give: no
+            # expectation rather than a wrong one, and no error recorded next cycle.
+            return
+        if math.isfinite(expected):
+            self._expected = (expected, moment.timestamp() + seconds)
+
+    def _plan(self, bindings, moment):
+        """Plan this cycle's setpoint, where the control has a plan.
+
+        **No plan never means no control.** Where one cannot be made - no usable model, no
+        stored forecast reaching far enough, InfluxDB unreachable for the forecasts, or planning
+        not finishing within :data:`PLANNING_SHARE` of the cycle - the control runs on its
+        ``pid.setpoint`` rule exactly as one without a plan does, records ``planned`` false, and
+        says why once, when the reason changes, and once when planning resumes.
+
+        The setpoint planned is the reading the plan expects at the next cycle, which the PID
+        then chases; the PID, the ladder and the transition minimums correct what the model gets
+        wrong. How far the model is wrong is recorded as ``prediction_error``, against what
+        :meth:`_expect_next` worked out after the last window.
+
+        Args:
+            bindings (dict): this cycle's bindings
+            moment (datetime.datetime): when the cycle began
+
+        Returns:
+            tuple: (planned setpoint or None, the fields for the cycle's point or None, the
+            Outlook or None)
+
+        Raises:
+            RuleEvaluationError: where ``pid.input`` cannot be evaluated, which fails the cycle
+                whether or not there is a plan
+        """
+        if self.lookahead is None:
+            return None, None, None
+        now = moment.timestamp()
+        reading = self.controller.reading(bindings)
+        fields = {}
+        if self._expected is not None:
+            expected, due = self._expected
+            if abs(now - due) <= self.cycle_seconds * PREDICTION_TOLERANCE:
+                fields["prediction_error"] = reading - expected
+        self._expected = None
+        try:
+            forecasts = stored_forecasts(
+                self._session, self.settings, self.lookahead, now, self.enabled, settings_file=self.settings_file
+            )
+            outlook = self.lookahead.outlook(
+                reading,
+                bindings,
+                now,
+                forecasts,
+                fallen_back=self._fallen_back,
+                deadline=time.monotonic() + self.cycle_seconds * PLANNING_SHARE,
+            )
+        except (PlanningError, SourceConnectionError) as exc:
+            # Tolerated, and said once per reason rather than every cycle: the control carries on
+            # under its setpoint rule, which is what it did before it had a plan.
+            self._problems.report(
+                "plan",
+                logging.WARNING,
+                "Control %r cannot plan, so its setpoint comes from pid.setpoint: %s",
+                self.name,
+                render_external(exc),
+            )
+            fields["planned"] = False
+            return None, fields, None
+        self._problems.cleared("plan", "Control %r is planning its setpoint again", self.name)
+        setpoint = outlook.predicted_at(now + self.cycle_seconds)
+        fields.update({"planned": True, "predicted": setpoint})
+        return setpoint, fields, outlook
 
     @staticmethod
     def _stamp(moment) -> int:

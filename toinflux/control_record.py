@@ -52,6 +52,11 @@ DEVICE_TAG = "device"
 #: The tag naming a driven device's parameter, so values on different scales stay apart.
 PARAMETER_TAG = "parameter"
 
+#: The measurement a control's plan is written to, one point per step, stamped at the step's
+#: start, which is in the future. Its own measurement, never ``control``: a future-stamped point
+#: there would be the newest, and every read of the present would take it for now.
+PLAN_MEASUREMENT = "control_plan"
+
 #: ``state`` for a cycle that ran the loop.
 ACTIVE = "active"
 
@@ -188,6 +193,25 @@ class ControlRecord(DataHandler):
             "not show here, and get_control_devices shows each device's holds and share. What was "
             "commanded, not confirmed; the device's own source shows whether it switched.",
         },
+        "planned": {
+            "kind": "state",
+            "description": "Whether the setpoint in force this cycle came from the control's plan (true) or its "
+            "pid.setpoint rule (false), where it has a plan section. False while the plan cannot be made - no "
+            "usable model, no stored forecast, or planning not finishing in time - and the log says why. "
+            "Absent for a control with no plan.",
+        },
+        "predicted": {
+            "kind": "gauge",
+            "description": "The reading the plan expects at the next cycle, in input's units, and the setpoint "
+            "the PID chases this cycle.",
+        },
+        "prediction_error": {
+            "kind": "gauge",
+            "description": "How far the model missed: this cycle's input minus what the model expected it to "
+            "be, stepped from the last cycle's input and inputs with what the devices were actually told to "
+            "do over the window. The model's error alone, whatever the plan chose. Drifting one way means "
+            "the model needs refitting. Written for a control with a plan and a model, planned or not.",
+        },
         "state": {
             "kind": "state",
             "description": "Whether the loop ran: 'active' where it did this cycle, 'fail_safe' where the "
@@ -212,7 +236,7 @@ class ControlRecord(DataHandler):
         super().__init__(RECORD_SOURCE, settings_file=settings_file, instance=instance)
         self._unwritable: set = set()
 
-    def write(self, state, terms=None, delivered=None, timestamp=None) -> None:
+    def write(self, state, terms=None, delivered=None, timestamp=None, plan=None) -> None:
         """Hand one cycle's point to the writer, which commits it and sends it.
 
         Returns without waiting on InfluxDB and never raises for an outage: the point is
@@ -224,12 +248,17 @@ class ControlRecord(DataHandler):
             terms (StepTerms or None): the step's terms, for an active point
             delivered (float or None): the level the window's plan delivers, for an active point
             timestamp (int or None): the cycle's own time, in epoch seconds
+            plan (dict or None): ``planned``, and where there was a plan ``predicted`` and, where
+                the last cycle predicted this one, ``prediction_error``; None for a control
+                without a plan
         """
         fields = {}
         if terms is not None:
             fields.update({name: float(getattr(terms, name)) for name in TERM_FIELDS})
             if delivered is not None:
                 fields["delivered"] = float(delivered)
+            for name, value in (plan or {}).items():
+                fields[name] = value if isinstance(value, bool) else float(value)
         fields["state"] = state
         # The control's name is the tag. Names are refused at the store if they could not be
         # one, so the escape cannot raise here.
@@ -277,6 +306,52 @@ class ControlRecord(DataHandler):
             fields["held"] = device in held
             self.influx_header = header + " "
             self.send_data(fields, timestamp=timestamp)
+
+    def write_plan(self, outlook, inputs) -> None:
+        """Hand a plan's steps to the writer, one point each, stamped at each step's start.
+
+        **A rewrite keeps any field the new point leaves out**, as InfluxDB merges a point into
+        one at the same series and time, so what the plan always has is always written; a limit
+        or an input the document stops having survives at the slots already written, until they
+        pass out of the horizon.
+
+        **Only the steps that start on a boundary.** The first step runs from now to the first
+        boundary, so its start moves with every cycle; the rest land on the same timestamps as
+        the last cycle's plan and overwrite it, so the measurement grows by a step's worth, not
+        a plan's worth, per step length. A past slot holds the last plan made for it.
+
+        Args:
+            outlook (Outlook): the plan and what it was made from
+            inputs (collections.abc.Iterable): the inputs the plan read ahead, whose values and
+                sources each point records as ``input_<name>`` and ``input_<name>_from``; each
+                is an identifier, because a rule or the model reads it
+        """
+        control = escape_key_or_tag_value(self.instance)
+        self.influx_header = f"{PLAN_MEASUREMENT},{RECORD_TAG}={control} "
+        steps = outlook.plan.steps
+        for index in range(1, len(steps)):
+            planned, before = steps[index], steps[index - 1]
+            step = planned.step
+            fields = {
+                "reading": float(before.reading),
+                "price": float(step.price),
+                "power": float(planned.option.power),
+            }
+            # Always written, -1 where the control may not act: a rewrite keeps any field the new
+            # point leaves out, so a rung written only where acting would survive at a slot a
+            # later plan found not acting.
+            fields["acting"] = planned.option.rung is not None
+            fields["rung"] = -1 if planned.option.rung is None else int(planned.option.rung)
+            for name, value in (("lower", step.lower), ("upper", step.upper)):
+                if value is not None:
+                    fields[name] = float(value)
+            # Prefixed, so an input named after one of the fields above cannot overwrite it.
+            for name in sorted(inputs):
+                origin = outlook.sources[index].get(name)
+                if origin is not None:
+                    fields[f"input_{name}"] = float(outlook.values[index][name])
+                    fields[f"input_{name}_from"] = origin
+            self.send_data(fields, timestamp=int(step.start))
 
 
 def log_record_destination(settings) -> None:

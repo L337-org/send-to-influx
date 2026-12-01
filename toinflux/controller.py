@@ -202,7 +202,23 @@ class Controller:
             time_fn=time_fn,
         )
 
-    def step(self, bindings, dt=None, frozen=frozenset(), states=None):
+    def reading(self, bindings):
+        """Return the controlled reading, ``pid.input`` evaluated with this cycle's bindings.
+
+        For a caller that needs it before stepping, such as a planner planning from it.
+
+        Args:
+            bindings (dict): name -> value for every input and parameter the rules read
+
+        Returns:
+            float: the reading
+
+        Raises:
+            RuleEvaluationError: where it could not be evaluated, or is not a finite number
+        """
+        return _finite(self._input_rule.evaluate(bindings), "pid.input")
+
+    def step(self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None):
         """Run one cycle and return how the window should be spent.
 
         Args:
@@ -213,6 +229,8 @@ class Controller:
                 the window may only use rungs that leave them where they are
             states (dict or None): device name to the state it is currently in, which is what
                 "leave them where they are" is measured against
+            setpoint (float or None): the setpoint a plan set, used in place of ``pid.setpoint``;
+                None to evaluate the rule
 
         Returns:
             tuple: Dwell, filling one cycle window
@@ -236,7 +254,10 @@ class Controller:
         # integral, the integral is nan from then on, and every later cycle returns nan
         # however good the data becomes. A control that fails safe for ever after one bad
         # rule evaluation is worse than one that skips a cycle.
-        setpoint = _finite(self._setpoint_rule.evaluate(bindings), "pid.setpoint")
+        if setpoint is None:
+            setpoint = _finite(self._setpoint_rule.evaluate(bindings), "pid.setpoint")
+        else:
+            setpoint = _finite(setpoint, "the planned setpoint")
         process_variable = _finite(self._input_rule.evaluate(bindings), "pid.input")
         # The setpoint as a name, for the slots evaluated after it. Its value rather than its
         # text, so a rule reading it cannot drift from the setpoint actually in force.

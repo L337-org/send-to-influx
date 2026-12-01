@@ -30,6 +30,7 @@ class CarbonIntensity(DataHandler):
         FORECAST_MAX_LEAD_HOURS (int): 47 - the forward forecast runs 48 hours.
         FORECAST_HEADER (str): forecasts go to ``carbonintensity_forecast``.
         FORECAST_UNITS (dict): the unit of the forecast base name ``intensity``.
+        FORECAST_OF (dict): ``intensity_actual`` is forecast as ``intensity``.
         MCP_DESCRIPTION (str): what this source advertises to an MCP client.
         MCP_FIELD_METADATA (dict): unit and aggregation kind for the two intensity
             fields; the ``gen_<fuel>`` fields carry none, and UNITS.md documents them.
@@ -50,6 +51,10 @@ class CarbonIntensity(DataHandler):
     FORECAST_HEADER = "carbonintensity_forecast,source=national_grid "
     # The forecast is of "intensity", which is not a live field of its own.
     FORECAST_UNITS = {"intensity": "gCO2/kWh"}
+    # The measured intensity is what the forecast forecasts, so a plan reading it ahead takes the
+    # forecast. Not `intensity_forecast`: that is the forecast for the current half-hour, read
+    # after the fact, and the lead-time forecasts already say more.
+    FORECAST_OF = {"intensity_actual": "intensity"}
 
     MCP_DESCRIPTION = "UK carbon intensity (actual/forecast gCO2/kWh) and the generation fuel mix."
     # Only the two intensity fields carry a unit here. The gen_<fuel>

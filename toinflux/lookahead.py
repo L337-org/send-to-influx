@@ -29,26 +29,26 @@ __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
 import datetime
+import math
 from dataclasses import dataclass
 
-from toinflux.controls import SETPOINT_NAME, is_clock_input, rule_names
+from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, is_clock_input, rule_names
 from toinflux.exceptions import ConfigError, ToolParamError
 from toinflux.gating import Gate, commands_for
 from toinflux.general import render_external
 from toinflux.influx import forecast_field_name, forecast_field_parts
 from toinflux.inputs import history_points, source_handler
-from toinflux.plant_model import PlantModel, rule_reads
+from toinflux.plant_model import INPUT_PREFIX, PlantModel, rule_reads
 from toinflux.planner import Option, PlanningError, Step, draw, forecast_reach, forecast_value, make_plan
 from toinflux.rules import RuleEvaluationError, RuleSyntaxError, parse_rule
 from toinflux.schedule import clock_reading, control_zone
-from toinflux.staging import build_ladder, cap_ladder
+from toinflux.staging import build_ladder
 
 #: The key a control document plans under.
 PLAN_KEY = "plan"
 
-#: The step length where a plan names none. Short against most plants' time constants, which is
-#: what a step must be to see a reading move within it, and a quarter of a half-hourly price slot.
-DEFAULT_STEP_MINUTES = 15
+#: The step length where a plan names none: see ``controls.DEFAULT_PLAN_STEP_MINUTES``.
+DEFAULT_STEP_MINUTES = DEFAULT_PLAN_STEP_MINUTES
 
 #: Where a value at a future step came from, as recorded: this cycle's reading, the clock, a
 #: stored forecast (with its lead time appended), or the input's fallback.
@@ -75,12 +75,37 @@ class Outlook:
         plan (Plan): the plan
         sources (tuple): per step, input name -> where its value came from: ``reading``,
             ``clock``, ``fallback``, or ``forecast <N>h``
+        values (tuple): per step, input name -> the value it was planned with, for the same
+            inputs as ``sources``
         horizon (float): unix seconds the horizon ends at
     """
 
     plan: object
     sources: tuple
+    values: tuple
     horizon: float
+
+    def predicted_at(self, moment):
+        """Return the reading the plan expects at a moment, between its steps' ends.
+
+        Linear between the predicted readings at the steps' ends, from the reading it was
+        planned from at its start; the planner steps the model in whole steps, so this is what
+        a moment within one is expected to read.
+
+        Args:
+            moment (float): unix seconds, within the plan
+
+        Returns:
+            float: the predicted reading
+        """
+        start, reading = self.plan.steps[0].step.start, self.plan.start
+        for planned in self.plan.steps:
+            end = planned.step.start + planned.step.seconds
+            if moment <= end:
+                share = (moment - start) / (end - start) if end > start else 1.0
+                return reading + max(0.0, min(1.0, share)) * (planned.reading - reading)
+            start, reading = end, planned.reading
+        return reading
 
 
 def _rfc3339(moment):
@@ -120,15 +145,13 @@ class Lookahead:
         horizon = plan.get("horizon_hours")
         self.horizon_seconds = None if horizon is None else _positive(horizon, "plan.horizon_hours") * 3600.0
         names = rule_names(document)
-        self.lower = _optional_rule(plan.get("lower"), names, "plan.lower")
-        self.upper = _optional_rule(plan.get("upper"), names, "plan.upper")
-        self.cost = _optional_rule(plan.get("cost"), names, "plan.cost") or parse_rule("0")
-        pid = document.get("pid") or {}
-        self.input_rule = parse_rule(str(pid.get("input")), allowed_names=names)
-        self.setpoint_rule = parse_rule(str(pid.get("setpoint")), allowed_names=names)
-        output = document.get("output") or {}
-        self.max_level = _optional_rule(output.get("max_level"), names + (SETPOINT_NAME,), "output.max_level")
-        self.ladder = build_ladder(output.get("stages") or [])
+        # The plan's own three slots and nothing else: the controlled reading comes from the
+        # caller, which has already evaluated `pid.input`, and `output.max_level` is a guard on
+        # the ladder in the present that the plan deliberately does not foresee.
+        self.lower = _rule(plan.get("lower"), names, "plan.lower")
+        self.upper = _rule(plan.get("upper"), names, "plan.upper")
+        self.cost = _rule(plan.get("cost"), names, "plan.cost")
+        self.ladder = build_ladder((document.get("output") or {}).get("stages") or [])
         self.devices = document.get("devices") or {}
         self.inputs = document.get("inputs") or {}
         self.gate = Gate(document)
@@ -141,39 +164,19 @@ class Lookahead:
             self.model_problem = None
         except ToolParamError as exc:
             self.model, self.model_problem = None, str(exc)
-        self.reads = self._inputs_read(names)
-        # Once, here: asked of the parser, which costs a parse per declared name.
-        self.cap_reads_setpoint = self.max_level is not None and SETPOINT_NAME in rule_reads(
-            self.max_level.source, names + (SETPOINT_NAME,)
-        )
+        self.reads = self._inputs_read()
 
-    def _inputs_read(self, names):
+    def _inputs_read(self):
         """Return the inputs a plan reads at future steps.
 
         The model's input terms, and every input a rule the plan evaluates ahead reads: the
-        limits, the cost, the gate's rules and the cap - and the setpoint rule, where the cap
-        reads the setpoint. An input nothing here reads is not asked for a future value, so it
-        neither shortens the horizon nor needs a fallback.
-
-        Args:
-            names (tuple): every name a rule may read
+        limits, the cost and the gate's rules. An input nothing here reads is not asked for a
+        future value, so it neither shortens the horizon nor needs a fallback.
 
         Returns:
             frozenset: input names
         """
-        read = set(self.model.inputs) if self.model is not None else set()
-        texts = [self.document.get(PLAN_KEY, {}).get(key) for key in ("lower", "upper", "cost")] + [
-            self.document.get("enable_when"),
-            (self.document.get("active_period") or {}).get("also_when"),
-        ]
-        max_level = (self.document.get("output") or {}).get("max_level")
-        texts.append(max_level)
-        if max_level is not None and SETPOINT_NAME in rule_reads(str(max_level), names + (SETPOINT_NAME,)):
-            texts.append((self.document.get("pid") or {}).get("setpoint"))
-        for text in texts:
-            if text is not None:
-                read |= rule_reads(str(text), names)
-        return frozenset(name for name in read if name in self.inputs)
+        return inputs_read(self.document, set(self.model.inputs) if self.model is not None else set())
 
     def forecast_inputs(self):
         """Return the inputs the plan reads that are not the clock, whose forecasts to look for.
@@ -219,10 +222,17 @@ class Lookahead:
             )
         return min(ends)
 
-    def outlook(self, bindings, now, forecasts, fallen_back=(), deadline=None, clock=None):
+    def outlook(self, reading, bindings, now, forecasts, fallen_back=(), deadline=None, clock=None):
         """Plan from this cycle's readings and the stored forecasts.
 
+        **Steps after the first start on fixed boundaries** - whole multiples of the step length
+        since the epoch - so the plan a cycle records lands on the same future timestamps as the
+        last one's and overwrites them, rather than adding a plan's worth of points every cycle.
+        The first step runs from now to the first boundary, so it is a full step only where now
+        is one.
+
         Args:
+            reading (float): the controlled reading now, ``pid.input`` as this cycle evaluated it
             bindings (dict): name -> value, as this cycle gathered them
             now (float): unix seconds, the start of this cycle
             forecasts (dict): from :func:`stored_forecasts`
@@ -240,29 +250,44 @@ class Lookahead:
         if self.model is None:
             raise PlanningError(f"the parameters hold no usable model: {self.model_problem}")
         end = self.horizon(forecasts, now)
-        count = int((end - now) // self.step_seconds)
-        if count < 1:
+        starts = self._starts(now, end)
+        if not starts:
             raise PlanningError(
                 f"the stored forecasts reach {max(0.0, end - now) / 60:.0f} minutes ahead, less than one "
                 f"{self.step_seconds / 60:g}-minute step"
             )
-        try:
-            reading = self.input_rule.evaluate(bindings)
-        except RuleEvaluationError as exc:
-            raise PlanningError(f"pid.input could not be evaluated: {render_external(exc)}") from exc
         fallen = set(fallen_back)
         present = {
             name: (FROM_FALLBACK if name in fallen else _present_source(spec)) for name, spec in self.inputs.items()
         }
-        steps, sources = [], []
-        for index in range(count):
-            start = now + index * self.step_seconds
+        steps, sources, used = [], [], []
+        for index, (start, seconds) in enumerate(starts):
             values, origin = (dict(bindings), present) if index == 0 else self._future_bindings(start, forecasts)
-            steps.append(self._step(start, values))
+            steps.append(self._step(start, seconds, values))
             sources.append(origin)
+            used.append({name: values[name] for name in origin if name in values})
         kwargs = {} if clock is None else {"clock": clock}
         plan = make_plan(self.model, reading, steps, deadline=deadline, **kwargs)
-        return Outlook(plan=plan, sources=tuple(sources), horizon=end)
+        return Outlook(plan=plan, sources=tuple(sources), values=tuple(used), horizon=end)
+
+    def _starts(self, now, end):
+        """Return each step's start and length, from now to the last whole step before the end.
+
+        Args:
+            now (float): unix seconds
+            end (float): unix seconds the horizon ends at
+
+        Returns:
+            list: ``(start, seconds)`` pairs; empty where not one whole step fits
+        """
+        step = self.step_seconds
+        boundary = (math.floor(now / step) + 1) * step
+        starts = [(now, boundary - now)] if boundary <= end else []
+        while boundary + step <= end:
+            starts.append((boundary, step))
+            boundary += step
+        # A plan needs at least one whole step: the first alone is short unless now is a boundary.
+        return starts if any(seconds == step for _, seconds in starts) else []
 
     def _future_bindings(self, start, forecasts):
         """Return the bindings a future step is planned with, and where each input's came from.
@@ -298,11 +323,12 @@ class Lookahead:
                 )
         return values, origin
 
-    def _step(self, start, values):
+    def _step(self, start, seconds, values):
         """Return one Step, evaluating the plan's rules and the gate with its bindings.
 
         Args:
             start (float): unix seconds the step begins
+            seconds (float): its length
             values (dict): name -> value for the step
 
         Returns:
@@ -316,34 +342,27 @@ class Lookahead:
         try:
             lower = None if self.lower is None else self.lower.evaluate(values)
             upper = None if self.upper is None else self.upper.evaluate(values)
-            price = self.cost.evaluate(values)
+            price = 0.0 if self.cost is None else self.cost.evaluate(values)
             acting = self.gate.would_act(values, moment)
-            options = self._rungs(values) if acting else (self._left_in(),)
+            options = self._rungs() if acting else (self._left_in(),)
         except RuleEvaluationError as exc:
             raise PlanningError(f"at {_rfc3339(start)}: {render_external(exc)}") from exc
         inputs = {name: values[name] for name in self.model.inputs}
-        return Step(start, self.step_seconds, inputs, lower, upper, price, options)
+        return Step(start, seconds, inputs, lower, upper, price, options)
 
-    def _rungs(self, values):
-        """Return the rungs open at a step: the ladder, under the cap where there is one.
+    def _rungs(self):
+        """Return the rungs open at a step where the control may act: the whole ladder.
 
-        Args:
-            values (dict): name -> value for the step
+        ``output.max_level`` is not applied: it stays a guard on the ladder in the present,
+        enforced by the controller, and a plan does not foresee it.
 
         Returns:
             tuple: Options
 
         Raises:
-            RuleEvaluationError: where the cap or the setpoint it reads cannot be evaluated
             PlanningError: where a device's draw cannot be read
         """
-        ladder = self.ladder
-        if self.max_level is not None:
-            later = (
-                {**values, SETPOINT_NAME: self.setpoint_rule.evaluate(values)} if self.cap_reads_setpoint else values
-            )
-            ladder = cap_ladder(ladder, self.max_level.evaluate(later))
-        return tuple(self._option(stage.declared, stage.states) for stage in ladder)
+        return tuple(self._option(stage.declared, stage.states) for stage in self.ladder)
 
     def _left_in(self):
         """Return the state the devices are left in while the control may not act.
@@ -388,6 +407,37 @@ class Lookahead:
         return Option(rung=rung, outputs=outputs, power=power)
 
 
+def inputs_read(document, model_inputs=None):
+    """Return the inputs a control's plan reads at future steps.
+
+    Shared by the plan and by validation, so what one asks for and what the other checks are
+    the same set.
+
+    Args:
+        document (dict): the control document
+        model_inputs (set or None): the inputs the model has terms for; read from the
+            document's ``model_input_<input>`` parameters where None
+
+    Returns:
+        frozenset: input names
+    """
+    inputs = document.get("inputs") or {}
+    names = rule_names(document)
+    if model_inputs is None:
+        parameters = document.get("parameters") or {}
+        model_inputs = {name for name in inputs if f"{INPUT_PREFIX}{name}" in parameters}
+    read = set(model_inputs)
+    plan = document.get(PLAN_KEY) or {}
+    texts = [plan.get(key) for key in ("lower", "upper", "cost")] + [
+        document.get("enable_when"),
+        (document.get("active_period") or {}).get("also_when"),
+    ]
+    for text in texts:
+        if isinstance(text, str):
+            read |= rule_reads(text, names)
+    return frozenset(name for name in read if name in inputs)
+
+
 def _present_source(spec):
     """Return where an input's value at the first step came from, where it did not fall back.
 
@@ -418,7 +468,7 @@ def _positive(value, where):
     return float(value)
 
 
-def _optional_rule(text, names, where):
+def _rule(text, names, where):
     """Parse a rule that may be absent.
 
     Args:
@@ -438,6 +488,38 @@ def _optional_rule(text, names, where):
         return parse_rule(str(text), allowed_names=names)
     except RuleSyntaxError as exc:
         raise ConfigError(f"{where}: {render_external(exc)}") from exc
+
+
+def forecast_of(handler, section, spec):
+    """Return what an input's future values are read from, or None where it has no forecast.
+
+    The one answer to "is this input forecast here", shared by the reads and by validation so
+    they cannot disagree. **No forecast for a ``difference`` input**: it reads a change between
+    two of its points, and a forecast series holds levels, where the change between two slots
+    is over a slot rather than a cycle. **Both of the source's lists are asked**, the lead times
+    first, because a source reports which fields it would forecast whether or not forecasting
+    is switched on. A live field may be forecast under another name, as carbon intensity's
+    measured ``intensity_actual`` is as ``intensity``: the source's ``FORECAST_OF`` says so.
+
+    Args:
+        handler (DataHandler or type): the source's handler, or its class
+        section (dict): the source's settings section
+        spec (dict): the input's declaration
+
+    Returns:
+        tuple or None: ``(base field, lead hours of the input's own field or 0, collected lead
+        hours)``, or None
+    """
+    field = spec.get("field")
+    # A field that is not a string is the structural check's to report; it names no forecast.
+    if spec.get("difference") is True or not isinstance(section, dict) or not isinstance(field, str):
+        return None
+    parts = forecast_field_parts(handler, field)
+    base, offset = (handler.FORECAST_OF.get(field, field), 0) if parts is None else parts
+    leads = handler.forecast_lead_hours_for(section)
+    if not leads or base not in handler.forecast_fields_for(section):
+        return None
+    return base, offset, leads
 
 
 def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=None):
@@ -469,20 +551,15 @@ def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=N
     for name in lookahead.forecast_inputs():
         spec = lookahead.inputs[name]
         if spec.get("difference") is True:
-            # A difference input reads a change between two of its points; a forecast series
-            # holds levels, and the change between two forecast slots is over a slot rather than
-            # a cycle, a different quantity. Left to its fallback rather than fed either.
             continue
-        source, field = spec["source"], spec["field"]
-        with source_handler(source, enabled, settings_file=settings_file, instance=spec.get("instance")) as handler:
-            parts = forecast_field_parts(handler, field)
-            base, offset = (field, 0) if parts is None else parts
+        with source_handler(
+            spec["source"], enabled, settings_file=settings_file, instance=spec.get("instance")
+        ) as handler:
             # The handler's own section, which is also what the reads resolve the database from.
-            # Both lists, because a source reports which fields it would forecast whether or not
-            # forecasting is switched on.
-            leads = handler.forecast_lead_hours()
-            if not leads or base not in handler.forecast_fields():
+            forecast = forecast_of(handler, handler.source_settings, spec)
+            if forecast is None:
                 continue
+            base, offset, leads = forecast
             series = {}
             for lead in leads:
                 points = history_points(
