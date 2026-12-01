@@ -93,6 +93,21 @@ class TestTheLoopControls:
         assert hot[-1][0] > 18.5, "a dew point of 30 should have lifted the setpoint well above target"
 
 
+class TestAPlannedLevel:
+    def test_it_replaces_the_demand_for_the_window(self):
+        """The PID still steps, so its demand is recorded, but the window is built from the
+        planned level: here a whole rung, so one dwell for the whole cycle."""
+        controller = Controller(_document())
+        window = controller.step({"inside": 10.0, "target": 18.0}, dt=CYCLE, level=750.0)
+        assert [(dwell.stage.level, dwell.seconds) for dwell in window] == [(750.0, controller.cycle_seconds)]
+        assert controller.last_step.demand != 750.0
+
+    def test_without_one_the_window_follows_the_demand(self):
+        controller = Controller(_document())
+        window = controller.step({"inside": 10.0, "target": 18.0}, dt=CYCLE)
+        assert {dwell.stage.level for dwell in window} != {750.0}
+
+
 class TestAntiWindup:
     def test_an_unreachable_setpoint_does_not_accumulate_an_unpayable_demand(self):
         """simple-pid clamps the integral to output_limits, and those are the ladder's own

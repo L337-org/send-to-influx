@@ -540,6 +540,31 @@ class Lookahead:
             self._acting = tuple(options)
         return self._acting
 
+    def level_to_leave(self, outlook):
+        """Return the level to command now, where the devices are about to be left as they are.
+
+        Where the step after the present one holds, the present step is the one that chose for
+        the stretch, and the devices must be at its rung when the control stops acting: the PID
+        does not know the stretch is coming, so its demand is not the plan's choice. A mix's
+        level lies between its two stages', as its share says.
+
+        Args:
+            outlook (Outlook): this cycle's plan
+
+        Returns:
+            float or None: the level, or None where the next step does not hold
+        """
+        steps = outlook.plan.steps
+        # Only a step whose devices are left unchanged holds, so nothing else need be asked.
+        if len(steps) < 2 or not steps[1].step.holds:
+            return None
+        rung = steps[0].option.rung
+        position = int(rung)
+        level = self.ladder[position].level
+        if rung != position:
+            level += (self.ladder[position + 1].level - level) * (rung - position)
+        return float(level)
+
     def _can_be_left(self, option):
         """Return whether the devices can be left running an option once the control stops acting.
 

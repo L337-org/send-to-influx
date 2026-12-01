@@ -2182,6 +2182,30 @@ class TestACycleWithAPlan:
         second = _fields(_recorded_points(influx)[1])
         assert float(second["prediction_error"]) == pytest.approx(float(second["input"]) - expected)
 
+    @pytest.mark.parametrize("end_state, heated", [("leave_unchanged", True), ("unenergised", False)])
+    def test_before_the_devices_are_left_unchanged_the_plan_s_rung_is_commanded(
+        self, state_directory, influx, bridge, caplog, end_state, heated
+    ):
+        """Five minutes before the window closes, with a PID that asks for nothing: where the
+        devices are then left as they are, they are put at the rung the plan chose for the
+        stretch, which against a floor of 18 from 16 is both heaters; where they are switched
+        off anyway, the PID's demand stands."""
+        document = _planning()
+        document["pid"].update({"kp": 0.0, "ki": 0.0})
+        document["active_period"] = {"from": "23:35", "to": "05:25", "end_state": end_state}
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.INFO):
+                process.cycle(dt=60, moment=NIGHT.replace(hour=5, minute=20), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        assert _fields(_recorded_points(influx)[0])["planned"] == "true"
+        assert bridge.energised() == {"far": heated, "near": heated}
+        assert ("the plan's choice for that stretch" in caplog.text) is heated
+
     def test_the_model_s_error_is_recorded_on_cycles_without_a_plan_too(self, state_directory, influx, monkeypatch):
         """Whether the model describes the plant does not depend on planning succeeding."""
 

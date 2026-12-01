@@ -615,6 +615,14 @@ are gathered and before the controller steps. This is what must not change and w
   (`Outlook.predicted_at(now + cycle_seconds)`), interpolated between the steps' ends, which the
   PID chases through `Controller.step(setpoint=...)`; `max_level`, which may read `setpoint`,
   reads that one.
+- **Before a stretch the devices are left unchanged through, the plan's rung is commanded.**
+  Where the step after the present one holds, `Lookahead.level_to_leave()` gives the level of the
+  rung the present step chose, and `Controller.step(level=...)` builds the window from it in place
+  of the PID's demand, through the same `plan_window()`, so a cap or a device's minimum constrains
+  it as it would the PID. The PID is still stepped, so its terms are recorded and it resumes from
+  where it was, and the cycle says at INFO that it overrode the demand. **Rejected: leaving it to
+  the PID**, which chases a setpoint and does not know the stretch is coming, so the devices
+  were left wherever its last window ended rather than at the rung the plan had costed.
 - **`prediction_error` is the model's error alone.** After each window `_expect_next()` steps the
   model from that cycle's reading and inputs with what the devices were actually told to do
   (`staging.device_windows()`), and the next cycle records its reading minus that, only where it
