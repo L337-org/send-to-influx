@@ -423,8 +423,9 @@ class PlanRecord(DataHandler):
         },
         "rung": {
             "kind": "state",
-            "description": "The planned stage's position in output.stages, counting from 0, or -1 where acting "
-            "is false.",
+            "description": "Where the plan runs on the ladder, its stages ordered by level and counted from 0. A "
+            "fraction is a mix of two neighbouring stages: 1.25 is a quarter of the step at the stage above 1. "
+            "It is -1 where acting is false.",
         },
     }
 

@@ -307,5 +307,5 @@ slots already written, because InfluxDB merges a point into one at the same time
 | `price` | - | The value of `plan.cost` at the step: the author's cost of a unit of power for an hour |
 | `power` | - | What the planned rung or state draws, in the unit the devices' `power` is given in |
 | `acting` | - | Whether the control may act at the step; where it may not, the devices are in their end state |
-| `rung` | - | The planned stage's position in `output.stages`, counting from 0, or -1 where `acting` is false |
+| `rung` | - | Where the plan runs on the ladder, its stages ordered by level and counted from 0: a fraction is a mix, so 1.25 is a quarter of the step at the stage above 1; -1 where `acting` is false |
 | `input_<name>`, `from_<name>` | - | Each input the plan read ahead: its value, and where it came from (`clock`, `fallback` or `forecast <N>h`) |

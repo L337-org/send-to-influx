@@ -486,8 +486,14 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   cheapest turns on a threshold between two grid readings, deep in the horizon. Only the first
   step is ever run before the plan is remade. `TestAgainstEveryPossiblePlan` holds the bound,
   and that it never breaches more than the best plan, against exhaustive search.
-- **One rung per step.** Time-proportioning between two rungs is the PID's job in the present;
-  planning mixes would multiply the options for a saving the next cycle's replan recovers.
+- **The options are whatever the caller offers**: the lookahead offers each rung and mixes of two
+  neighbouring rungs in quarters of a step. The planner knows no ladder.
+- **A step's options and price may depend on the reading at its start** (`Step.allowed`,
+  `Step.pricing`), for a gate, cap or cost that reads the controlled reading. The exact limit
+  check then opens each option only from the readings where it is allowed, found by `_where()`:
+  sampled at `REGION_SAMPLES` readings across what the plant can reach, each change of answer
+  refined by bisection. A region narrower than the sampling spacing can be missed; a rule that is
+  a single comparison has one boundary and is exact.
 - **Steps where the control may not act offer one option**, the state its devices are left in,
   costed like any other. That is how a plan learns to act before a window closes rather than
   planning output it will never be allowed to deliver.
@@ -539,22 +545,26 @@ parses only the plan's own three rule slots, which
   intensity's measured `intensity_actual` is forecast as `intensity`. `TestStoredForecasts`
   drives the real source classes rather than a stand-in, because that behaviour is the
   classes' own.
-- **A `difference` input takes its fallback ahead, never a forecast.** It reads a change
-  between two of its points; a forecast series holds levels, and the change between two slots
-  is over a slot rather than a cycle.
+- **A `difference` input whose field is forecast takes the forecast's change** over the source's
+  collection `interval` (`planner.forecast_change()`: the slope between the slot covering the
+  moment and its neighbour, times the span), because its own points are written that far apart.
 - **Only inputs the plan reads are asked for future values** (`inputs_read()`, shared with
   validation): the model's input terms, and every input read by `plan.lower`, `plan.upper`,
-  `plan.cost`, `enable_when` and `active_period.also_when`. An input nothing there reads neither
+  `plan.cost`, `enable_when`, `active_period.also_when` and `output.max_level`, and by
+  `pid.setpoint` where the cap reads the setpoint - less the input `pid.input` names, which the
+  plan predicts rather than reads. An input nothing there reads neither
   shortens the horizon nor needs a fallback. Which names a rule reads is asked of the parser, by
   `plant_model.rule_reads()`, shared with the fit.
-- **`output.max_level` is not part of the plan.** It stays a guard on the ladder in the present,
-  enforced by the controller, and every rung is offered at every step where the control may act.
-  **Rejected:** evaluating it ahead, because a cap that reads the controlled reading has no value
-  at a future step but the plan's own prediction, and the rung set would then depend on the
-  reading, which the exact limit check in the planner cannot allow for; and honouring it only
-  where it reads no controlled reading, a distinction the author would have to know to predict
-  what a plan does. Accepted: a cap that binds, on grid carbon say, can leave a plan relying on
-  output it does not get, and the PID corrects what it can.
+- **The gate and `output.max_level` are honoured at every step.** Rules that read nothing of the
+  controlled reading are worked out once per step; one that reads the input `pid.input` names is
+  worked out at each reading the plan considers, through the Step's `allowed` and `pricing`, with
+  the answer shared by every option at that reading. The cap is applied as `staging.cap_ladder()`
+  reads one: a rung above it is removed, and so is any mix that spends time on one. `max_level`
+  and `pid.setpoint` are the controller's parsed rules, handed to the lookahead, so neither slot is
+  parsed twice. **Rejected, and reversed:** leaving `max_level` out of the plan as a guard in the
+  present. It rested on the claim that a rule reading the controlled reading has no value ahead,
+  when the predicted reading is that value, and it lost a cap on grid carbon that a plan should
+  plan around.
 - **Steps after the first start on fixed boundaries**, multiples of the step length since the
   epoch, so each cycle's recorded plan overwrites the last at the same timestamps rather than
   adding a plan's worth of points every cycle. The first step runs from now to the first

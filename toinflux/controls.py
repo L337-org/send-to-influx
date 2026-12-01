@@ -190,8 +190,9 @@ CONTROL_KEY_HELP = {
         "in parameters and stored forecasts. lower and upper are rules on the reading, held at every "
         "step where the plant can; write them with the clock for the hours they matter. cost is a rule "
         "pricing a unit of power for an hour at each step. Without a usable model or stored "
-        "forecasts the control runs on pid.setpoint. output.max_level is not foreseen by a plan: "
-        "leave it unset, or use it only as a safety guard"
+        "forecasts the control runs on pid.setpoint. The gate and output.max_level are honoured at every "
+        "step; one that reads the input pid.input names is worked out at the reading the plan predicts, "
+        "and lower and upper may not read it"
     ),
 }
 
@@ -1522,6 +1523,53 @@ def validate_control_sources(document, settings=None):
     return errors
 
 
+def _check_rules_on_the_reading(document, plan, errors) -> None:
+    """Refuse a rule a plan cannot work out ahead because it reads the controlled reading.
+
+    The plan predicts the reading ``pid.input`` gives. A gate, a cap or a cost that reads the one
+    input ``pid.input`` names is worked out at the reading the plan predicts. A limit cannot
+    be: the plan keeps the reading within its limits by predicting it, so a limit that moved
+    with the reading would have no fixed place to keep it. And where ``pid.input`` combines
+    several inputs, none of them is the reading, so no rule the plan works out ahead may read
+    one.
+
+    Args:
+        document (dict): the control document
+        plan (dict): its plan section
+        errors (list): appended to with any problems found
+    """
+    from toinflux.lookahead import controlled_input, pid_inputs
+    from toinflux.plant_model import rule_reads
+
+    steered = pid_inputs(document)
+    if not steered:
+        return
+    names = rule_names(document)
+    period = document.get("active_period") if isinstance(document.get("active_period"), dict) else {}
+    for where, text in (("plan.lower", plan.get("lower")), ("plan.upper", plan.get("upper"))):
+        read = sorted(rule_reads(text, names) & steered) if isinstance(text, str) else []
+        if read:
+            errors.append(
+                f"{where}: reads {_render_names(read)}, which pid.input reads; the plan keeps the reading "
+                f"within its limits by predicting it, so a limit is a rule on everything else"
+            )
+    if controlled_input(document) is not None:
+        return
+    for where, text in (
+        ("plan.cost", plan.get("cost")),
+        ("enable_when", document.get("enable_when")),
+        ("active_period.also_when", period.get("also_when")),
+        ("output.max_level", (document.get("output") or {}).get("max_level")),
+    ):
+        read = sorted(rule_reads(text, names) & steered) if isinstance(text, str) else []
+        if read:
+            errors.append(
+                f"{where}: reads {_render_names(read)}, which pid.input combines into the reading; the plan "
+                f"predicts the reading, not the inputs it is made of, so it cannot work this rule out ahead. "
+                f"Have pid.input name a single input, or write the rule without it"
+            )
+
+
 def _check_plan_inputs(document, settings, errors) -> None:
     """Check that a plan has a value for every input it reads at future steps.
 
@@ -1554,11 +1602,7 @@ def _check_plan_inputs(document, settings, errors) -> None:
         if forecast_of(handler, settings.get(spec["source"].lower()), spec) is not None:
             forecast = True
         elif "fallback" not in spec:
-            why = (
-                "it reports a difference, which a forecast cannot give"
-                if spec.get("difference") is True
-                else f"{spec['source']!r} collects no forecast of {spec.get('field')!r} here"
-            )
+            why = f"{spec['source']!r} collects no forecast of {spec.get('field')!r} here"
             errors.append(
                 f"inputs[{name!r}]: the plan reads it at future steps, but {why} and it has no fallback; give it a "
                 f"fallback, or collect its forecast with {spec['source'].lower()}.forecast_hours"
@@ -1789,6 +1833,8 @@ def validate_control_rules(document):
         except RuleSyntaxError as exc:
             errors.append(f"{where}: {_setpoint_hint(text, names, where, reads_setpoint) or exc}")
     _check_no_fallback_steers(document, names, errors)
+    if isinstance(document.get("plan"), dict):
+        _check_rules_on_the_reading(document, document["plan"], errors)
     return errors
 
 

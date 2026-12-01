@@ -473,7 +473,7 @@ class ControlProcess:
         # The inputs this cycle used a fallback for, which a plan records as such.
         self._fallen_back = frozenset()
         # Built once: it parses the plan's rules, so a fault in one stops the control here.
-        self.lookahead = Lookahead(self.document) if self.document.get(PLAN_KEY) is not None else None
+        self.lookahead = Lookahead(self.document, self.controller) if self.document.get(PLAN_KEY) is not None else None
         # What the model expects the reading to be at the next cycle, given what the devices were
         # actually told to do over this one, and when for: (reading, unix seconds).
         self._expected = None

@@ -1896,6 +1896,8 @@ def a_planning_control(**plan):
     document = a_valid_control()
     document["plan"] = {"lower": "if(minute_of_day >= 1410 or minute_of_day < 480, dew + 3, 0)", "cost": "10", **plan}
     document["inputs"]["minute_of_day"] = {"source": "clock", "field": "minute_of_day"}
+    # The cap reads it, and the plan applies the cap ahead; no forecast of it is collected here.
+    document["inputs"]["grid_co2"]["fallback"] = 300
     document["parameters"].update({"model_constant": 0.0, "model_self": -1.0, "model_device_heater_far": 1.0})
     for spec in document["devices"].values():
         spec["power"] = 0.75
@@ -1968,6 +1970,27 @@ class TestThePlanSection:
         document = a_planning_control()
         document["active_period"]["end_state"] = "leave_unchanged"
         assert any("left unchanged" in error for error in validate_control_structure("c", document))
+
+
+class TestRulesOnTheReading:
+    def test_a_limit_that_reads_the_controlled_input_is_refused(self):
+        document = a_planning_control(upper="inside + 1")
+        errors = validate_control_rules(document)
+        assert any(error.startswith("plan.upper: reads 'inside', which pid.input reads") for error in errors)
+
+    def test_a_gate_cap_or_cost_on_the_controlled_input_is_accepted(self):
+        document = a_planning_control(cost="inside")
+        document["enable_when"] = "inside < 25"
+        document["output"]["max_level"] = "if(inside > 20, 0, 1500)"
+        assert validate_control_rules(document) == []
+
+    def test_where_pid_input_combines_inputs_no_rule_ahead_may_read_one(self):
+        document = a_planning_control()
+        document["inputs"]["inside_two"] = {"source": "hue", "field": "temperature_two", "instance": "bridge1"}
+        document["pid"]["input"] = "(inside + inside_two) / 2"
+        document["enable_when"] = "inside < 25"
+        errors = validate_control_rules(document)
+        assert any(error.startswith("enable_when: reads 'inside', which pid.input combines") for error in errors)
 
 
 class TestPower:
@@ -2052,10 +2075,12 @@ class TestWhatAPlanReadsAhead:
             document["inputs"][name]["fallback"] = 5
         assert _plan_errors(validate_control_sources(document, settings)) == []
 
-    def test_a_difference_input_needs_a_fallback_even_where_its_field_is_forecast(self):
+    def test_a_difference_input_whose_field_is_forecast_needs_no_fallback(self):
+        """It takes the forecast's change ahead."""
         document = a_planning_control()
         document["inputs"]["dew"]["difference"] = True
-        assert any("reports a difference" in error for error in validate_control_sources(document, FORECASTING))
+        errors = validate_control_sources(document, FORECASTING)
+        assert not any("inputs['dew']: the plan reads it" in error for error in errors)
 
     def test_with_nothing_forecast_horizon_hours_is_required(self):
         settings = {**FORECASTING, "openmeteo": {"latitude": 1, "longitude": 1}}
@@ -2064,10 +2089,20 @@ class TestWhatAPlanReadsAhead:
             document["inputs"][name]["fallback"] = 5
         assert any("plan.horizon_hours: is required" in error for error in validate_control_sources(document, settings))
 
-    def test_an_input_only_the_cap_reads_is_not_read_ahead(self):
-        """`grid_co2` is read by `output.max_level` alone, which the plan does not foresee."""
-        errors = validate_control_sources(a_planning_control(), FORECASTING)
-        assert not any("grid_co2" in error and "plan" in error for error in errors)
+    def test_an_input_only_the_cap_reads_is_read_ahead(self):
+        """`grid_co2` is read by `output.max_level` alone, and the plan applies the cap ahead."""
+        document = a_planning_control()
+        del document["inputs"]["grid_co2"]["fallback"]
+        errors = validate_control_sources(document, FORECASTING)
+        assert any("inputs['grid_co2']: the plan reads it at future steps" in error for error in errors)
+
+    def test_the_controlled_input_needs_no_value_ahead(self):
+        """The plan predicts it. A gate on it is worked out at the reading predicted, so a
+        control with one can be saved: before, it was asked for a fallback the loop refuses."""
+        document = a_planning_control()
+        document["enable_when"] = "inside < 25"
+        errors = validate_control("conservatory", document, FORECASTING)
+        assert not any("inputs['inside']" in error and ("plan" in error or "fallback" in error) for error in errors)
 
 
 class TestWhatIsSaidAboutAPlan:
