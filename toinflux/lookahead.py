@@ -28,12 +28,14 @@ __author__ = "Gavin Lucas"
 __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
+import dataclasses
 import datetime
+import functools
 import math
 from dataclasses import dataclass
 
 from toinflux.controller import Controller
-from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, SETPOINT_NAME, is_clock_input, rule_names
+from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, SETPOINT_NAME, is_clock_input, parameter_devices, rule_names
 from toinflux.exceptions import ConfigError, ToolParamError
 from toinflux.gating import Gate, commands_for
 from toinflux.general import render_external
@@ -189,10 +191,7 @@ class Lookahead:
         # gate, cap or cost that reads it is worked out at each reading the plan considers.
         self.controlled = controlled_input(document)
         reading_dependent = (lambda text: _reads_controlled(text, document)) if self.controlled else (lambda _: False)
-        period = document.get("active_period") or {}
-        self.gate_reads_reading = any(
-            reading_dependent(text) for text in (document.get("enable_when"), period.get("also_when"))
-        )
+        self.gate_reads_reading = gate_reads_reading(document)
         cap_reads_setpoint = self.max_level is not None and SETPOINT_NAME in rule_reads(
             self.max_level.source, names + (SETPOINT_NAME,)
         )
@@ -202,6 +201,9 @@ class Lookahead:
             or (cap_reads_setpoint and reading_dependent(self.setpoint_rule.source))
         )
         self.cost_reads_reading = self.cost is not None and reading_dependent(self.cost.source)
+        # Devices left as they are while the control may not act: the step before chooses for the
+        # stretch, which the planner models where the stretch is known in advance.
+        self.leaves_unchanged = commands_for(self.gate.closing_state(), self.devices) is None
         self._acting = None
 
     def _inputs_read(self):
@@ -304,6 +306,13 @@ class Lookahead:
             steps.append(self._step(start, seconds, values))
             sources.append(origin)
             used.append({name: values[name] for name in origin if name in values})
+        # The step that chooses for a stretch the devices are left in chooses only what can be left
+        # in place: a mix of two stages that switch something is time-shared within each cycle,
+        # so after the last one the devices sit at one stage or the other, never the mix.
+        for index in range(len(steps) - 1):
+            if steps[index + 1].holds and not steps[index].holds:
+                kept = tuple(option for option in steps[index].options if self._can_be_left(option))
+                steps[index] = dataclasses.replace(steps[index], options=kept)
         kwargs = {} if clock is None else {"clock": clock}
         plan = make_plan(self.model, reading, steps, deadline=deadline, **kwargs)
         return Outlook(plan=plan, sources=tuple(sources), values=tuple(used), horizon=end)
@@ -395,14 +404,37 @@ class Lookahead:
         pricing = None
         if self.cost_reads_reading:
             pricing = _guarded(lambda reading: self.cost.evaluate(self._at(values, reading)), when)
+        made = functools.partial(Step, start, seconds, inputs, lower, upper, price, pricing=pricing)
         if acting is False:
-            return Step(start, seconds, inputs, lower, upper, price, (self._left_in(),), pricing=pricing)
-        rungs = self._rungs()
+            if self.leaves_unchanged:
+                return made(self._rungs(), holds=True)
+            return made((self._left_in(),))
         if acting is True and not self.cap_reads_reading:
-            options = tuple(option for option in rungs if self._under(option, static_cap))
-            return Step(start, seconds, inputs, lower, upper, price, options, pricing=pricing)
-        options = rungs + ((self._left_in(),) if acting is None else ())
+            return made(tuple(option for option in self._rungs() if self._under(option, static_cap)))
+        return made(*self._open_by_reading(values, moment, when, acting, static_cap))
 
+    def _open_by_reading(self, values, moment, when, acting, static_cap):
+        """Return a step's options, and which are open from each reading, where that depends on it.
+
+        Args:
+            values (dict): the step's bindings
+            moment (datetime.datetime): when the step begins
+            when (str): the same, for messages
+            acting (bool or None): whether the control acts, or None where the gate reads the reading
+            static_cap (float or None): the cap, where it does not read the reading
+
+        Returns:
+            tuple: (options, ``allowed``), as a Step takes them
+
+        Raises:
+            PlanningError: where the devices are left unchanged and the gate reads the reading
+        """
+        if acting is None and self.leaves_unchanged:
+            raise PlanningError(
+                "the devices are left unchanged while the control may not act, and whether it acts depends on the "
+                "reading the plan predicts, so which steps hold what cannot be known in advance"
+            )
+        options = self._rungs() + ((self._left_in(),) if acting is None else ())
         # Whether the control acts and where the cap is, at a reading: worked out once per reading
         # and shared by every option asked about there, since the planner asks for each in turn.
         answers = {}
@@ -421,9 +453,7 @@ class Lookahead:
                 return not acts
             return acts and self._under(option, cap)
 
-        return Step(
-            start, seconds, inputs, lower, upper, price, options, allowed=_guarded(open_, when), pricing=pricing
-        )
+        return options, _guarded(open_, when)
 
     def _at(self, values, reading):
         """Return a step's bindings with the controlled input at a reading the plan considers.
@@ -510,8 +540,55 @@ class Lookahead:
             self._acting = tuple(options)
         return self._acting
 
+    def level_to_leave(self, outlook):
+        """Return the level to command now, where the devices are about to be left as they are.
+
+        Where the step after the present one holds, the present step is the one that chose for
+        the stretch, and the devices must be at its rung when the control stops acting: the PID
+        does not know the stretch is coming, so its demand is not the plan's choice. A mix's
+        level lies between its two stages', as its share says.
+
+        Args:
+            outlook (Outlook): this cycle's plan
+
+        Returns:
+            float or None: the level, or None where the next step does not hold
+        """
+        steps = outlook.plan.steps
+        # Only a step whose devices are left unchanged holds, so nothing else need be asked.
+        if len(steps) < 2 or not steps[1].step.holds:
+            return None
+        rung = steps[0].option.rung
+        position = int(rung)
+        level = self.ladder[position].level
+        if rung != position:
+            level += (self.ladder[position + 1].level - level) * (rung - position)
+        return float(level)
+
+    def _can_be_left(self, option):
+        """Return whether the devices can be left running an option once the control stops acting.
+
+        A whole rung can. A mix can only where every device that differs between its two stages
+        is driven, because a driven device holds one interpolated value across the window rather
+        than switching between the two.
+
+        Args:
+            option (Option): a rung, a mix, or the state the devices are left in
+
+        Returns:
+            bool: True where it can
+        """
+        if option.rung is None or option.rung == int(option.rung):
+            return True
+        position = int(option.rung)
+        below, above = dict(self.ladder[position].states), dict(self.ladder[position + 1].states)
+        driven = parameter_devices(self.devices)
+        return all(device in driven for device in below.keys() | above.keys() if below.get(device) != above.get(device))
+
     def _left_in(self):
-        """Return the state the devices are left in while the control may not act.
+        """Return the state the devices are put in while the control may not act.
+
+        Not called where they are left unchanged: those steps hold the step before's choice.
 
         Returns:
             Option: with ``rung`` None
@@ -626,6 +703,26 @@ def pid_inputs(document):
     return (
         {name for name in rule_reads(text, rule_names(document)) if name in inputs} if isinstance(text, str) else set()
     )
+
+
+def gate_reads_reading(document):
+    """Return whether the gate, ``enable_when`` or ``active_period.also_when``, reads the controlled reading.
+
+    One answer for validation and the running plan, so the two cannot disagree about which
+    documents can be planned.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        bool: True where either reads an input ``pid.input`` reads; False where ``pid.input`` does
+            not name one input, which validation refuses separately for a gate that reads it
+    """
+    if controlled_input(document) is None:
+        return False
+    period = document.get("active_period")
+    period = period if isinstance(period, dict) else {}
+    return any(_reads_controlled(text, document) for text in (document.get("enable_when"), period.get("also_when")))
 
 
 def _reads_controlled(text, document):

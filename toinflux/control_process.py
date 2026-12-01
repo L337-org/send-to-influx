@@ -728,8 +728,23 @@ class ControlProcess:
         # this window's changes against it.
         before = self.transitions.states()
         planned_setpoint, plan_fields, outlook = self._plan(bindings, moment)
+        level = None if outlook is None else self.lookahead.level_to_leave(outlook)
+        if level is not None:
+            # Said at INFO: the delivered level departs from the PID's demand here on purpose,
+            # and without this line the record shows only that it did.
+            logging.info(
+                "Control %r is about to leave its devices as they are, so it commands level %g, the plan's "
+                "choice for that stretch, in place of the PID's demand",
+                self.name,
+                level,
+            )
         demand = self.controller.step(
-            bindings, dt, frozen=frozenset(frozen - set(driven)), states=before, setpoint=planned_setpoint
+            bindings,
+            dt,
+            frozen=frozenset(frozen - set(driven)),
+            states=before,
+            setpoint=planned_setpoint,
+            level=level,
         )
         if self.controller.started_now:
             # Once per stretch of control, because it decides how the first hour goes and is

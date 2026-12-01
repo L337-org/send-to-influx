@@ -8,6 +8,7 @@ range reads from a stand-in handler and canned series.
 import contextlib
 import copy
 import datetime
+import types
 
 import pytest
 
@@ -278,10 +279,95 @@ class TestTheGate:
         assert outlook.plan.steps[0].option.rung is None
         assert outlook.plan.steps[0].option.power == 2.5
 
-    def test_devices_left_unchanged_cannot_be_planned(self):
-        document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "leave_unchanged"})
+    def test_devices_left_unchanged_hold_what_the_plan_left_them_at(self):
+        """Outside the window the devices stay as the last step inside it set them, and the
+        plan, knowing that, chooses what to leave them at: here enough heat to hold the floor
+        through the stretch where it may not act."""
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        outlook = Lookahead(document).outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW, outside_forecast(value=5.0))
+        steps = outlook.plan.steps
+        assert not steps[7].step.holds and steps[8].step.holds
+        assert all(planned.option is steps[7].option for planned in steps[8:])
+        assert steps[7].option.rung > 0, "left off, the room would fall through the floor"
+        assert outlook.plan.excursion == pytest.approx(0.0, abs=1e-6)
+
+    @pytest.mark.parametrize("floor", [5.5, 6.0, 7.0, 7.5])
+    def test_devices_that_switch_are_left_at_a_whole_rung_never_a_mix(self, floor):
+        """A mix of two stages that switch a heater is time-shared within each cycle, so once the
+        control stops acting the heater is on or off, never three quarters of the time."""
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        outlook = Lookahead(document).outlook(9.0, {**BINDINGS, "floor": floor}, NOW, outside_forecast(value=5.0))
+        steps = outlook.plan.steps
+        assert all(option.rung == int(option.rung) for option in steps[7].step.options)
+        assert steps[8].option.rung == int(steps[8].option.rung)
+        assert outlook.plan.excursion == pytest.approx(0.0, abs=1e-6)
+
+    def test_the_level_to_leave_is_commanded_only_where_the_next_step_holds(self):
+        """At 21:45 the step to 22:00 chooses for the stretch from 22:00, so its rung is commanded
+        now; at 20:00 the next step is still one the control acts in."""
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        lookahead = Lookahead(document)
+        bindings = {**BINDINGS, "floor": 6.0}
+        early = lookahead.outlook(9.0, bindings, NOW, outside_forecast(value=5.0))
+        assert lookahead.level_to_leave(early) is None
+        late = lookahead.outlook(9.0, bindings, NOW + 105 * 60, outside_forecast(value=5.0))
+        assert late.plan.steps[1].step.holds
+        rung = late.plan.steps[0].option.rung
+        assert rung > 0
+        assert lookahead.level_to_leave(late) == lookahead.ladder[int(rung)].level
+
+    def test_the_level_of_a_mix_lies_between_its_stages(self):
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["output"]["stages"][1]["level"] = 10
+        document["output"]["stages"][2]["level"] = 30
+        lookahead = Lookahead(document)
+        plan = types.SimpleNamespace(
+            steps=(
+                types.SimpleNamespace(option=types.SimpleNamespace(rung=1.25)),
+                types.SimpleNamespace(step=types.SimpleNamespace(holds=True)),
+            )
+        )
+        assert lookahead.level_to_leave(types.SimpleNamespace(plan=plan)) == pytest.approx(15.0)
+
+    def test_devices_put_in_an_end_state_are_not_commanded_a_level(self):
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "unenergised"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        lookahead = Lookahead(document)
+        late = lookahead.outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW + 105 * 60, outside_forecast(value=5.0))
+        assert lookahead.level_to_leave(late) is None
+
+    def test_a_mix_that_differs_only_in_a_driven_device_can_be_left(self):
+        """A driven device holds one interpolated value across the window, so a mix between two
+        stages that differ only in it is a state the devices can be left in; one that switches
+        a heater is not."""
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        document["devices"]["near"] = {
+            "source": "hue",
+            "device": "Lamp",
+            "parameter": "brightness_pct",
+            "power": {0: 0, 100: 0.04},
+        }
+        for stage, value in zip(document["output"]["stages"], (0, 50, 100)):
+            stage["set"]["near"] = value
+        outlook = Lookahead(document).outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW, outside_forecast(value=5.0))
+        rungs = sorted(option.rung for option in outlook.plan.steps[7].step.options)
+        assert rungs == [0.0, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+    def test_devices_left_unchanged_by_a_gate_on_the_reading_cannot_be_planned(self):
+        document = heating(enable_when="inside < 25", safe_state="leave_unchanged")
         with pytest.raises(PlanningError, match="left unchanged"):
-            Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
+            Lookahead(document).outlook(9.0, {**BINDINGS, "inside": 9.0}, NOW, outside_forecast())
+
+    def test_devices_left_unchanged_by_also_when_on_the_reading_cannot_be_planned(self):
+        document = heating(
+            active_period={"from": "20:00", "to": "22:00", "also_when": "inside < 5", "end_state": "leave_unchanged"}
+        )
+        with pytest.raises(PlanningError, match="left unchanged"):
+            Lookahead(document).outlook(9.0, {**BINDINGS, "inside": 9.0}, NOW, outside_forecast())
 
     def test_enable_when_is_read_with_each_steps_values(self):
         document = heating(enable_when="outside < 10")

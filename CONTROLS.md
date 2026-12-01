@@ -363,7 +363,8 @@ intervenes. That is the right trade for a pump and the wrong one for a heater, w
 were in. **It also removes the startup assertion**, which is what would otherwise clear the
 mess a crash left, so after a SIGKILL or a power cut the device stays where it was and
 nothing will correct it. The right trade for a light you do not want going out because a
-server rebooted, and the wrong one for a heater.
+server rebooted, and the wrong one for a heater. **With a plan, the plan decides what the
+devices are left at** when the control stops acting; see [Planning ahead](#planning-ahead).
 
 All three apply to `active_period.end_state` as well, so a control can hold a room at
 temperature overnight and leave its pump running when the window closes.
@@ -1424,6 +1425,20 @@ each, such as `{0: 0, 50: 0.018, 100: 0.04}`, read in a straight line between th
 draw, and the draw of the state the devices are left in while the control may not act, is the
 sum of its devices'. A value outside a driven device's table is refused rather than guessed.
 
+**Where the devices are left unchanged while the control may not act** (`end_state`, or
+`safe_state` where it has none, is `leave_unchanged`), a plan decides what they are left at.
+It chooses the rung for the last step before the control stops acting knowing that rung runs
+on, at its cost, until it acts again, so running a heater on through a night it cannot switch
+is weighed against the reading it keeps. **Through that last step the control commands the
+plan's rung in place of the PID's demand**, because the PID does not know the stretch is
+coming; the PID is still stepped and recorded, and picks up again when the control resumes. A
+cap or a device's `min_transition_seconds` still applies to that command. The rung is a whole
+one, or a mix only where the stages it mixes differ just in driven devices, since a mix that
+switches a device is time-shared within each cycle and is never what the devices are left at.
+The plan can do this only where it knows in advance which steps those are, so
+`leave_unchanged` with a gate that reads the input `pid.input` names is refused; a gate on the
+clock or a forecast is fine.
+
 **It needs a model.** The plan steps the model in `parameters` - `model_constant`, `model_self`,
 `model_device_<device>` and `model_input_<input>` - so fit one with `fit_control_model` first
 and save its coefficients. Until then the control runs on `pid.setpoint`, and saving it warns.
@@ -1585,8 +1600,9 @@ once, not the first, because fixing one typo per run is not a review. It checks 
   `sources:`, has a settings section on this machine, and, in `devices`, can actually switch
   a device on and off;
 * **the plan** - a limit to keep, a step no shorter than a cycle, a `power` for every device
-  covering every value it is set to, devices that are not left unchanged while the control may
-  not act, and a forecast, the clock or a fallback for every input it reads ahead.
+  covering every value it is set to, devices left unchanged while the control may not act only
+  where whether it acts does not read the controlled reading, and a forecast, the clock or a
+  fallback for every input it reads ahead.
 
 Left to a control's startup: whether the device exists on the bridge, and whether it has a
 capability a stage asks for. Those need the far end, and they fail that control only.

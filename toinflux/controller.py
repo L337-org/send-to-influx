@@ -236,7 +236,7 @@ class Controller:
         """
         return _finite(self._input_rule.evaluate(bindings), "pid.input")
 
-    def step(self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None):
+    def step(self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None, level=None):
         """Run one cycle and return how the window should be spent.
 
         Args:
@@ -249,6 +249,10 @@ class Controller:
                 "leave them where they are" is measured against
             setpoint (float or None): the setpoint a plan set, used in place of ``pid.setpoint``;
                 None to evaluate the rule
+            level (float or None): the level a plan commands for this window in place of the
+                PID's demand, where the devices are about to be left as they are; None to
+                follow the PID. The PID is still stepped, so its terms are recorded and it
+                resumes from where it was.
 
         Returns:
             tuple: Dwell, filling one cycle window
@@ -320,7 +324,10 @@ class Controller:
                 "the controller was stepped while it was held, so it has no demand to give - "
                 "call resume() before step() after a hold or a resume_from()"
             )
-        plan = plan_window(ladder, demand, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
+        # A planned level goes through the same window as a demand, so a cap or a device held by
+        # its minimum constrains it exactly as it would the PID.
+        commanded = demand if level is None else _finite(level, "the planned level")
+        plan = plan_window(ladder, commanded, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
         # After the plan, so a step that raised leaves the previous terms rather than terms for
         # a demand nothing acted on.
         self.last_step = StepTerms(
@@ -340,11 +347,12 @@ class Controller:
         # to one that was met until you can see which rung was chosen.
         if logging.getLogger().isEnabledFor(logging.DEBUG):
             logging.debug(
-                "input=%.3f setpoint=%.3f demand=%.1f (p=%.1f i=%.1f d=%.1f) plan=%s%s",
+                "input=%.3f setpoint=%.3f demand=%.1f (p=%.1f i=%.1f d=%.1f)%s plan=%s%s",
                 process_variable,
                 setpoint,
                 demand,
                 *self.pid.components,
+                "" if level is None else f" planned level={level:g}",
                 ", ".join(f"level {dwell.stage.level:g} for {dwell.seconds:.0f}s" for dwell in plan),
                 f", held={render_values(sorted(frozen))}" if frozen else "",
             )

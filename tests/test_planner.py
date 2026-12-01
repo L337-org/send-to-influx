@@ -192,7 +192,10 @@ def exhaustive(model, reading, horizon):
     best = None
     for sequence in itertools.product(*(step.options for step in horizon)):
         current, excursion, cost, open_ = reading, 0.0, 0.0, True
-        for step, option in zip(horizon, sequence):
+        for index, (step, option) in enumerate(zip(horizon, sequence)):
+            if step.holds and option is not sequence[index - 1]:
+                open_ = False
+                break
             if step.allowed is not None and not step.allowed(current, option):
                 open_ = False
                 break
@@ -339,6 +342,69 @@ class TestOptionsThatDependOnTheReading:
             assert plan.excursion <= excursion + 1e-6
             if excursion <= 1e-9:
                 holding += 1
+                assert plan.cost <= cost + max(abs(step.price) for step in horizon) * QUARTER / 3600.0 + 1e-9
+                exact += plan.cost <= cost + 1e-9
+        assert holding >= 10
+        assert exact >= 0.9 * holding
+
+
+class TestStepsThatHoldTheLastChoice:
+    """Where the control may not act and leaves its devices as they are, the last step it acts
+    in chooses for the whole stretch after it, knowing it will be held."""
+
+    @staticmethod
+    def window(acting, count, **limits):
+        """Return steps acting for the first ``acting`` and holding after."""
+        horizon = steps(count, 10.0, **limits)
+        return [Step(**{**vars(step), "holds": index >= acting}) for index, step in enumerate(horizon)]
+
+    def test_the_last_acting_step_chooses_what_the_stretch_after_it_runs(self):
+        horizon = self.window(4, 8, lower=6.0)
+        plan = make_plan(heater(), 6.5, horizon)
+        assert all(planned.option is plan.steps[3].option for planned in plan.steps[4:])
+        assert plan.steps[3].option is ON, "only heating left on keeps the floor through the stretch"
+        assert plan.excursion == pytest.approx(0.0, abs=1e-6)
+
+    def test_it_leaves_the_device_off_where_off_keeps_the_limits_more_cheaply(self):
+        horizon = self.window(4, 8, lower=2.0)
+        plan = make_plan(heater(), 9.0, horizon)
+        assert all(planned.option is OFF for planned in plan.steps[3:])
+
+    def test_a_limit_part_way_through_the_stretch_is_kept(self):
+        """A floor at the stretch's middle step only, none at its end: leaving the heater off is
+        cheaper and ends unconstrained, but falls through the floor on the way."""
+        horizon = self.window(4, 8)
+        horizon[5] = Step(**{**vars(horizon[5]), "lower": 6.0})
+        plan = make_plan(heater(), 6.5, horizon)
+        assert plan.steps[3].option is ON
+        assert plan.excursion == pytest.approx(0.0, abs=1e-6)
+        assert plan.excursion == pytest.approx(exhaustive(heater(), 6.5, horizon)[0], abs=1e-6)
+
+    def test_the_first_step_cannot_hold(self):
+        with pytest.raises(PlanningError, match="first step holds"):
+            make_plan(heater(), 5.0, [Step(**{**vars(step), "holds": True}) for step in steps(2, 1.0)])
+
+    @pytest.mark.parametrize("seed", [4, 5])
+    def test_against_every_possible_plan(self, seed):
+        rng = random.Random(seed)
+        holding, exact = 0, 0
+        for model, reading, horizon in TestAgainstEveryPossiblePlan().cases("band", count=40, seed=seed):
+            start = rng.randrange(2, 6)
+            length = rng.randrange(1, 4)
+            horizon = [
+                Step(**{**vars(step), "holds": start <= index < start + length}) for index, step in enumerate(horizon)
+            ]
+            plan = make_plan(model, reading, horizon)
+            for index, (step, planned) in enumerate(zip(horizon, plan.steps)):
+                if step.holds:
+                    assert planned.option is plan.steps[index - 1].option
+            excursion, cost = exhaustive(model, reading, horizon)
+            # Exact where the limits can be kept; where they cannot, the shortfall is minimised
+            # on the grid, so within a small share of the best.
+            assert plan.excursion <= excursion * 1.1 + 1e-6
+            if excursion <= 1e-9:
+                holding += 1
+                assert plan.excursion <= 1e-6
                 assert plan.cost <= cost + max(abs(step.price) for step in horizon) * QUARTER / 3600.0 + 1e-9
                 exact += plan.cost <= cost + 1e-9
         assert holding >= 10

@@ -1183,8 +1183,8 @@ def _check_plan(document, devices, errors) -> None:
 
     A plan needs each device's draw to cost a step, and something to plan towards: a limit on
     the reading. It plans in steps no shorter than a cycle, because the setpoint it sets is
-    followed for a cycle at a time. And it cannot plan a step where the devices are left
-    unchanged, because nothing says what they do then.
+    followed for a cycle at a time. Where the devices are left unchanged while the control may
+    not act, it needs to know in advance which steps those are.
 
     Args:
         document (dict): the control document
@@ -1232,7 +1232,12 @@ def _check_plan_step(document, plan, errors) -> None:
 
 
 def _check_plan_can_cost_the_closing_state(document, errors) -> None:
-    """Refuse a plan where the devices are left unchanged while the control may not act.
+    """Refuse a plan whose devices are left unchanged where it cannot know when that happens.
+
+    Left unchanged, the devices run whatever the plan last chose before the control stopped
+    acting, and the planner models that where the steps the control may not act at are known in
+    advance. Where the gate reads the controlled reading, they depend on the reading the plan
+    predicts, and which steps hold what cannot be known before choosing them.
 
     See :func:`_plan_closing_state` for which state that is, and when there is none.
 
@@ -1240,10 +1245,13 @@ def _check_plan_can_cost_the_closing_state(document, errors) -> None:
         document (dict): the control document
         errors (list): appended to with any problems found
     """
-    if _plan_closing_state(document) == SAFE_STATE_LEAVE_UNCHANGED:
+    from toinflux.lookahead import gate_reads_reading
+
+    if _plan_closing_state(document) == SAFE_STATE_LEAVE_UNCHANGED and gate_reads_reading(document):
         errors.append(
-            f"plan: cannot plan the steps where the control may not act, because its devices are left unchanged "
-            f"then and nothing says what they do; use {SAFE_STATE_UNENERGISED!r}, {SAFE_STATE_ENERGISED!r} or a value"
+            "plan: the devices are left unchanged while the control may not act, and whether it acts depends on "
+            "the reading pid.input gives, so a plan cannot know in advance which steps hold what; use "
+            f"{SAFE_STATE_UNENERGISED!r}, {SAFE_STATE_ENERGISED!r} or a value, or a gate on something else"
         )
 
 

@@ -1966,9 +1966,22 @@ class TestThePlanSection:
         document["safe_state"] = "leave_unchanged"
         assert not any("left unchanged" in error for error in validate_control_structure("c", document))
 
-    def test_devices_left_unchanged_cannot_be_planned(self):
+    def test_devices_left_unchanged_by_a_window_can_be_planned(self):
+        """The plan chooses what to leave them at, knowing the window's steps in advance."""
         document = a_planning_control()
         document["active_period"]["end_state"] = "leave_unchanged"
+        assert not any("left unchanged" in error for error in validate_control_structure("c", document))
+
+    def test_devices_left_unchanged_by_a_gate_on_the_reading_cannot_be_planned(self):
+        document = a_planning_control()
+        document["active_period"]["end_state"] = "leave_unchanged"
+        document["enable_when"] = "inside < 25"
+        assert any("left unchanged" in error for error in validate_control_structure("c", document))
+
+    def test_devices_left_unchanged_by_also_when_on_the_reading_cannot_be_planned(self):
+        document = a_planning_control()
+        document["active_period"]["end_state"] = "leave_unchanged"
+        document["active_period"]["also_when"] = "inside < 5"
         assert any("left unchanged" in error for error in validate_control_structure("c", document))
 
 
