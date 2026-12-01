@@ -498,6 +498,44 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
 - **Nothing from the MCP layer is imported**, so a control process can plan without the SDK:
   `tests/test_planner.py::TestTheModuleStandsAlone`.
 
+## The steps ahead (`toinflux/lookahead.py`)
+
+Builds the `Step` list `make_plan()` plans over from a control document, this cycle's bindings
+and the stored forecasts, and records where each future value came from. `Lookahead` is built
+once per process from the document; `stored_forecasts()` does the reads; `outlook()` plans.
+
+- **Three sources for an input at a future step, and no others.** A collected forecast of the
+  input's field, through `planner.forecast_value()`; the clock, exactly, through
+  `schedule.clock_reading()`; or the input's `fallback`. The first step is the present and takes
+  this cycle's bindings as gathered, so a reactive signal counts only for the step it was seen
+  in. An input the plan reads with none of the three is a `PlanningError` naming it.
+- **Only inputs the plan reads are asked for future values**: the model's input terms, and
+  every input read by `plan.lower`, `plan.upper`, `plan.cost`, `enable_when`,
+  `active_period.also_when` and `output.max_level` (and `pid.setpoint`, where the cap reads the
+  setpoint). An input nothing there reads neither shortens the horizon nor needs a fallback.
+  Which names a rule reads is asked of the parser, by `plant_model.rule_reads()`, shared with
+  the fit.
+- **An input naming a forecast field reads the base field's forecasts that lead time past each
+  step**: what it will read when the step arrives. Its series therefore reaches that much less
+  far, and the horizon accounts for it.
+- **The horizon is the soonest end among the forecast inputs the plan reads**, from what is
+  stored rather than what is configured, so a collector that has missed runs shortens it.
+  `plan.horizon_hours` caps it, and is the only bound where the plan reads no forecast.
+- **The gate is asked about every step** through `Gate.would_act()`, on a `Gate` of the
+  lookahead's own, which reports and consumes no edge and leaves `extended` as it was: asked of
+  the running gate, it would report edges that never happened. A step where the control would
+  not act offers one option, its closing state (`commands_for(gate.closing_state())`), costed
+  from what the devices draw there. **A closing state of `leave_unchanged` cannot be planned**,
+  since nothing says what the devices do, and is a `PlanningError`.
+- **A rung's draw is the sum of its devices'** `power`, through `planner.draw()`; a driven
+  device's value outside its table is a `PlanningError` naming the device.
+- **The cap is applied per step** with `staging.cap_ladder()`, the controller's own, with the
+  setpoint rule evaluated at that step where the cap reads it.
+- **Nothing is fetched.** Forecasts come from `inputs.history_points()`, the read the fit uses,
+  one range query per input and collected lead time from three hours before now, bounded at
+  `MAX_FORECAST_POINTS` and refused past it rather than truncated.
+- **Nothing from the MCP layer is imported:** `tests/test_lookahead.py::TestTheModuleStandsAlone`.
+
 ## The control rule language (`toinflux/rules.py`)
 
 A control's setpoint, cap and gate are expressions - hold the conservatory at the greater of the
