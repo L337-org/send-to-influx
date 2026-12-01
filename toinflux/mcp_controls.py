@@ -261,17 +261,18 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
         """Report what a running control has worked out: its PID's integral, and what each
         device was last commanded to and when.
 
-        `get_control` gives the document - what it was told to do. This gives what it has
-        since learned. Read it before concluding a
-        demand is misbehaving: an output falling while the input is still far from target is
-        usually the integral, which is invisible from outside.
+        Read it before concluding a demand is misbehaving: an output falling while the input
+        is off target is usually the integral, invisible from outside.
 
-        `matches_document` is false once the control has been edited, when that memory stops
-        meaning anything; `started_from` says what it began from. `held_by_minimum` names devices still inside their
-        `min_transition_seconds`, so they are being commanded what they already have.
+        `matches_document` is false once the control has been edited; `started_from` is what
+        the integral began from. `held_by_minimum` names devices inside their
+        `min_transition_seconds`, so commanded what they already have.
 
-        `history` says where its cycles are recorded: `query_history` with that `source` and
-        `instance` returns the input, setpoint, demand and PID terms over time.
+        `history` names where its cycles are recorded, for `query_history`.
+
+        `plan` (null without one): `planning`, and where false the `reason`, otherwise only in
+        the service log; since when, when it last planned and how far ahead, as epoch seconds.
+        Written each cycle it acts. No model: `fit_control_model`.
 
         Fails where there is no such control, naming it. Reads stored files and changes
         nothing. See `get_control` for the document and `list_controls` for what is running.
@@ -579,8 +580,53 @@ def _control_state_result(name, settings_file=None, supervisor=None):
     )
     driven = parameter_devices(declared)
     entry["held_by_minimum"] = sorted(held_by_minimum(held, driven, log.states()))
+    entry["plan"] = _plan_status(document, log.plan, now)
     entry["history"] = _history_of(name, settings_file)
     return entry
+
+
+#: The longest planner reason passed on. The process writes its own, but the file is
+#: hand-editable and what is read from it reaches a model.
+_MAX_PLAN_REASON = 1000
+
+
+def _plan_status(document, stored, now):
+    """Return what a control's planner last reported, for a control with a plan.
+
+    Each value is passed on only where it has the type the process writes, because the file is
+    hand-editable and the result reaches a model.
+
+    Args:
+        document (dict): the control document
+        stored (dict): the log's ``plan`` section, as written
+        now (float): epoch seconds now
+
+    Returns:
+        dict or None: the report, None for a control without a plan section
+    """
+    from toinflux.controller import document_digest
+    from toinflux.lookahead import PLAN_KEY
+    from toinflux.transitions import usable_number
+
+    if document.get(PLAN_KEY) is None:
+        return None
+
+    def moment(key):
+        value = stored.get(key)
+        return float(value) if usable_number(value) else None
+
+    planning = stored.get("planning")
+    reason = stored.get("reason")
+    return {
+        "planning": planning if isinstance(planning, bool) else None,
+        "reason": reason[:_MAX_PLAN_REASON] if isinstance(reason, str) else None,
+        "since": moment("since"),
+        "last_planned_at": moment("last_planned_at"),
+        "reaches": moment("reaches"),
+        "reported_at": moment("at"),
+        "age_seconds": _age(stored.get("at"), now),
+        "matches_document": stored.get("document") == document_digest(document),
+    }
 
 
 def _register_device_summary(server, settings, settings_file):
@@ -677,7 +723,7 @@ def _register_model_fit(server, settings, settings_file):
             Refuses, saying what is missing: `controls.db` unset, too few cycles that ran the
             loop, a device or input that never varied or moved in step with another, an input
             with no history. Raw cycles: `query_history`; device shares: `get_control_devices`.
-            Reads InfluxDB and changes nothing.
+            Apply with `save_control`. Reads InfluxDB and changes nothing.
             """
             return await anyio.to_thread.run_sync(
                 _fit_model_result, name, start, end, fields, extra_inputs, settings_file

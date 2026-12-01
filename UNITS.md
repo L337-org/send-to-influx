@@ -272,7 +272,8 @@ for tuning.
 
 | Field | Unit | Notes |
 |---|---|---|
-| `input`, `setpoint` | - | In whatever units the control's `pid.input` and `pid.setpoint` rules produce |
+| `input`, `setpoint` | - | In whatever units the control's `pid.input` and `pid.setpoint` rules produce; `setpoint` is the plan's where `planned` is true |
+| `rule_setpoint` | - | A control with a plan, on a planned cycle: what the `pid.setpoint` rule gave, in `input`'s units |
 | `demand`, `delivered` | - | On the control's own level scale, the `level` of its stages |
 | `p`, `i`, `d` | - | Each term's share of `demand`, on the same level scale; `i` is the integral |
 | `kp` | - | Levels per unit of input error |

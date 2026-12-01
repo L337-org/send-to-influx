@@ -30,7 +30,7 @@ import time
 import requests
 
 from toinflux.control_record import ACTIVE, FAIL_SAFE, ControlRecord, record_destination
-from toinflux.controller import Controller
+from toinflux.controller import Controller, document_digest
 from toinflux.controls import (
     DEFAULT_CYCLE_SECONDS,
     control_path,
@@ -477,6 +477,8 @@ class ControlProcess:
         # What the model expects the reading to be at the next cycle, given what the devices were
         # actually told to do over this one, and when for: (reading, unix seconds).
         self._expected = None
+        #: The planner's last report, in memory, so ``since`` carries from one cycle to the next.
+        self._plan_report = None
         # Whether the last cycle acted only because `active_period.also_when` held.
         self._extended = False
         self.guard = DeviceGuard(
@@ -996,11 +998,84 @@ class ControlProcess:
                 identity=without_moving_detail(_PLAN_MOVING.sub("#", reason)),
             )
             fields["planned"] = False
+            self._report_plan(now, reason=reason)
             return None, fields, None
         self._problems.cleared("plan", "Control %r is planning its setpoint again", self.name)
         setpoint = outlook.predicted_at(now + self.cycle_seconds)
         fields.update({"planned": True, "predicted": setpoint})
+        rule = self._rule_setpoint(bindings)
+        if rule is not None:
+            fields["rule_setpoint"] = rule
+        self._report_plan(now, reaches=outlook.horizon)
         return setpoint, fields, outlook
+
+    def _rule_setpoint(self, bindings):
+        """Return what ``pid.setpoint`` gives this cycle, to record beside the plan's setpoint.
+
+        Recorded only while the plan sets the setpoint, so the two can be compared; where the plan
+        does not, ``setpoint`` is already the rule's. A rule that cannot be evaluated here is no
+        reason to fail a cycle the plan has a setpoint for, so the field is left out and the
+        reason said, once while it persists: it is the setpoint the control falls back to.
+
+        Args:
+            bindings (dict): this cycle's bindings
+
+        Returns:
+            float or None: the rule's value, or None where it has none
+        """
+        try:
+            value = self.controller.setpoint_rule.evaluate(bindings)
+        except RuleEvaluationError as exc:
+            value, reason = None, render_external(exc)
+        else:
+            usable = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+            reason = None if usable else f"it gave {value!r}, not a finite number"
+        if reason is not None:
+            self._problems.report(
+                "rule_setpoint",
+                logging.WARNING,
+                "Control %r cannot evaluate pid.setpoint, the setpoint it falls back to without a plan, so "
+                "rule_setpoint is not recorded: %s",
+                self.name,
+                reason,
+                identity=without_moving_detail(reason),
+            )
+            return None
+        self._problems.cleared("rule_setpoint", "Control %r can evaluate pid.setpoint again", self.name)
+        return float(value)
+
+    def _report_plan(self, now, reason=None, reaches=None) -> None:
+        """Note whether the plan set this cycle's setpoint, and why not, where `get_control_state` reads it.
+
+        ``since`` is when the planner last started or stopped planning, or its reason for not
+        planning changed, while this process ran; a restart, which every edit to the document
+        causes, starts it again.
+
+        Args:
+            now (float): unix seconds, the start of this cycle
+            reason (str or None): why there is no plan, or None where there is one
+            reaches (float or None): unix seconds the plan reaches to, where there is one
+        """
+        planning = reason is None
+        identity = None if planning else without_moving_detail(_PLAN_MOVING.sub("#", reason))
+        previous = self._plan_report
+        if previous is None or (previous["planning"], previous["identity"]) != (planning, identity):
+            since = now
+        else:
+            since = previous["since"]
+        last = now if planning else (previous or {}).get("last_planned_at")
+        self._plan_report = {"planning": planning, "identity": identity, "since": since, "last_planned_at": last}
+        self.transitions.record_plan(
+            {
+                "planning": planning,
+                "reason": reason,
+                "since": since,
+                "last_planned_at": last,
+                "reaches": reaches,
+                "document": document_digest(self.document),
+            },
+            now=now,
+        )
 
     @staticmethod
     def _stamp(moment) -> int:

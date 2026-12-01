@@ -397,7 +397,7 @@ this is how it is wired and what must not change.
   read ahead is a pair of fields, `input_<name>` and `from_<name>`, prefixed so an input named
   `price` cannot overwrite the step's own, and by two prefixes rather than a suffix so no two
   inputs can make the same field; every such name is an identifier, because a rule or the model
-  reads it. The `control` point carries `planned`, `predicted` and
+  reads it. The `control` point carries `planned`, `predicted`, `rule_setpoint` and
   `prediction_error`, from the plan fields `ControlProcess._plan()` returns.
 
 ## The plant model (`toinflux/plant_model.py`)
@@ -611,6 +611,16 @@ are gathered and before the controller steps. This is what must not change and w
 - **Said through the process's `RepeatingProblem`**, under one key: once when planning stops,
   again when the reason changes, once when it resumes. Rejected: a text field holding the
   reason in the record, which would be a log kept in InfluxDB.
+- **And kept for `get_control_state`** by `_report_plan()`, every planned cycle, in the `plan`
+  section of the control's `TransitionLog` file: `planning`, `reason`, `since` (when the state
+  or its reason last changed, by the same identity the log line uses), `last_planned_at`,
+  `reaches` and the `document_digest()` it was written under. Nothing in the control reads it
+  back. The MCP tool passes each value on only where it has the type written, and cuts a long
+  reason, because the file is hand-editable and the result reaches a model.
+- **`rule_setpoint` records `pid.setpoint` on a planned cycle**, so the plan's setpoint can be
+  compared with the rule's. Only there: unplanned, `setpoint` is the rule's. A rule that cannot
+  be evaluated leaves the field out and is said once through the `RepeatingProblem`, rather than
+  failing a cycle the plan has a setpoint for.
 - **The planned setpoint is the reading the plan expects at the next cycle**
   (`Outlook.predicted_at(now + cycle_seconds)`), interpolated between the steps' ends, which the
   PID chases through `Controller.step(setpoint=...)`; only `pid.starting_output` reads that

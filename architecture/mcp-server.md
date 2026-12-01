@@ -321,7 +321,9 @@ names the `controls` source and the control as its instance where `controls.db` 
 setting where it is not. The record is written by the control processes, not collected, so it is
 absent from `sources:` and nothing else in a control's result would lead a caller to it; reading
 it is `query_history`'s job, which already carries the field meanings, so a second reader here
-would only be a second thing to keep in step.
+would only be a second thing to keep in step. **Its `plan` is the exception**: why a plan is not
+being made reaches no record, only the service log, so the control process keeps its planner's
+last report in its own state file for this tool to read (see runtime.md).
 
 **`get_control_devices` is registered only where `controls.db` is set**, since without the
 record every call could only refuse; the refusal stays for a settings file edited after

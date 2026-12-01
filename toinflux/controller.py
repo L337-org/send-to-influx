@@ -88,6 +88,22 @@ _LOOP_IRRELEVANT_KEYS = frozenset({"name", "enabled", "timezone", "enable_when",
 _LOOP_IRRELEVANT_AT = (("inputs", "max_age"), ("inputs", "fallback"), ("devices", "min_transition_seconds"))
 
 
+def document_digest(document):
+    """Return a short digest of a whole control document.
+
+    Unlike :attr:`Controller.fingerprint`, nothing is left out: it answers "is this still the
+    document that was running", for a report a control wrote about itself.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        str: a short digest, stable across processes and Python versions
+    """
+    material = json.dumps(document, sort_keys=True, default=str)
+    return hashlib.sha256(material.encode()).hexdigest()[:16]
+
+
 def _loop_material(document):
     """Return the document reduced to what the loop's memory is meaningful against.
 
@@ -203,7 +219,7 @@ class Controller:
 
     @property
     def setpoint_rule(self):
-        """Return the parsed ``pid.setpoint`` rule, for a planner working it out ahead.
+        """Return the parsed ``pid.setpoint`` rule, which a planned cycle records beside its own setpoint.
 
         Returns:
             Rule: the rule

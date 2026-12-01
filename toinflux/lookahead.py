@@ -151,8 +151,8 @@ class Lookahead:
         Args:
             document (dict): the control document, with a ``plan`` section
             controller (Controller or None): the control's own controller, whose parsed
-                ``pid.setpoint`` and ``output.max_level`` the plan works out ahead; one is built
-                from the document where None
+                ``output.max_level`` the plan works out ahead; one is built from the document
+                where None
 
         Raises:
             ConfigError: where the plan section is not a mapping, its step or horizon is not a
@@ -166,13 +166,13 @@ class Lookahead:
         horizon = plan.get("horizon_hours")
         self.horizon_seconds = None if horizon is None else _positive(horizon, "plan.horizon_hours") * 3600.0
         names = rule_names(document)
-        # The plan's own three slots. `pid.setpoint` and `output.max_level` are the controller's,
-        # parsed once there and worked out ahead here, so no rule slot is parsed twice.
+        # The plan's own three slots. `output.max_level` is the controller's, parsed once there and
+        # worked out ahead here, so no rule slot is parsed twice.
         self.lower = _rule(plan.get("lower"), names, "plan.lower")
         self.upper = _rule(plan.get("upper"), names, "plan.upper")
         self.cost = _rule(plan.get("cost"), names, "plan.cost")
         controller = controller or Controller(document)
-        self.setpoint_rule, self.max_level = controller.setpoint_rule, controller.max_level_rule
+        self.max_level = controller.max_level_rule
         self.ladder = build_ladder((document.get("output") or {}).get("stages") or [])
         self.devices = document.get("devices") or {}
         self.inputs = document.get("inputs") or {}

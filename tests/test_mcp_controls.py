@@ -1313,6 +1313,70 @@ class TestReportingWhatAControlHasWorkedOut:
         assert result["loop"] is not None, "the loop half was dropped entirely"
         assert result["loop"]["age_seconds"] is None, "an unusable moment was given an age"
 
+    def test_a_control_without_a_plan_reports_no_plan(self, state_directory):
+        state_directory.write_control(conservatory())
+        assert _control_state_result("conservatory", state_directory.settings_file)["plan"] is None
+
+    def _planning(self, state_directory):
+        document = conservatory()
+        document["plan"] = {"lower": "target"}
+        for device in document["devices"].values():
+            device["power"] = 1.0
+        state_directory.write_control(document)
+        return document
+
+    def test_what_the_planner_last_reported_is_passed_on(self, state_directory):
+        """The reason a plan is not being made otherwise reaches only the service log."""
+        from toinflux.controller import document_digest
+
+        document = self._planning(state_directory)
+        log = TransitionLog("conservatory", state_directory.settings_file)
+        report = {
+            "planning": False,
+            "reason": "the parameters hold no usable model",
+            "since": 1000.0,
+            "last_planned_at": 900.0,
+            "reaches": None,
+            "document": document_digest(document),
+        }
+        log.record_plan(report, now=1060.0)
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert {key: plan[key] for key in ("planning", "reason", "since", "last_planned_at", "reaches")} == {
+            key: report[key] for key in ("planning", "reason", "since", "last_planned_at", "reaches")
+        }
+        assert plan["reported_at"] == 1060.0 and plan["age_seconds"] > 0
+        assert plan["matches_document"] is True
+
+        document["plan"]["lower"] = "target + 1"
+        state_directory.write_control(document)
+        assert _control_state_result("conservatory", state_directory.settings_file)["plan"]["matches_document"] is False
+
+    def test_a_planner_that_has_not_reported_yet_says_nothing_it_does_not_know(self, state_directory):
+        self._planning(state_directory)
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert plan["planning"] is None and plan["reason"] is None and plan["reported_at"] is None
+        assert plan["matches_document"] is False
+
+    def test_a_hand_edited_report_passes_on_only_what_has_the_right_type(self, state_directory):
+        self._planning(state_directory)
+        path = transition_path("conservatory", state_directory.settings_file)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        stored = {"planning": "yes", "reason": ["x"], "since": True, "reaches": "later", "at": "now"}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"plan": stored}, handle)
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert all(
+            plan[key] is None for key in ("planning", "reason", "since", "reaches", "reported_at", "age_seconds")
+        )
+
+    def test_a_long_reason_is_cut_short(self, state_directory):
+        from toinflux.mcp_controls import _MAX_PLAN_REASON
+
+        self._planning(state_directory)
+        TransitionLog("conservatory", state_directory.settings_file).record_plan({"reason": "x" * 5000})
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert len(plan["reason"]) == _MAX_PLAN_REASON
+
     def test_a_control_that_has_never_run_reports_no_loop(self, state_directory):
         state_directory.write_control(conservatory())
         result = _control_state_result("conservatory", state_directory.settings_file)
