@@ -1992,9 +1992,7 @@ class TestRulesOnTheReading:
         document["pid"]["setpoint"] = "max(18, inside_two)"
         document["output"]["max_level"] = "if(setpoint > 20, 750, 1500)"
         errors = validate_control_rules(document)
-        assert any(
-            error.startswith("pid.setpoint, which output.max_level reads, reads 'inside_two'") for error in errors
-        )
+        assert any(error.startswith("pid.setpoint (output.max_level reads it): reads 'inside_two'") for error in errors)
 
     def test_where_pid_input_combines_inputs_no_rule_ahead_may_read_one(self):
         document = a_planning_control()
