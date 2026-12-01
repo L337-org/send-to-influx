@@ -246,6 +246,86 @@ class TestRecoveringKnownValues:
         assert [rung["level"] for rung in rungs] == [0, 500, 1000]
         assert [rung["rate"] for rung in rungs] == pytest.approx([0.0, 1.0, 3.0], rel=TOLERANCE, abs=0.01)
 
+    def test_each_rung_suggests_the_level_its_rate_implies(self):
+        """Far adds 1 and near 2 to the rate, so a third of the heat is at the 500 rung: the
+        lowest and highest keep their levels and the middle one is suggested at a third."""
+        rungs = self._fit_far_and_near({"far": 1.0, "near": 2.0}, [(0, {}), (500, {"far"}), (1000, {"far", "near"})])
+        assert [rung["suggested_level"] for rung in rungs] == pytest.approx([0, 1000 / 3, 1000], rel=0.02, abs=5)
+        assert [rung["order_differs"] for rung in rungs] == [False, False, False]
+
+    def test_a_ladder_in_the_wrong_order_is_marked(self):
+        """Near, declared above far, warms half as fast: both are marked, and the suggestions
+        put them the other way round."""
+        rungs = self._fit_far_and_near(
+            {"far": 2.0, "near": 1.0}, [(0, {}), (500, {"far"}), (750, {"near"}), (1000, {"far", "near"})]
+        )
+        far, near = rungs[1], rungs[2]
+        assert far["suggested_level"] > near["suggested_level"]
+        assert far["order_differs"] and near["order_differs"]
+        assert not rungs[0]["order_differs"] and not rungs[3]["order_differs"]
+
+    def test_of_two_lowest_rungs_the_earliest_declared_keeps_its_level(self):
+        """It is the one a level command lands on, so it is the end the scale is pinned to."""
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 1.0}, [(0, {}), (0, {"near"}), (1000, {"far", "near"})])
+        assert rungs[0]["suggested_level"] == 0
+        assert rungs[1]["suggested_level"] == pytest.approx(1000 / 3, rel=0.02)
+
+    def test_of_two_highest_rungs_the_earliest_declared_keeps_its_level(self):
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 1.0}, [(0, {}), (1000, {"far"}), (1000, {"far", "near"})])
+        assert rungs[1]["suggested_level"] == 1000
+        assert rungs[2]["suggested_level"] == pytest.approx(1500, rel=0.02)
+
+    def test_a_cooling_plant_maps_its_falling_rates_the_same_way(self):
+        rungs = self._fit_far_and_near({"far": -1.0, "near": -2.0}, [(0, {}), (500, {"far"}), (1000, {"far", "near"})])
+        assert [rung["suggested_level"] for rung in rungs] == pytest.approx([0, 1000 / 3, 1000], rel=0.02, abs=5)
+
+    def test_a_rung_whose_device_has_no_evidence_gets_no_suggestion(self):
+        """Near does nothing, so nothing can be said about a rung that has only near on; the
+        others, whose devices do have evidence, still get theirs."""
+        # Evidence is two standard errors, so a device that does nothing shows some about one fit
+        # in twenty: the seed is pinned to one where it does not, which the test checks by failing.
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 0.0}, [(0, {}), (500, {"near"}), (1000, {"far"})], seed=2)
+        assert rungs[1]["no_suggestion"] == "'near' has no evidence"
+        assert "suggested_level" not in rungs[1]
+        assert rungs[2]["suggested_level"] == 1000
+
+    def test_with_no_evidence_at_an_end_there_is_no_scale(self):
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 0.0}, [(0, {}), (500, {"far"}), (1000, {"near"})], seed=2)
+        assert all("on the lowest or highest rung has no evidence" in rung["no_suggestion"] for rung in rungs)
+
+    @pytest.mark.parametrize(
+        "stages, reason",
+        [
+            ([(500, {"far"}), (500, {"near"})], "one level"),
+            ([(0, {"far"}), (500, {"near"}), (1000, {"far"})], "within two standard errors"),
+        ],
+        ids=["one-level", "equal-ends"],
+    )
+    def test_a_ladder_with_no_scale_gets_no_suggestions(self, stages, reason):
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 1.0}, stages)
+        assert all(reason in rung["no_suggestion"] for rung in rungs)
+
+    @pytest.mark.parametrize("seed", [1, 2, 3])
+    def test_ends_that_cannot_be_told_apart_give_no_scale(self, seed):
+        """Far and near add the same, so ends of far alone and near alone differ only by noise,
+        though each device has evidence: dividing by that would suggest levels anywhere."""
+        rungs = self._fit_far_and_near(
+            {"far": 1.0, "near": 1.0}, [(0, {"far"}), (500, {"far", "near"}), (1000, {"near"})], seed=seed
+        )
+        assert all("within two standard errors" in rung["no_suggestion"] for rung in rungs)
+
+    def _fit_far_and_near(self, gains, ladder, seed=1):
+        truth = PlantModel(constant=0.0, self_rate=-0.2, devices=gains, inputs={})
+        samples = simulate(
+            truth,
+            1500,
+            lambda k, reading, rng: {"far": float(rng.random() < 0.5), "near": float(rng.random() < 0.5)},
+            lambda k, rng: {},
+            seed=seed,
+        )
+        stages = [{"level": level, "set": {name: name in on for name in ("far", "near")}} for level, on in ladder]
+        return fit(samples, ["far", "near"], [], stages=stages)["rungs"]
+
     def test_a_driven_device_is_fitted_per_unit_of_its_value(self):
         truth = PlantModel(constant=0.0, self_rate=-0.3, devices={"lamp": 0.02}, inputs={})
         samples = simulate(truth, 1500, lambda k, reading, rng: {"lamp": rng.uniform(0, 100)}, lambda k, rng: {})

@@ -1306,7 +1306,10 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
     using the recorded outputs and inputs, with `free_run_error_no_change` and
     `longest_free_run_hours`. This is the planner's question - where will the reading be in a
     few hours - and the one to judge a model by: a one-step error is small on any slow plant.
-* **`rungs`**: each rung's `level` and its devices' combined effect on the rate.
+* **`rungs`**, one per stage in declared order: its `level`, its devices' combined effect on the
+  `rate`, and the level that rate suggests - `suggested_level`, with `order_differs` where the
+  stage is declared below another that it measures above, or the other way about - or
+  `no_suggestion` saying why there is none.
 * **`samples`**, **`skipped`**, **`inputs`**: how many steps were fitted and held out, why
   others were left out, and what each fitted input read.
 * **`apply_with`**: `save_control`, where `controls.mcp_write` offers it.
@@ -1322,6 +1325,16 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
   temperature that cools a room as it rises, is a fit to something else that moved with it -
   two devices switched together, a sunny afternoon that is also a warm one. Fit a period where
   they varied apart.
+* **`suggested_level` maps the measured rates onto your own scale**, keeping the lowest and
+  highest declared levels where they are: a stage whose rate is 70% of the way from the lowest
+  stage's to the highest's is suggested 70% of the way between their levels. The PID and a plan
+  both treat a level as how much a stage does, so levels far from these have the loop
+  proportioning between stages on a false premise. `order_differs` means the order is wrong as
+  well as the spacing: the near heater, say, declared above the far one and warming less. There is
+  no suggestion for a stage with a device that has no `evidence`, and none at all where the ladder
+  has one level, or a device on its lowest or highest stage has no evidence, or the rates of those
+  two differ by no more than two standard errors, since a scale that is mostly noise suggests
+  levels anywhere. Nothing is changed: edit the ladder if you agree.
 * **Plants change with the seasons.** Fit again from recent history rather than trusting last
   winter's numbers in summer.
 
@@ -1619,7 +1632,7 @@ database directly:
    control acts, so its `age_seconds` grows outside the active period.
 2. **`fit_control_model`**, offered where `controls.db` is set - where there is no usable model,
    or `prediction_error` drifts, fit one from the recorded cycles. Its `parameters` go in the document's `parameters`, and its
-   `rungs` give each stage's measured rate.
+   `rungs` give each stage's measured rate and the level it suggests.
 3. **`save_control`**, offered with `controls.mcp_write` - write the parameters, or a changed
    ladder or limits. The control
    restarts on the new document; nothing is applied without it.
