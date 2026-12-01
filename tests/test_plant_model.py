@@ -308,7 +308,7 @@ class TestRecoveringKnownValues:
     @pytest.mark.parametrize("seed", [1, 2, 3])
     def test_ends_that_cannot_be_told_apart_give_no_scale(self, seed):
         """Far and near add the same, so ends of far alone and near alone differ only by noise,
-        though each device has evidence: dividing by that suggested the middle rung at -53065."""
+        though each device has evidence: dividing by that would suggest levels anywhere."""
         rungs = self._fit_far_and_near(
             {"far": 1.0, "near": 1.0}, [(0, {"far"}), (500, {"far", "near"}), (1000, {"near"})], seed=seed
         )

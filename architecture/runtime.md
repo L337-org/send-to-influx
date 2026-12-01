@@ -425,8 +425,7 @@ plant", has the formula and what each value means; the MCP tool is `fit_control_
   coefficient indistinguishable from zero says nothing. **And only where the ends' rates differ
   by more than two standard errors**, from the coefficients' covariance (`_sum_error()`), not
   their separate errors, since they are correlated: two ends of different devices that do much
-  the same each pass `evidence`, and dividing by the noise between them suggested a middle rung
-  at -53065. Information only; nothing applies it.
+  the same each pass `evidence`, and dividing by the noise between them suggests levels anywhere. Information only; nothing applies it.
   Rejected: leaving the arithmetic to each client, which would each have to rediscover the
   scaling and the evidence rule; and a field in InfluxDB, since a fit is asked for, not run.
 - **Least squares by Householder QR in pure Python.** The reading and the constant are nearly
