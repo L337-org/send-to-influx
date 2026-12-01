@@ -57,6 +57,14 @@ PARAMETER_TAG = "parameter"
 #: there would be the newest, and every read of the present would take it for now.
 PLAN_MEASUREMENT = "control_plan"
 
+#: The name the MCP read tools know the plans by: read-only, offered wherever the history is.
+PLAN_SOURCE = "controls_plan"
+
+#: Each input a plan reads ahead is recorded as ``input_<name>``, and where its value came from
+#: as ``input_<name>_from``.
+INPUT_FIELD_PREFIX = "input_"
+INPUT_SOURCE_SUFFIX = "_from"
+
 #: ``state`` for a cycle that ran the loop.
 ACTIVE = "active"
 
@@ -349,9 +357,140 @@ class ControlRecord(DataHandler):
             for name in sorted(inputs):
                 origin = outlook.sources[index].get(name)
                 if origin is not None:
-                    fields[f"input_{name}"] = float(outlook.values[index][name])
-                    fields[f"input_{name}_from"] = origin
+                    fields[f"{INPUT_FIELD_PREFIX}{name}"] = float(outlook.values[index][name])
+                    fields[f"{INPUT_FIELD_PREFIX}{name}{INPUT_SOURCE_SUFFIX}"] = origin
             self.send_data(fields, timestamp=int(step.start))
+
+
+class PlanRecord(DataHandler):
+    """Describes the controls' plans to the MCP read tools, as a source of their own.
+
+    Read-only, and built on the ``controls`` section, so it reads the database the plans were
+    written to. **Its newest points are in the future**, stamped at the time each step is for,
+    so the current-state read refuses it as it refuses a forecast; history reads work, and
+    plan against what happened is one read of this and one of ``controls``.
+
+    Attributes:
+        MCP_MEASUREMENT (str): "control_plan"
+        MCP_INSTANCE_TAG (str): "control" - which control's plan, as for the history.
+        MCP_LIVE_STATE (bool): False - nothing to read live.
+        MCP_FORECAST (bool): True - the current-state read refuses it.
+        MCP_FORECAST_KIND (str): what the refusal says it holds.
+        MCP_FORECAST_BESIDE (str): what the refusal says to compare it with.
+        MCP_DESCRIPTION (str): what this source advertises to an MCP client.
+        MCP_FIELD_METADATA (dict): every fixed field's aggregation kind and meaning.
+    """
+
+    MCP_MEASUREMENT = PLAN_MEASUREMENT
+    MCP_INSTANCE_TAG = RECORD_TAG
+    MCP_LIVE_STATE = False
+    MCP_FORECAST = True
+    MCP_FORECAST_KIND = "each control's plan, stamped at the time each step is for"
+    MCP_FORECAST_BESIDE = f"the {RECORD_SOURCE} source's input"
+    MCP_DESCRIPTION = (
+        "Each planning control's plan, one point per step at the time the step is for, rewritten every "
+        "cycle, so the newest points are in the future and a past point holds the last plan made for it. "
+        "Read it beside the controls history: reading against input shows the plan against what happened."
+    )
+    MCP_FIELD_METADATA = {
+        "reading": {
+            "kind": "gauge",
+            "description": "The reading the plan expected at the step's start, in the control's input units.",
+        },
+        "lower": {
+            "kind": "gauge",
+            "description": "The plan's lower limit on the reading at the step, where it has one.",
+        },
+        "upper": {
+            "kind": "gauge",
+            "description": "The plan's upper limit on the reading at the step, where it has one.",
+        },
+        "price": {
+            "kind": "gauge",
+            "description": "The value of plan.cost at the step: the cost of drawing one unit of power for an "
+            "hour, in the author's own unit.",
+        },
+        "power": {
+            "kind": "gauge",
+            "description": "What the planned rung, or the state the devices are left in, draws over the step, "
+            "in the unit the devices' power is given in.",
+        },
+        "acting": {
+            "kind": "state",
+            "description": "Whether the control may act at the step; false where its active period or gate "
+            "would stop it, and its devices are in their end state.",
+        },
+        "rung": {
+            "kind": "state",
+            "description": "The planned stage's position in output.stages, counting from 0, or -1 where acting "
+            "is false.",
+        },
+    }
+
+    def __init__(self, settings_file=None):
+        """Build the reader for every control's plan.
+
+        Args:
+            settings_file (str or None): the settings path the reader was started with
+
+        Raises:
+            ConfigError: where the settings have no ``controls`` section
+        """
+        super().__init__(RECORD_SOURCE, settings_file=settings_file)
+        self.source = PLAN_SOURCE
+
+    def mcp_field_metadata(self):
+        """Describe the fixed fields, and each input field a plan has written, by its own key.
+
+        Each input a plan reads ahead is two fields named after the control's own input,
+        ``input_<name>`` and ``input_<name>_from``, so no static table can hold them. They are
+        read from InfluxDB, as Hue reads its device names, and described **by their exact
+        keys**: the read layer falls back to the longest ``_``-suffix match, so an input named
+        ``price`` would otherwise be described as the step's price. ``input_<name>_from`` is
+        told apart from an input whose own name ends ``_from`` by its type: it is the only text
+        an input records.
+
+        **Best-effort, and never raises**, as the hook's contract requires: a failure leaves the
+        input fields undescribed, which is a smaller fault than a schema call that errors.
+
+        Returns:
+            dict: field key -> metadata
+        """
+        # Imported here: mcp_read reaches the handlers through toinflux.general, so a module-level
+        # import would be circular.
+        from toinflux.mcp_read import resolve_db, run_query
+
+        described = dict(self.MCP_FIELD_METADATA)
+        try:
+            influx_settings = self.settings["influx"]
+            db = resolve_db(self.source_settings, influx_settings)
+            # Every part is a literal: nothing from a caller or a document reaches the query.
+            series = run_query(self.session, influx_settings, db, f'SHOW FIELD KEYS FROM "{PLAN_MEASUREMENT}"')
+            keys = {row[0]: row[1] for one in series for row in one.values if len(row) > 1 and isinstance(row[0], str)}
+        except Exception as exc:  # noqa: BLE001 - the hook's contract: annotation only, never an error
+            logging.debug("Could not read the plan's input fields: %r", exc)
+            return described
+        for key in keys:
+            if not key.startswith(INPUT_FIELD_PREFIX) or key in described:
+                continue
+            # By type as well as name: where it came from is the only text an input records, so an
+            # input whose own name ends `_from` is still a number, and a `_from` field still reads
+            # as one after its value field has passed out of the horizon.
+            if key.endswith(INPUT_SOURCE_SUFFIX) and keys[key] == "string":
+                name = key[len(INPUT_FIELD_PREFIX) : -len(INPUT_SOURCE_SUFFIX)]
+                described[key] = {
+                    "kind": "state",
+                    "description": f"Where the value of the control's input {name!r} at the step came from: "
+                    "'reading' (this cycle's), 'clock', 'fallback', or 'forecast <N>h' (the stored forecast "
+                    "from that lead time).",
+                }
+            else:
+                name = key[len(INPUT_FIELD_PREFIX) :]
+                described[key] = {
+                    "kind": "gauge",
+                    "description": f"The value the plan used for the control's input {name!r} at the step.",
+                }
+        return described
 
 
 def log_record_destination(settings) -> None:

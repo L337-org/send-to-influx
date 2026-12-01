@@ -422,6 +422,22 @@ scoped to one control, each control's latest cycle, and every panel query `sugge
 suggests run on the server with Grafana's two macros substituted, one series per control. The unit
 tests reach none of it, because field and tag discovery need a server that answers `SHOW` queries.
 
+### So are the controls' plans
+
+`readable_sources()` adds `controls_plan` beside `controls`, under the same `controls.db`, and
+`_construct()` builds a `PlanRecord` for it (in `control_record.py`, beside the `ControlRecord`
+that writes the plans). It reads `control_plan` with `control` as its instance axis, as the history
+does. Its newest points are a plan's last steps, hours ahead, so it carries `MCP_FORECAST` and
+`register_resources()` gives it a schema resource and no state one, exactly as a forecast;
+`MCP_FORECAST_KIND` and `MCP_FORECAST_BESIDE` let the refusal say what it holds and what to compare
+it with. Which sources have no state resource is decided by that same `MCP_FORECAST`, through
+`handler_class()`, so the resource and the refusal cannot disagree. The `input_<name>` fields differ
+per control, so `mcp_field_metadata()` reads the measurement's field keys, best effort as Hue's
+does, and **describes each by its exact key**: `metadata_for()` falls back to the longest `_`
+suffix, and an input named `price` would otherwise be described as the step's price.
+`get_documentation` reads the class attribute, and lists the fixed fields only. Exercised against
+real servers in `tests/integration/test_control_plan_influxdb.py`.
+
 ### Forecasts are read the same way
 
 `forecast_sources()` names `<source>_forecast` for each configured source whose class has a

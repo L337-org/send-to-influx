@@ -327,7 +327,7 @@ class TestTheControlsHistoryIsReadable:
         from toinflux.mcp_common import readable_sources
 
         settings = {"sources": ["hue"], "influx": self.V1, "controls": {"db": "control_db"}}
-        assert readable_sources(settings) == ["hue", "controls"]
+        assert readable_sources(settings) == ["hue", "controls", "controls_plan"]
         assert configured_sources(settings) == ["hue"]
 
     def test_and_not_before(self):
