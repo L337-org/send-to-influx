@@ -612,7 +612,8 @@ are gathered and before the controller steps. This is what must not change and w
   again when the reason changes, once when it resumes. Rejected: a text field holding the
   reason in the record, which would be a log kept in InfluxDB.
 - **And kept for `get_control_state`** by `_report_plan()`, every cycle the planner runs, in the
-  `plan` section of the control's `TransitionLog` file, written with the loop state that follows: `planning`, `reason`, `since` (when the state
+  `plan` section of the control's `TransitionLog` file, written with the loop state that follows
+  (so a cycle that fails between the two leaves the last report, its age showing it): `planning`, `reason`, `since` (when the state
   or its reason last changed, by the same identity the log line uses), `last_planned_at`,
   `reaches` and the `document_digest()` it was written under. Nothing in the control reads it
   back. The MCP tool passes each value on only where it has the type written, and cuts a long

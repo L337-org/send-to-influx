@@ -441,8 +441,9 @@ class TransitionLog:
 
         Nothing in the control reads this back: it is for `get_control_state`, which otherwise
         could say that planning stopped but not why, the reason reaching only the service log.
-        **Not written here**: the cycle writes the loop's state a moment later, every cycle,
-        and that write carries this, rather than the file being rewritten twice a cycle.
+        **Not written here**: the loop's state is written a moment later, and that write carries
+        this, rather than the file being rewritten twice a cycle. A cycle that fails before it
+        gets that far leaves the last report written, which its age shows.
 
         Args:
             report (dict): plain values, as `ControlProcess` builds them
