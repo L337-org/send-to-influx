@@ -204,14 +204,7 @@ class TestThePlanSource:
             if failure is not None:
                 raise failure
             assert text == 'SHOW FIELD KEYS FROM "control_plan"'
-            return [
-                SimpleNamespace(
-                    values=[
-                        [key, "string" if key.endswith("_from") and key != "input_came_from" else "float"]
-                        for key in keys
-                    ]
-                )
-            ]
+            return [SimpleNamespace(values=[[key, "string" if key.startswith("from_") else "float"] for key in keys])]
 
         monkeypatch.setattr(mcp_read, "run_query", query)
         monkeypatch.setattr(mcp_read, "resolve_db", lambda section, influx: "control_db")
@@ -224,24 +217,67 @@ class TestThePlanSource:
         `_` suffix. An input named `price` must not read as the step's price."""
         from toinflux.mcp_read import metadata_for
 
-        keys = ["reading", "price", "input_outside", "input_outside_from", "input_price", "input_price_from"]
+        keys = ["reading", "price", "input_outside", "from_outside", "input_price", "from_price"]
         described = self._described(monkeypatch, keys)
         assert "'outside'" in metadata_for(described, "input_outside")["description"]
-        assert metadata_for(described, "input_outside_from")["kind"] == "state"
+        assert metadata_for(described, "from_outside")["kind"] == "state"
         assert "'price'" in metadata_for(described, "input_price")["description"]
         assert "plan.cost" in metadata_for(described, "price")["description"]
 
-    def test_an_input_whose_own_name_ends_from_is_a_value_not_a_source(self, monkeypatch):
-        described = self._described(monkeypatch, ["input_came_from", "input_came_from_from"])
-        assert described["input_came_from"]["kind"] == "gauge"
-        assert described["input_came_from_from"]["kind"] == "state"
-
-    def test_a_source_field_whose_value_field_has_gone_is_still_a_source(self, monkeypatch):
-        described = self._described(monkeypatch, ["input_outside_from"])
-        assert described["input_outside_from"]["kind"] == "state"
+    def test_inputs_x_and_x_from_are_told_apart(self, monkeypatch):
+        described = self._described(monkeypatch, ["input_x", "from_x", "input_x_from", "from_x_from"])
+        assert described["input_x_from"]["kind"] == "gauge" and "'x_from'" in described["input_x_from"]["description"]
+        assert described["from_x"]["kind"] == "state" and "'x'" in described["from_x"]["description"]
 
     def test_a_failed_read_leaves_the_fixed_fields_and_raises_nothing(self, monkeypatch):
         from toinflux.control_record import PlanRecord
 
         described = self._described(monkeypatch, failure=OSError("connection refused"))
         assert described == PlanRecord.MCP_FIELD_METADATA
+
+
+def _plan_fields(influx):
+    """Return each control_plan point's fields, values as written, in the order written.
+
+    Args:
+        influx (StubInflux): the database written to
+
+    Returns:
+        list: one dict per point
+    """
+    points = []
+    for body in _written(influx):
+        for line in body.splitlines():
+            if line.startswith("control_plan,"):
+                _series, fields, _stamp = line.rsplit(" ", 2)
+                points.append(dict(pair.split("=", 1) for pair in fields.split(",")))
+    return points
+
+
+class TestThePlanAsWritten:
+    @staticmethod
+    def _outlook(names):
+        from toinflux.lookahead import Outlook
+        from toinflux.plant_model import PlantModel
+        from toinflux.planner import Option, Step, make_plan
+
+        model = PlantModel(constant=0.0, self_rate=-1.0, devices={"heater": 10.0}, inputs={})
+        options = (Option(0, {"heater": 0.0}, 0.0), Option(1, {"heater": 1.0}, 2.0))
+        steps = [Step(1700000100.0 + index * 900.0, 900.0, {}, 5.0, None, 1.0, options) for index in range(3)]
+        sources = tuple({name: "fallback" for name in names} for _ in steps)
+        values = tuple({name: float(index) for index, name in enumerate(names)} for _ in steps)
+        return Outlook(plan=make_plan(model, 4.0, steps), sources=sources, values=values, horizon=1700002800.0)
+
+    def test_the_reading_at_a_step_is_the_one_expected_at_its_start(self, record, influx):
+        """The reading predicted at the step's start, which is the previous step's end, so the plan
+        lines up with what happened at the same time."""
+        outlook = self._outlook([])
+        record.write_plan(outlook, [])
+        readings = [float(fields["reading"]) for fields in _plan_fields(influx)]
+        assert readings == pytest.approx([planned.reading for planned in outlook.plan.steps[:-1]])
+
+    def test_inputs_named_x_and_x_from_each_keep_their_own_fields(self, record, influx):
+        record.write_plan(self._outlook(["x", "x_from"]), ["x", "x_from"])
+        fields = _plan_fields(influx)[0]
+        assert (fields["input_x"], fields["input_x_from"]) == ("0.0", "1.0")
+        assert fields["from_x"] == fields["from_x_from"] == '"fallback"'

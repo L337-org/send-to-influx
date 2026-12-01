@@ -1297,6 +1297,37 @@ def _values_states_give(name, document):
     return [commanded[name]] if commanded is not None and _is_number(commanded.get(name)) else []
 
 
+def _power_table(power):
+    """Return a driven device's power table with its values as numbers, or None where it is not one.
+
+    **A key may arrive as text.** A document saved over MCP is JSON, whose object keys are always
+    strings, so ``{0: 0, 100: 40}`` written in YAML arrives as ``{"0": 0, "100": 40}`` from a
+    client, and a read-modify-write of a YAML document turns one into the other. The planner
+    reads keys with ``float()`` too, so a key is a value wherever it reads as a finite number.
+
+    Args:
+        power (object): the ``power`` as written
+
+    Returns:
+        dict or None: value -> draw, or None where it is not a mapping of numbers to draws of at
+        least zero
+    """
+    if not isinstance(power, dict):
+        return None
+    table = {}
+    for value, drawn in power.items():
+        if isinstance(value, bool) or not (_is_number(drawn) and drawn >= 0):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        table[number] = drawn
+    return table
+
+
 def _check_power(name, spec, driven, document, errors) -> None:
     """Check one device's ``power``, which a plan needs to cost a step.
 
@@ -1316,17 +1347,14 @@ def _check_power(name, spec, driven, document, errors) -> None:
         if not (_is_number(power) and 0 <= power < math.inf):
             errors.append(f"{where}: must be a number of at least zero, its draw when on; got {power!r}")
         return
-    if not (
-        isinstance(power, dict)
-        and len(power) >= 2
-        and all(_is_number(value) and _is_number(drawn) and drawn >= 0 for value, drawn in power.items())
-    ):
+    table = _power_table(power)
+    if table is None or len(table) < 2:
         errors.append(
             f"{where}: must map at least two of its values to what it draws there, such as {{0: 0, 100: 40}}, "
             f"because it is set to a value; got {power!r}"
         )
         return
-    low, high = min(power), max(power)
+    low, high = min(table), max(table)
     values = [
         stage["set"][name]
         for stage in (document.get("output") or {}).get("stages") or []

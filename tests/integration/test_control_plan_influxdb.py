@@ -88,7 +88,7 @@ def test_a_later_plan_overwrites_the_earlier_one_at_the_same_times(installation,
     rows = [dict(zip(series.columns, row)) for row in series.values]
     assert [row["time"] for row in rows] == [FIRST + index * 900 for index in range(1, 4)]
     assert {row["price"] for row in rows} == {20.0}, "the later plan, once per step"
-    assert {row["input_outside_from"] for row in rows} == {"forecast 3h"}
+    assert {row["from_outside"] for row in rows} == {"forecast 3h"}
     assert all(row["control"] == "conservatory" for row in rows)
     assert live == [] or all(not series.values for series in live)
 
@@ -117,10 +117,10 @@ def test_the_read_tools_see_the_plan_and_refuse_its_present(installation):
 
     listed = _call(settings_file, "list_fields", source="controls_plan", detail=True)
     fields = {entry["field"]: entry for entry in listed["fields"]}
-    assert {"reading", "price", "rung", "input_outside", "input_outside_from"} <= set(fields)
+    assert {"reading", "price", "rung", "input_outside", "from_outside"} <= set(fields)
     assert fields["reading"]["kind"] == "gauge"
     assert "'outside'" in fields["input_outside"]["description"]
-    assert fields["input_outside_from"]["kind"] == "state"
+    assert fields["from_outside"]["kind"] == "state"
 
     history = _call(
         settings_file,

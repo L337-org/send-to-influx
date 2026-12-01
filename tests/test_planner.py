@@ -396,8 +396,9 @@ class TestForecastValue:
         assert forecast_value(stored, 0.5 * self.HOUR) == (200.0, 24)
 
     def test_a_missed_slot_is_a_gap_rather_than_a_coarser_series(self):
+        """Read across between its neighbours, not as the slot before it stretched to two."""
         points = [(0.0, 1.0), (self.HOUR, 2.0), (3 * self.HOUR, 4.0)]
-        assert forecast_value({4: points}, 2.5 * self.HOUR) is None
+        assert forecast_value({4: points}, 2.5 * self.HOUR) == (pytest.approx(3.5), 4)
 
     def test_reach_is_the_end_of_the_last_slot(self):
         assert forecast_reach(self.series(0, 5, 0.0)) == 5 * self.HOUR
@@ -433,3 +434,21 @@ class TestTheModuleStandsAlone:
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "[]"
+
+
+class TestASlotTheCollectorMissed:
+    """One failed fetch leaves a slot unwritten in every lead time, and no later fetch fills it."""
+
+    HOUR = 3600.0
+
+    def test_a_series_that_reaches_past_the_gap_is_read_across_it(self):
+        points = [(index * self.HOUR, float(index)) for index in range(25) if index != 20]
+        assert forecast_value({24: points}, 20.5 * self.HOUR) == (pytest.approx(20.5), 24)
+
+    def test_a_shorter_lead_still_wins_where_it_reaches(self):
+        short = [(index * self.HOUR, 100.0 + index) for index in range(4)]
+        long = [(index * self.HOUR, float(index)) for index in range(25) if index != 2]
+        assert forecast_value({3: short, 24: long}, 2.5 * self.HOUR) == (102.0, 3)
+
+    def test_a_series_that_ends_before_the_moment_does_not_reach_it(self):
+        assert forecast_value({3: [(0.0, 1.0), (self.HOUR, 2.0)]}, 5 * self.HOUR) is None

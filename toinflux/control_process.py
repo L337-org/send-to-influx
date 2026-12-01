@@ -24,6 +24,7 @@ import datetime
 import logging
 import math
 import os
+import re
 import time
 
 import requests
@@ -73,6 +74,10 @@ PLANNING_SHARE = 0.25
 #: How far from when it was predicted for a reading may be and still be compared with the
 #: prediction, as a share of a cycle. A cycle late by more than this is not the one predicted.
 PREDICTION_TOLERANCE = 0.5
+
+#: Digits and the times they make up, which a planning failure's reason carries and which move
+#: from one cycle to the next.
+_NUMBERS = re.compile(r"\d+(?:[.:-]\d+)*")
 
 #: How long a cycle waits when the document names nothing.
 
@@ -931,6 +936,10 @@ class ControlProcess:
             if abs(now - due) <= self.cycle_seconds * PREDICTION_TOLERANCE:
                 fields["prediction_error"] = reading - expected
         self._expected = None
+        # Set before the reads, which delay the window's first command as planning does. A read
+        # cannot be stopped part way, so one slow read is bounded by its own request timeout;
+        # what the deadline adds is that the planner, which checks it, does not then plan late.
+        deadline = time.monotonic() + self.cycle_seconds * PLANNING_SHARE
         try:
             forecasts = stored_forecasts(
                 self._session, self.settings, self.lookahead, now, self.enabled, settings_file=self.settings_file
@@ -941,17 +950,23 @@ class ControlProcess:
                 now,
                 forecasts,
                 fallen_back=self._fallen_back,
-                deadline=time.monotonic() + self.cycle_seconds * PLANNING_SHARE,
+                deadline=deadline,
+                clock=time.monotonic,
             )
         except (PlanningError, SourceConnectionError) as exc:
             # Tolerated, and said once per reason rather than every cycle: the control carries on
             # under its setpoint rule, which is what it did before it had a plan.
+            reason = render_external(exc)
             self._problems.report(
                 "plan",
                 logging.WARNING,
                 "Control %r cannot plan, so its setpoint comes from pid.setpoint: %s",
                 self.name,
-                render_external(exc),
+                reason,
+                # The reason without its numbers and times, which move every cycle - how many steps
+                # were scored, how far the forecasts reach, which step a rule failed at - so a reason
+                # that persists is said once, and one of another kind is said again.
+                identity=_NUMBERS.sub("#", reason),
             )
             fields["planned"] = False
             return None, fields, None

@@ -608,7 +608,10 @@ def forecast_value(series, moment):
     **The shortest lead time that reaches the moment.** Each lead time's series holds, for
     each slot, the last forecast made at least that long before it, so the shortest lead that
     has a slot covering the moment holds the freshest forecast for it. A slot covers the
-    moment where it begins at or before it and the next slot would begin after it.
+    moment where it begins at or before it and the next slot would begin after it. **A series
+    reaches a moment it holds slots either side of**, so a slot the collector missed is read
+    across, between the slots on each side of the gap; only a series that ends before the
+    moment leaves it to a longer lead.
 
     Args:
         series (dict): lead hours -> ``(unix seconds, value)`` tuples, oldest first
@@ -629,6 +632,14 @@ def forecast_value(series, moment):
         stamp, value = points[at]
         if moment < stamp + spacing:
             return value, lead
+        if at + 1 < len(points):
+            # Inside the series but in a slot the collector missed - a failed fetch or a
+            # restart leaves one in every lead time, which a later fetch never fills. The series
+            # still reaches past it, so it is read across the gap between the slots either side;
+            # handed to a longer lead instead, a gap near the longest reach would leave no lead
+            # at all, and the control without a plan for as long as that lasts.
+            later, after = points[at + 1]
+            return value + (after - value) * (moment - stamp) / (later - stamp), lead
     return None
 
 

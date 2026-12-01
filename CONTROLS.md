@@ -1484,6 +1484,9 @@ Every input the plan reads at a future step - the model's inputs, and what `lowe
   forecast holds levels rather than changes. A signal seen now, such as a car charging, so counts
   for the step it was seen in and no further.
 
+A slot the collector missed, from a failed fetch, is read across between the slots either side
+of it, so one missed fetch does not cost the plan.
+
 The first step is the present, and takes this cycle's readings. An input read ahead with none of
 the three is refused when the control is saved. Nothing is fetched: a plan is made only from what
 is stored, so everything it was made from is in the history.
@@ -1518,7 +1521,7 @@ The control runs on its `pid.setpoint` rule, exactly as one without a plan, and 
 * the parameters hold no usable model;
 * the stored forecasts are too short to measure, end before now, or reach less than a step;
 * InfluxDB cannot be read for them;
-* planning does not finish within a quarter of the cycle.
+* reading the forecasts and planning together take more than a quarter of the cycle.
 
 Why goes to the log, said once when planning stops, again if the reason changes, and once when
 it resumes - not every cycle.
@@ -1534,7 +1537,7 @@ it resumes - not every cycle.
 * **`control_plan`** holds the plan, one point per step at the time it is for: the expected
   `reading`, the `lower` and `upper` limits, the `price`, the `rung` and its `power`, whether the
   control may act, and each input it read ahead as `input_<name>` with where it came from in
-  `input_<name>_from`. Graph `reading` against the control's `input` to see the plan and what
+  `from_<name>`. Graph `reading` against the control's `input` to see the plan and what
   happened; a past slot holds the last plan made for it. See [UNITS.md](UNITS.md). Over MCP it is
   the source `controls_plan`.
 * **What it cost** is each device's on-time from `control_device` times its `power` times the
