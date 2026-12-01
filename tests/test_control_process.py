@@ -2328,3 +2328,51 @@ class TestWhenNoPlanCanBeMade:
             self._run(state_directory, _planning(), cycles=3)
         assert [_fields(point)["planned"] for point in _recorded_points(influx)] == ["false", "true", "true"]
         assert sum("planning its setpoint again" in record.getMessage() for record in caplog.records) == 1
+
+
+class TestWhatTheModelExpectsNext:
+    """`_expect_next` on its own, against a stand-in process holding only a model, so each kind
+    of device and the missing-term case are pinned without a bridge to drive them."""
+
+    @staticmethod
+    def _expect(model, demand, before, driven, bindings=None):
+        from types import SimpleNamespace
+
+        process = SimpleNamespace(lookahead=SimpleNamespace(model=model), _expected=None)
+        ControlProcess._expect_next(process, 10.0, bindings or {}, NIGHT, demand, before, driven)
+        return process._expected
+
+    @staticmethod
+    def _dwell(states, seconds):
+        from types import MappingProxyType
+
+        from toinflux.staging import Dwell, Stage
+
+        return Dwell(Stage(level=0.0, declared=0, states=MappingProxyType(states)), seconds)
+
+    def test_a_driven_device_counts_at_the_value_it_was_set_to(self):
+        from toinflux.plant_model import PlantModel
+
+        model = PlantModel(constant=0.0, self_rate=0.0, devices={"lamp": 0.1}, inputs={})
+        demand = (self._dwell({"lamp": 40}, 1800.0), self._dwell({"lamp": 80}, 1800.0))
+        expected, due = self._expect(model, demand, {"lamp": 40}, {"lamp": "brightness_pct"})
+        # The value averaged over the hour is 60, and 0.1 an hour per unit lifts it 6.
+        assert expected == pytest.approx(16.0)
+        assert due == NIGHT.timestamp() + 3600
+
+    def test_a_switched_device_counts_at_its_share_of_the_window(self):
+        from toinflux.plant_model import PlantModel
+
+        model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={})
+        demand = (self._dwell({"heater": True}, 900.0), self._dwell({"heater": False}, 2700.0))
+        expected, _due = self._expect(model, demand, {"heater": False}, {})
+        assert expected == pytest.approx(10.5)
+
+    def test_a_term_the_window_does_not_give_leaves_no_expectation(self):
+        """An input the model reads that this cycle did not bind: no expectation, so no error
+        next cycle, rather than one worked out from a missing value."""
+        from toinflux.plant_model import PlantModel
+
+        model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={"outside": 0.5})
+        demand = (self._dwell({"heater": True}, 3600.0),)
+        assert self._expect(model, demand, {"heater": False}, {}) is None
