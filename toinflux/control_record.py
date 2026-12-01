@@ -349,8 +349,9 @@ class ControlRecord(DataHandler):
             # Always written, -1 where the control may not act: a rewrite keeps any field the new
             # point leaves out, so a rung written only where acting would survive at a slot a
             # later plan found not acting.
-            fields["acting"] = planned.option.rung is not None
-            fields["rung"] = -1 if planned.option.rung is None else int(planned.option.rung)
+            # A step that holds runs the rung chosen before it, but the control did not act there.
+            fields["acting"] = planned.option.rung is not None and not step.holds
+            fields["rung"] = -1 if planned.option.rung is None else float(planned.option.rung)
             for name, value in (("lower", step.lower), ("upper", step.upper)):
                 if value is not None:
                     fields[name] = float(value)

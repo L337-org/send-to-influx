@@ -278,10 +278,23 @@ class TestTheGate:
         assert outlook.plan.steps[0].option.rung is None
         assert outlook.plan.steps[0].option.power == 2.5
 
-    def test_devices_left_unchanged_cannot_be_planned(self):
-        document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "leave_unchanged"})
+    def test_devices_left_unchanged_hold_what_the_plan_left_them_at(self):
+        """Outside the window the devices stay as the last step inside it set them, and the
+        plan, knowing that, chooses what to leave them at: here enough heat to hold the floor
+        through the stretch where it may not act."""
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        outlook = Lookahead(document).outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW, outside_forecast(value=5.0))
+        steps = outlook.plan.steps
+        assert not steps[7].step.holds and steps[8].step.holds
+        assert all(planned.option is steps[7].option for planned in steps[8:])
+        assert steps[7].option.rung > 0, "left off, the room would fall through the floor"
+        assert outlook.plan.excursion == pytest.approx(0.0, abs=1e-6)
+
+    def test_devices_left_unchanged_by_a_gate_on_the_reading_cannot_be_planned(self):
+        document = heating(enable_when="inside < 25", safe_state="leave_unchanged")
         with pytest.raises(PlanningError, match="left unchanged"):
-            Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
+            Lookahead(document).outlook(9.0, {**BINDINGS, "inside": 9.0}, NOW, outside_forecast())
 
     def test_enable_when_is_read_with_each_steps_values(self):
         document = heating(enable_when="outside < 10")

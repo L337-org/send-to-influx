@@ -114,6 +114,8 @@ class Step:
             reading; None where every option in ``options`` is open whatever the reading
         pricing (callable or None): ``reading -> price``, for a step whose cost reads the
             controlled reading; None where ``price`` holds whatever the reading
+        holds (bool): True for a step where the control may not act and leaves its devices as
+            they are, so it runs whatever the step before it ran; that step then chooses for both
     """
 
     start: float
@@ -125,6 +127,7 @@ class Step:
     options: tuple
     allowed: object = None
     pricing: object = None
+    holds: bool = False
 
     def open_from(self, reading):
         """Return the options open from a reading at the step's start.
@@ -425,6 +428,42 @@ def _allows(allowed, option, reading):
     return bool(allowed(reading, option))
 
 
+def _blocks(steps):
+    """Return the steps grouped as each step that chooses and the steps that hold its choice.
+
+    Args:
+        steps (list): every Step
+
+    Returns:
+        list: ``(first, last)`` index pairs, in order
+
+    Raises:
+        PlanningError: where the first step holds, with nothing before it to hold
+    """
+    if steps and steps[0].holds:
+        raise PlanningError("the first step holds the step before it, and there is none")
+    blocks, first = [], 0
+    while first < len(steps):
+        last = first
+        while last + 1 < len(steps) and steps[last + 1].holds:
+            last += 1
+        blocks.append((first, last))
+        first = last + 1
+    return blocks
+
+
+def _limits(step):
+    """Return a step's limits as a range, open where it has none.
+
+    Args:
+        step (Step): the step
+
+    Returns:
+        tuple: (low, high)
+    """
+    return (-math.inf if step.lower is None else step.lower, math.inf if step.upper is None else step.upper)
+
+
 def _keepable(model, steps, bounds=None):
     """Return, per step boundary, the readings from which every later step can end within its limits.
 
@@ -434,7 +473,9 @@ def _keepable(model, steps, bounds=None):
 
     **A step whose options depend on the reading** - a gate or a cap that reads it - opens each
     option only from the readings where it is allowed, found by :func:`_where`, and the set from
-    which that step keeps the limits is each option's preimage within its own.
+    which that step keeps the limits is each option's preimage within its own. **A block** - a
+    step that chooses and the steps that hold its choice - is worked back step by step with the
+    one option, the limits applied at each step's end.
 
     Args:
         model (PlantModel): the plant
@@ -443,32 +484,33 @@ def _keepable(model, steps, bounds=None):
             needed where a step's options depend on the reading
 
     Returns:
-        list: per step, the readings it must end in to keep the limits from there on
+        list: per boundary, the readings from which the limits can be kept from there on; set
+        only at the start of each block and at the end
 
     Raises:
         PlanningError: where a set breaks into more than :data:`MAX_INTERVALS` intervals
     """
     sets = [None] * len(steps) + [[(-math.inf, math.inf)]]
-    targets = [None] * len(steps)
-    for index in reversed(range(len(steps))):
-        step = steps[index]
-        low = -math.inf if step.lower is None else step.lower
-        high = math.inf if step.upper is None else step.upper
-        targets[index] = _intersect(sets[index + 1], low, high)
+    for first, last in reversed(_blocks(steps)):
+        step = steps[first]
         pieces = []
         for option in step.options:
-            reached = _preimage(targets[index], *_affine(model, step, option))
+            region = _intersect(sets[last + 1], *_limits(steps[last]))
+            for index in range(last, first, -1):
+                region = _union(_preimage(region, *_affine(model, steps[index], option)))
+                region = _intersect(region, *_limits(steps[index - 1]))
+            reached = _preimage(region, *_affine(model, step, option))
             if step.allowed is not None:
-                low, high = bounds[index]
+                low, high = bounds[first]
                 where = _where(functools.partial(_allows, step.allowed, option), low, high)
                 reached = [piece for one in _union(reached) for piece in _intersect(where, one[0], one[1])]
             pieces += reached
-        sets[index] = _union(pieces)
-        if len(sets[index]) > MAX_INTERVALS:
+        sets[first] = _union(pieces)
+        if len(sets[first]) > MAX_INTERVALS:
             raise PlanningError(
-                f"the readings that can keep the limits break into more than {MAX_INTERVALS} pieces at step {index}"
+                f"the readings that can keep the limits break into more than {MAX_INTERVALS} pieces at step {first}"
             )
-    return targets
+    return sets
 
 
 class _Grid:
@@ -580,28 +622,35 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
     """
     steps = list(steps)
     bounds = _bounds(model, reading, steps)
-    targets = _keepable(model, steps, bounds)
+    blocks = _blocks(steps)
+    keepable = _keepable(model, steps, bounds)
     grids = [_Grid(low, high, points) for low, high in bounds]
-    # Backward: each grid reading's best outcome from there to the end. The last boundary has
-    # nothing after it, so its scores stay zero.
-    for index in reversed(range(len(steps))):
+    # Backward, a block at a time: each grid reading's best outcome from there to the end. The
+    # last boundary has nothing after it, so its scores stay zero; the boundaries inside a block
+    # are never chosen at, so their grids stay unscored.
+    for first, last in reversed(blocks):
         if deadline is not None and clock() > deadline:
             raise PlanningError(
-                f"planning did not finish in time: {len(steps) - 1 - index} of {len(steps)} steps scored"
+                f"planning did not finish in time: {len(steps) - 1 - last} of {len(steps)} steps scored"
             )
-        here = grids[index]
+        here = grids[first]
         for position in range(here.count):
-            best = _choose(model, here.reading(position), steps[index], grids[index + 1], targets[index])
+            best = _choose(model, here.reading(position), steps[first : last + 1], grids[last + 1], keepable[last + 1])
             here.excursion[position], here.cost[position] = best.excursion, best.cost
     # Forward: from the actual reading, stepping the model exactly.
     planned, current = [], reading
-    for index, step in enumerate(steps):
-        best = _choose(model, current, step, grids[index + 1], targets[index])
-        planned.append(
-            PlannedStep(
-                step=step, option=best.option, reading=best.end, excursion=best.own_excursion, cost=best.own_cost
+    for first, last in blocks:
+        best = _choose(model, current, steps[first : last + 1], grids[last + 1], keepable[last + 1])
+        for offset, step in enumerate(steps[first : last + 1]):
+            planned.append(
+                PlannedStep(
+                    step=step,
+                    option=best.option,
+                    reading=best.ends[offset],
+                    excursion=best.excursions[offset],
+                    cost=best.costs[offset],
+                )
             )
-        )
         current = best.end
     return Plan(start=reading, steps=tuple(planned))
 
@@ -636,33 +685,42 @@ def _bounds(model, reading, steps):
 
 @dataclass(frozen=True)
 class _Choice:
-    """The best option from one reading over one step, and what it leads to.
+    """The best option from one reading over one block, and what it leads to.
 
     Attributes:
-        option (Option): the option
-        end (float): the reading at the step's end
-        own_excursion (float): the step's own excursion
-        own_cost (float): the step's own cost
-        excursion (float): the step's excursion plus the best still to come
-        cost (float): the step's cost plus the best still to come
+        option (Option): the option, run for the whole block
+        ends (tuple): the reading at each of the block's steps' ends
+        excursions (tuple): each step's own excursion
+        costs (tuple): each step's own cost
+        excursion (float): the block's excursion plus the best still to come
+        cost (float): the block's cost plus the best still to come
     """
 
     option: Option
-    end: float
-    own_excursion: float
-    own_cost: float
+    ends: tuple
+    excursions: tuple
+    costs: tuple
     excursion: float
     cost: float
 
+    @property
+    def end(self):
+        """Return the reading at the block's end.
 
-def _score(model, start, step, after, option):
-    """Return one option from a reading over a step, scoring what follows from a grid.
+        Returns:
+            float: the reading
+        """
+        return self.ends[-1]
+
+
+def _score(model, start, block, after, option):
+    """Return one option from a reading over a block, scoring what follows from a grid.
 
     Args:
         model (PlantModel): the plant
-        start (float): the reading at the step's start
-        step (Step): the step
-        after (_Grid): the scores of the boundary at the step's end
+        start (float): the reading at the block's start
+        block (list): the block's Steps: one that chooses, and any that hold its choice
+        after (_Grid): the scores of the boundary at the block's end
         option (Option): the option
 
     Returns:
@@ -671,38 +729,63 @@ def _score(model, start, step, after, option):
     Raises:
         PlanningError: where the model predicts a reading that is not a finite number
     """
-    end = model.step(start, option.outputs, step.inputs, step.seconds)
-    if not math.isfinite(end):
-        raise PlanningError("the model predicts a reading that is not a finite number within the horizon")
-    rest_excursion, rest_cost = after.score(end)
-    own_excursion = _excursion(end, step)
-    own_cost = step.price_at(start) * option.power * step.seconds / SECONDS_PER_HOUR
-    return _Choice(option, end, own_excursion, own_cost, own_excursion + rest_excursion, own_cost + rest_cost)
+    reading, ends, excursions, costs = start, [], [], []
+    for step in block:
+        price = step.price_at(reading)
+        reading = model.step(reading, option.outputs, step.inputs, step.seconds)
+        if not math.isfinite(reading):
+            raise PlanningError("the model predicts a reading that is not a finite number within the horizon")
+        ends.append(reading)
+        excursions.append(_excursion(reading, step))
+        costs.append(price * option.power * step.seconds / SECONDS_PER_HOUR)
+    rest_excursion, rest_cost = after.score(reading)
+    return _Choice(
+        option, tuple(ends), tuple(excursions), tuple(costs), sum(excursions) + rest_excursion, sum(costs) + rest_cost
+    )
 
 
-def _choose(model, start, step, after, target):
-    """Return the best option from a reading over a step.
+def _keeps(choice, block, keepable):
+    """Return whether an option kept every limit across a block and can keep them from its end.
+
+    Args:
+        choice (_Choice): the option's outcome
+        block (list): the block's Steps
+        keepable (list): the readings from which the limits can be kept after the block
+
+    Returns:
+        bool: True where it does
+    """
+    for end, step in zip(choice.ends, block):
+        low, high = _limits(step)
+        if not low - _ROUNDING <= end <= high + _ROUNDING:
+            return False
+    return _contains(keepable, choice.end)
+
+
+def _choose(model, start, block, after, keepable):
+    """Return the best option from a reading over a block.
 
     **Where some option keeps the limits from here on, the cheapest of those**, decided by
-    whether its end reading is in the exact set that can (``target``) rather than by the grid's
-    interpolated excursion, so the grid's blur cannot make a plan that holds look like one that
-    breaches. Otherwise the least excursion the scores show, then the least cost.
+    whether it keeps them across the block and ends in the exact set that can keep them after
+    (``keepable``) rather than by the grid's interpolated excursion, so the grid's blur cannot
+    make a plan that holds look like one that breaches. Otherwise the least excursion the scores
+    show, then the least cost.
 
     Args:
         model (PlantModel): the plant
-        start (float): the reading at the step's start
-        step (Step): the step
-        after (_Grid): the scores of the boundary at the step's end
-        target (list): the readings this step must end in to keep the limits from there on
+        start (float): the reading at the block's start
+        block (list): the block's Steps
+        after (_Grid): the scores of the boundary at the block's end
+        keepable (list): the readings from which the limits can be kept after the block
 
     Returns:
         _Choice: the best option
     """
-    scored = [_score(model, start, step, after, option) for option in step.open_from(start)]
-    keeping = [choice for choice in scored if _contains(target, choice.end)]
+    scored = [_score(model, start, block, after, option) for option in block[0].open_from(start)]
+    keeping = [choice for choice in scored if _keeps(choice, block, keepable)]
     if keeping:
         best = min(keeping, key=lambda each: each.cost)
-        return _Choice(best.option, best.end, 0.0, best.own_cost, 0.0, best.cost)
+        return _Choice(best.option, best.ends, (0.0,) * len(block), best.costs, 0.0, best.cost)
     best = scored[0]
     for choice in scored[1:]:
         if _better(choice.excursion, choice.cost, best.excursion, best.cost):

@@ -391,7 +391,8 @@ this is how it is wired and what must not change.
   its newest, and every read of the present would take it for now. Only the steps that start on a
   boundary are written, so each cycle overwrites the last cycle's points. **A rewrite keeps any
   field the new point leaves out** (InfluxDB merges points at one series and time), so every
-  field a plan always has is always written, `rung` as -1 where the control may not act; a limit
+  field a plan always has is always written, `rung` as -1 where the control may not act, or the
+  rung held where its devices are left unchanged, with `acting` false either way; a limit
   or input the document stops having survives at slots already written. Each input the plan
   read ahead is a pair of fields, `input_<name>` and `from_<name>`, prefixed so an input named
   `price` cannot overwrite the step's own, and by two prefixes rather than a suffix so no two
@@ -579,8 +580,14 @@ parses only the plan's own three rule slots, which
   lookahead's own, which reports and consumes no edge and leaves `extended` as it was: asked of
   the running gate, it would report edges that never happened. A step where the control would
   not act offers one option, its closing state (`commands_for(gate.closing_state())`), costed
-  from what the devices draw there. **A closing state of `leave_unchanged` cannot be planned**,
-  since nothing says what the devices do, and is a `PlanningError`.
+  from what the devices draw there. **A closing state of `leave_unchanged` holds the last
+  choice**: those steps are `Step(holds=True)`, and the planner treats a choosing step and the
+  holding steps after it as one block (`planner._blocks()`), scoring and keeping the limits
+  across the whole block, so the rung chosen before the control stops acting is the one that
+  runs through the stretch. Which steps hold must be known before choosing, so where the gate
+  reads the controlled reading it is a `PlanningError` (`Lookahead._open_by_reading()`), and
+  `controls._check_plan_can_cost_the_closing_state()` refuses that document first. A plan whose
+  first step holds has no choice to hold, and is a `PlanningError` too.
 - **A rung's draw is the sum of its devices'** `power`, through `planner.draw()`; a driven
   device's value outside its table is a `PlanningError` naming the device.
 - **Nothing is fetched.** Forecasts come from `inputs.history_points()`, the read the fit uses,

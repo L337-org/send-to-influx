@@ -29,6 +29,7 @@ __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
 import datetime
+import functools
 import math
 from dataclasses import dataclass
 
@@ -202,6 +203,9 @@ class Lookahead:
             or (cap_reads_setpoint and reading_dependent(self.setpoint_rule.source))
         )
         self.cost_reads_reading = self.cost is not None and reading_dependent(self.cost.source)
+        # Devices left as they are while the control may not act: the step before chooses for the
+        # stretch, which the planner models where the stretch is known in advance.
+        self.leaves_unchanged = commands_for(self.gate.closing_state(), self.devices) is None
         self._acting = None
 
     def _inputs_read(self):
@@ -395,14 +399,37 @@ class Lookahead:
         pricing = None
         if self.cost_reads_reading:
             pricing = _guarded(lambda reading: self.cost.evaluate(self._at(values, reading)), when)
+        made = functools.partial(Step, start, seconds, inputs, lower, upper, price, pricing=pricing)
         if acting is False:
-            return Step(start, seconds, inputs, lower, upper, price, (self._left_in(),), pricing=pricing)
-        rungs = self._rungs()
+            if self.leaves_unchanged:
+                return made(self._rungs(), holds=True)
+            return made((self._left_in(),))
         if acting is True and not self.cap_reads_reading:
-            options = tuple(option for option in rungs if self._under(option, static_cap))
-            return Step(start, seconds, inputs, lower, upper, price, options, pricing=pricing)
-        options = rungs + ((self._left_in(),) if acting is None else ())
+            return made(tuple(option for option in self._rungs() if self._under(option, static_cap)))
+        return made(*self._open_by_reading(values, moment, when, acting, static_cap))
 
+    def _open_by_reading(self, values, moment, when, acting, static_cap):
+        """Return a step's options, and which are open from each reading, where that depends on it.
+
+        Args:
+            values (dict): the step's bindings
+            moment (datetime.datetime): when the step begins
+            when (str): the same, for messages
+            acting (bool or None): whether the control acts, or None where the gate reads the reading
+            static_cap (float or None): the cap, where it does not read the reading
+
+        Returns:
+            tuple: (options, ``allowed``), as a Step takes them
+
+        Raises:
+            PlanningError: where the devices are left unchanged and the gate reads the reading
+        """
+        if acting is None and self.leaves_unchanged:
+            raise PlanningError(
+                "the devices are left unchanged while the control may not act, and whether it acts depends on the "
+                "reading the plan predicts, so which steps hold what cannot be known in advance"
+            )
+        options = self._rungs() + ((self._left_in(),) if acting is None else ())
         # Whether the control acts and where the cap is, at a reading: worked out once per reading
         # and shared by every option asked about there, since the planner asks for each in turn.
         answers = {}
@@ -421,9 +448,7 @@ class Lookahead:
                 return not acts
             return acts and self._under(option, cap)
 
-        return Step(
-            start, seconds, inputs, lower, upper, price, options, allowed=_guarded(open_, when), pricing=pricing
-        )
+        return options, _guarded(open_, when)
 
     def _at(self, values, reading):
         """Return a step's bindings with the controlled input at a reading the plan considers.
@@ -511,7 +536,9 @@ class Lookahead:
         return self._acting
 
     def _left_in(self):
-        """Return the state the devices are left in while the control may not act.
+        """Return the state the devices are put in while the control may not act.
+
+        Not called where they are left unchanged: those steps hold the step before's choice.
 
         Returns:
             Option: with ``rung`` None
