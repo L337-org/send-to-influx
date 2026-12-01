@@ -216,10 +216,9 @@ WRITE_EFFECT_PHRASES = {
 # is arithmetic a client would otherwise do by hand in context, without the held-out check. The
 # description carries the model's formula because the returned parameters mean nothing without
 # it; what the result keys mean is in CONTROLS.md.
-# **Total raised 25,100 -> 25,500 for `schema://controls_plan`**, the read-only source a planning
-# control's plan is read through. Recorded data that the read tools could not see left an agent
-# tuning a plan blind to what the plan intended; the bytes are one schema resource's
-# description, and it has no state resource because its newest points are in the future.
+# `schema://controls_plan` is counted in the total: recorded data the read tools could not see
+# left an agent tuning a plan blind to what it intended. It has a schema resource and no state
+# resource, because its newest points are in the future.
 MAX_TOOL_BYTES = 22_200
 MAX_SINGLE_TOOL_BYTES = 2_100
 MAX_PROMPT_BYTES = 600

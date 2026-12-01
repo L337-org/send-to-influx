@@ -115,9 +115,12 @@ def test_the_read_tools_see_the_plan_and_refuse_its_present(installation):
         record.session.close()
     settings_file = installation.settings_file
 
-    fields = {entry["field"]: entry for entry in _call(settings_file, "list_fields", source="controls_plan")["fields"]}
+    listed = _call(settings_file, "list_fields", source="controls_plan", detail=True)
+    fields = {entry["field"]: entry for entry in listed["fields"]}
     assert {"reading", "price", "rung", "input_outside", "input_outside_from"} <= set(fields)
     assert fields["reading"]["kind"] == "gauge"
+    assert "'outside'" in fields["input_outside"]["description"]
+    assert fields["input_outside_from"]["kind"] == "state"
 
     history = _call(
         settings_file,

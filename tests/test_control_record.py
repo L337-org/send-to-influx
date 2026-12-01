@@ -192,11 +192,45 @@ class TestThePlanSource:
         assert (PlanRecord.MCP_MEASUREMENT, PlanRecord.MCP_INSTANCE_TAG) == (PLAN_MEASUREMENT, RECORD_TAG)
         assert PlanRecord.MCP_FORECAST is True and PlanRecord.MCP_LIVE_STATE is False
 
-    def test_it_describes_every_field_a_plan_writes(self):
-        """Each fixed field by name, and the per-control input fields by their pattern."""
+    @staticmethod
+    def _described(monkeypatch, keys=None, failure=None):
+        """Return the plan source's metadata where InfluxDB holds these field keys, or fails."""
+        from types import SimpleNamespace
+
+        from toinflux import mcp_read
         from toinflux.control_record import PlanRecord
 
-        described = PlanRecord.mcp_field_metadata(PlanRecord.__new__(PlanRecord))
-        assert {"reading", "lower", "upper", "price", "power", "acting", "rung"} <= set(described)
-        assert {"input_<name>", "input_<name>_from"} <= set(described)
-        assert all(entry["description"].strip() and entry["kind"] for entry in described.values())
+        def query(session, influx_settings, db, text):
+            if failure is not None:
+                raise failure
+            assert text == 'SHOW FIELD KEYS FROM "control_plan"'
+            return [SimpleNamespace(values=[[key, "float"] for key in keys])]
+
+        monkeypatch.setattr(mcp_read, "run_query", query)
+        monkeypatch.setattr(mcp_read, "resolve_db", lambda section, influx: "control_db")
+        record = PlanRecord.__new__(PlanRecord)
+        record.settings, record.source_settings, record.session = {"influx": {}}, {}, None
+        return record.mcp_field_metadata()
+
+    def test_each_input_field_is_described_by_its_own_key(self, monkeypatch):
+        """Resolved as the read tools resolve a field: an exact key first, then the longest
+        `_` suffix. An input named `price` must not read as the step's price."""
+        from toinflux.mcp_read import metadata_for
+
+        keys = ["reading", "price", "input_outside", "input_outside_from", "input_price", "input_price_from"]
+        described = self._described(monkeypatch, keys)
+        assert "'outside'" in metadata_for(described, "input_outside")["description"]
+        assert metadata_for(described, "input_outside_from")["kind"] == "state"
+        assert "'price'" in metadata_for(described, "input_price")["description"]
+        assert "plan.cost" in metadata_for(described, "price")["description"]
+
+    def test_an_input_whose_own_name_ends_from_is_a_value_not_a_source(self, monkeypatch):
+        described = self._described(monkeypatch, ["input_came_from", "input_came_from_from"])
+        assert described["input_came_from"]["kind"] == "gauge"
+        assert described["input_came_from_from"]["kind"] == "state"
+
+    def test_a_failed_read_leaves_the_fixed_fields_and_raises_nothing(self, monkeypatch):
+        from toinflux.control_record import PlanRecord
+
+        described = self._described(monkeypatch, failure=OSError("connection refused"))
+        assert described == PlanRecord.MCP_FIELD_METADATA

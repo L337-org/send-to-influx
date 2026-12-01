@@ -43,7 +43,7 @@ import re
 
 import pytest
 
-from toinflux.control_record import RECORD_SOURCE, ControlRecord
+from toinflux.control_record import PLAN_SOURCE, RECORD_SOURCE, ControlRecord, PlanRecord
 from toinflux.general import known_sources, source_class
 from toinflux.mcp_read import FIELD_KINDS
 from toinflux.philipshue import (
@@ -171,6 +171,7 @@ def _declared():
     classes = [(source, source_class(source)) for source in known_sources()]
     # The controls' history is read like a source and is not one, so known_sources() leaves it out.
     classes.append((RECORD_SOURCE, ControlRecord))
+    classes.append((PLAN_SOURCE, PlanRecord))
     for source, cls in classes:
         for field, meta in sorted(cls.MCP_FIELD_METADATA.items()):
             out.append((source, field, meta))

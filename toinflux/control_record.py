@@ -60,6 +60,11 @@ PLAN_MEASUREMENT = "control_plan"
 #: The name the MCP read tools know the plans by: read-only, offered wherever the history is.
 PLAN_SOURCE = "controls_plan"
 
+#: Each input a plan reads ahead is recorded as ``input_<name>``, and where its value came from
+#: as ``input_<name>_from``.
+INPUT_FIELD_PREFIX = "input_"
+INPUT_SOURCE_SUFFIX = "_from"
+
 #: ``state`` for a cycle that ran the loop.
 ACTIVE = "active"
 
@@ -352,8 +357,8 @@ class ControlRecord(DataHandler):
             for name in sorted(inputs):
                 origin = outlook.sources[index].get(name)
                 if origin is not None:
-                    fields[f"input_{name}"] = float(outlook.values[index][name])
-                    fields[f"input_{name}_from"] = origin
+                    fields[f"{INPUT_FIELD_PREFIX}{name}"] = float(outlook.values[index][name])
+                    fields[f"{INPUT_FIELD_PREFIX}{name}{INPUT_SOURCE_SUFFIX}"] = origin
             self.send_data(fields, timestamp=int(step.start))
 
 
@@ -371,6 +376,7 @@ class PlanRecord(DataHandler):
         MCP_LIVE_STATE (bool): False - nothing to read live.
         MCP_FORECAST (bool): True - the current-state read refuses it.
         MCP_FORECAST_KIND (str): what the refusal says it holds.
+        MCP_FORECAST_BESIDE (str): what the refusal says to compare it with.
         MCP_DESCRIPTION (str): what this source advertises to an MCP client.
         MCP_FIELD_METADATA (dict): every fixed field's aggregation kind and meaning.
     """
@@ -379,7 +385,8 @@ class PlanRecord(DataHandler):
     MCP_INSTANCE_TAG = RECORD_TAG
     MCP_LIVE_STATE = False
     MCP_FORECAST = True
-    MCP_FORECAST_KIND = "each control's plan"
+    MCP_FORECAST_KIND = "each control's plan, stamped at the time each step is for"
+    MCP_FORECAST_BESIDE = f"the {RECORD_SOURCE} source's input"
     MCP_DESCRIPTION = (
         "Each planning control's plan, one point per step at the time the step is for, rewritten every "
         "cycle, so the newest points are in the future and a past point holds the last plan made for it. "
@@ -400,8 +407,8 @@ class PlanRecord(DataHandler):
         },
         "price": {
             "kind": "gauge",
-            "description": "plan.cost at the step: the cost of drawing one unit of power for an hour, in the "
-            "author's own unit.",
+            "description": "The value of plan.cost at the step: the cost of drawing one unit of power for an "
+            "hour, in the author's own unit.",
         },
         "power": {
             "kind": "gauge",
@@ -433,25 +440,52 @@ class PlanRecord(DataHandler):
         self.source = PLAN_SOURCE
 
     def mcp_field_metadata(self):
-        """Return the fixed fields' metadata, and the pattern each control's inputs follow.
+        """Describe the fixed fields, and each input field a plan has written, by its own key.
 
         Each input a plan reads ahead is two fields named after the control's own input,
-        ``input_<name>`` and ``input_<name>_from``, so they cannot be tabulated in advance;
-        they are described by pattern under those keys.
+        ``input_<name>`` and ``input_<name>_from``, so no static table can hold them. They are
+        read from InfluxDB, as Hue reads its device names, and described **by their exact
+        keys**: the read layer falls back to the longest ``_``-suffix match, so an input named
+        ``price`` would otherwise be described as the step's price. ``input_<name>_from`` is
+        told apart from an input whose own name ends ``_from`` by its value field existing too.
+
+        **Best-effort, and never raises**, as the hook's contract requires: a failure leaves the
+        input fields undescribed, which is a smaller fault than a schema call that errors.
 
         Returns:
-            dict: field key or pattern -> metadata
+            dict: field key -> metadata
         """
+        # Imported here: mcp_read reaches the handlers through toinflux.general, so a module-level
+        # import would be circular.
+        from toinflux.mcp_read import resolve_db, run_query
+
         described = dict(self.MCP_FIELD_METADATA)
-        described["input_<name>"] = {
-            "kind": "gauge",
-            "description": "The value the plan used for the control's input <name> at the step.",
-        }
-        described["input_<name>_from"] = {
-            "kind": "state",
-            "description": "Where that value came from: 'reading' (this cycle's), 'clock', 'fallback', or "
-            "'forecast <N>h' (the stored forecast from that lead time).",
-        }
+        try:
+            influx_settings = self.settings["influx"]
+            db = resolve_db(self.source_settings, influx_settings)
+            # Every part is a literal: nothing from a caller or a document reaches the query.
+            series = run_query(self.session, influx_settings, db, f'SHOW FIELD KEYS FROM "{PLAN_MEASUREMENT}"')
+            keys = {row[0] for one in series for row in one.values if row and isinstance(row[0], str)}
+        except Exception as exc:  # noqa: BLE001 - the hook's contract: annotation only, never an error
+            logging.debug("Could not read the plan's input fields: %r", exc)
+            return described
+        for key in keys:
+            if not key.startswith(INPUT_FIELD_PREFIX) or key in described:
+                continue
+            if key.endswith(INPUT_SOURCE_SUFFIX) and key[: -len(INPUT_SOURCE_SUFFIX)] in keys:
+                name = key[len(INPUT_FIELD_PREFIX) : -len(INPUT_SOURCE_SUFFIX)]
+                described[key] = {
+                    "kind": "state",
+                    "description": f"Where the value of the control's input {name!r} at the step came from: "
+                    "'reading' (this cycle's), 'clock', 'fallback', or 'forecast <N>h' (the stored forecast "
+                    "from that lead time).",
+                }
+            else:
+                name = key[len(INPUT_FIELD_PREFIX) :]
+                described[key] = {
+                    "kind": "gauge",
+                    "description": f"The value the plan used for the control's input {name!r} at the step.",
+                }
         return described
 
 

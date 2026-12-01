@@ -268,6 +268,31 @@ class ForecastRecord(DataHandler):
                 self.MCP_FIELD_METADATA[forecast_field_name(field, lead)] = meaning
 
 
+def handler_class(source):
+    """Return the class a readable source name is read through, without building it.
+
+    The same dispatch as :func:`_construct`, for a caller that needs only the class's
+    attributes - whether a source has a present to report, say - and not a handler.
+
+    Args:
+        source (str): the source name, any case
+
+    Returns:
+        type: the handler class
+
+    Raises:
+        ConfigError: the name is unknown
+    """
+    name = source.lower()
+    if name == RECORD_SOURCE:
+        return ControlRecord
+    if name == PLAN_SOURCE:
+        return PlanRecord
+    if name.endswith(FORECAST_SOURCE_SUFFIX):
+        return ForecastRecord
+    return source_class(name)
+
+
 def _construct(source, settings_file, instance=None):
     """Build the handler a source name means, for the read and write tools alike.
 

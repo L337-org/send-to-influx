@@ -1451,9 +1451,9 @@ def _refuse_a_forecast(source, handler) -> None:
     """
     if handler.MCP_FORECAST is True:
         raise ToolParamError(
-            f"source {source!r} holds {handler.MCP_FORECAST_KIND}, stamped at the time they are for, so it has no "
-            f"current state: its newest point is in the future. Read it with query_history over "
-            f"the period wanted, and compare with the live source at the same times"
+            f"source {source!r} holds {handler.MCP_FORECAST_KIND}, so it has no current state: its "
+            f"newest point is in the future. Read it with query_history over the period wanted, and "
+            f"compare with {handler.MCP_FORECAST_BESIDE} at the same times"
         )
 
 

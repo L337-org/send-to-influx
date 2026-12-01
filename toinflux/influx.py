@@ -252,8 +252,9 @@ class DataHandler:
             they differ, so a plan reading the live field ahead takes that forecast.
         MCP_FORECAST (bool): False - whether this source holds forecasts stamped at the time
             they are for. True only on the MCP layer's read-only forecast sources.
-        MCP_FORECAST_KIND (str): "forecasts" - what such a source holds, for the refusal of
-            its current state.
+        MCP_FORECAST_KIND (str): "forecasts, stamped at the time they are for" - what such a
+            source holds, for the refusal of its current state.
+        MCP_FORECAST_BESIDE (str): "the live source" - what to compare it with, for the same.
     """
 
     # Whether this source is event-driven over a held-open connection rather than
@@ -391,7 +392,8 @@ class DataHandler:
     # MCP layer's read-only forecast sources: their newest point is in the future, so the
     # current-state read refuses them rather than reporting a forecast as the present.
     MCP_FORECAST = False
-    MCP_FORECAST_KIND = "forecasts"
+    MCP_FORECAST_KIND = "forecasts, stamped at the time they are for"
+    MCP_FORECAST_BESIDE = "the live source"
 
     @classmethod
     def settings_problems(cls, source, source_settings):
