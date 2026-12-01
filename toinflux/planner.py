@@ -210,8 +210,9 @@ def _better(excursion, cost, best_excursion, best_cost):
 
 
 #: The most separate intervals a set of readings that can still keep the limits may break into
-#: before planning gives up. Each option's set is one interval, and with the few rungs a ladder
-#: has they overlap into one or two; a set this fragmented is a plant the grid cannot plan.
+#: before planning gives up. Each step can multiply the pieces by the number of rungs, so without
+#: a bound a plant whose rungs move the reading far further than its band is wide could make the
+#: sets, and the time to work them out, grow without limit.
 MAX_INTERVALS = 256
 
 #: How far outside an interval a reading may be and still be in it: only rounding, from stepping
@@ -437,7 +438,8 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
     Raises:
         PlanningError: where there are no steps, a step offers nothing to do, the model cannot
             step one of them, it predicts a reading that is not a number, a value a step carries
-            is not a number, or the deadline passes
+            is not a number, the readings that can keep the limits break into more than
+            :data:`MAX_INTERVALS` pieces, or the deadline passes
     """
     steps = list(steps)
     bounds = _bounds(model, reading, steps)

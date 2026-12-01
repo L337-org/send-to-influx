@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from toinflux import planner
 from toinflux.plant_model import PlantModel
 from toinflux.planner import (
     GRID_POINTS,
@@ -193,7 +194,9 @@ def exhaustive(model, reading, horizon):
         current, excursion, cost = reading, 0.0, 0.0
         for step, option in zip(horizon, sequence):
             current = model.step(current, option.outputs, step.inputs, step.seconds)
-            excursion += max(0.0, (step.lower or -math.inf) - current) + max(0.0, current - (step.upper or math.inf))
+            lower = -math.inf if step.lower is None else step.lower
+            upper = math.inf if step.upper is None else step.upper
+            excursion += max(0.0, lower - current) + max(0.0, current - upper)
             cost += step.price * option.power * step.seconds / 3600.0
         excursion *= QUARTER / 3600.0
         if best is None or excursion < best[0] - 1e-9 or (abs(excursion - best[0]) <= 1e-9 and cost < best[1]):
@@ -253,9 +256,9 @@ class TestAgainstEveryPossiblePlan:
         assert holding >= 30, "too few cases can hold the limits to show anything"
         assert exact >= 0.9 * holding
 
-    def test_the_review_case_a_grid_comparison_got_wrong(self):
-        """Off in the second step keeps the limit, by 0.02, and saves 7.5. Compared on the grid's
-        interpolated excursion, the heater ran in all twelve steps."""
+    def test_it_switches_off_where_that_keeps_the_limit_and_saves_cost(self):
+        """Off in the second step keeps the limit, narrowly, and is the cheapest plan that does.
+        Compared on the grid's interpolated excursion, the heater ran in every step."""
         model = PlantModel(0.0, -0.31588402467712884, {"unit": 1.766155823549104}, {})
         prices = [1, 30, 1, 5, 5, 5, 1, 30, 5, 1, 30, 5]
         horizon = [
@@ -322,6 +325,18 @@ class TestWhatItRefuses:
             horizon = [Step(**{**vars(step), field: math.nan}) for step in steps(4, 1.0, lower=1.0, upper=9.0)]
             with pytest.raises(PlanningError, match="not a finite number"):
                 make_plan(heater(), 5.0, horizon)
+
+    def test_readings_that_can_keep_the_limits_broken_into_too_many_pieces(self, monkeypatch):
+        """A narrow band at the end, and rungs that each move the reading much further than it is
+        wide, by amounts that do not line up: each rung keeps the band only from its own narrow
+        range of readings, so each step back multiplies the pieces by the rungs."""
+        monkeypatch.setattr(planner, "MAX_INTERVALS", 8)
+        model = PlantModel(constant=0.0, self_rate=0.0, devices={"unit": 40.0}, inputs={})
+        rungs = tuple(Option(rung=index, outputs={"unit": share}, power=1.0) for index, share in enumerate((0, 0.3, 1)))
+        horizon = steps(3, 1.0, options=rungs)
+        horizon[-1] = Step(**{**vars(horizon[-1]), "lower": 0.0, "upper": 0.1})
+        with pytest.raises(PlanningError, match="more than 8 pieces"):
+            make_plan(model, 0.0, horizon)
 
     @pytest.mark.parametrize("first", [True, False])
     def test_an_output_that_is_not_a_number_whichever_option_it_is(self, first):

@@ -459,10 +459,9 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   each set is a union of intervals. Where an option keeps the limits, `_choose()` picks among
   those by cost alone. **Rejected: comparing the grid's interpolated excursions.** Near the edge
   of a limit, interpolation blurs a plan that holds it with one that misses by a fraction of the
-  spacing, and that blur outweighed any price: a review found a plan heating all twelve steps at
-  a cost of 29.75 where switching off for one kept the limit by 0.02 and cost 22.25. A tolerance
-  scaled to the grid was rejected too, because it trades a real breach of up to that size for a
-  saving.
+  spacing, and that blur outweighs any price, so a dearer plan wins.
+  `test_it_switches_off_where_that_keeps_the_limit_and_saves_cost` holds it. A tolerance scaled
+  to the grid was rejected too, because it trades a real breach of up to that size for a saving.
 - **Dynamic programming over one grid of readings per step**, each spanning exactly the readings
   the plant can reach by then (`_envelope()`: the model is affine in the reading, so each
   option's extremes are at the range's ends). A global grid wastes most of its points on
@@ -481,8 +480,8 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   planning output it will never be allowed to deliver.
 - **No plan rather than part of one.** `make_plan()` raises `PlanningError` on no steps, a step
   with no options, a model term no step gives a value, a price, limit or predicted reading that
-  is not finite (checked one by one, because `min` and `max` pass over a nan), or a deadline
-  passed. A plan cut short scores its last steps as though nothing followed, so it is a
+  is not finite (checked one by one, because `min` and `max` pass over a nan), a set of readings
+  that can keep the limits broken into more than `MAX_INTERVALS` pieces, or a deadline passed. A plan cut short scores its last steps as though nothing followed, so it is a
   different and worse answer, not a cheaper version of the right one; a caller should fall back
   on something that needs no plan.
 - **A future step takes the shortest collected lead time whose series reaches it**
