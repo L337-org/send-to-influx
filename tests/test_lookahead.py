@@ -277,7 +277,7 @@ class TestTheGate:
         ends = {planned.step.start + planned.step.seconds: planned.reading for planned in outlook.plan.steps}
         held = [moment for moment in ends if NOW + 4.5 * HOUR <= moment < NOW + 10.5 * HOUR]
         assert len(held) == 24 and all(ends[moment] >= 6.0 - 1e-6 for moment in held)
-        assert ends[NOW + 10.75 * HOUR] < 6.0, "held a step past the rule's end"
+        assert ends[NOW + 10.5 * HOUR] < 6.0, "held at 06:30, a step past the rule's end"
 
     def test_an_end_state_left_on_is_costed(self):
         document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "energised"})
@@ -345,6 +345,54 @@ class TestTheGate:
         assert rung > 0
         assert lookahead.level_to_leave(outlook, closing=following) == lookahead._level_of(rung)
         assert lookahead.level_to_leave(outlook, closing=now + 120) is None, "the choosing step has not begun"
+
+    @pytest.mark.parametrize(
+        "gate",
+        [
+            {"active_period": {"from": "20:00", "to": "21:47", "end_state": "leave_unchanged"}},
+            {
+                "active_period": {"from": "20:00", "to": "23:00", "end_state": "leave_unchanged"},
+                "enable_when": "time < 1307",
+            },
+        ],
+        ids=["active-period", "clock-in-enable-when"],
+    )
+    def test_a_window_on_the_clock_is_known_to_close(self, gate):
+        """A window written as a rule on the clock closes when it says, as the period does: the
+        plan takes the clock at each step, so the last cycle must take it at the next one."""
+        document = heating(**gate)
+        document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day"}
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        lookahead = Lookahead(document)
+        now = NOW + 102 * 60
+        bindings = {**BINDINGS, "floor": 6.0, "time": 1302.0}
+        outlook = lookahead.outlook(9.0, bindings, now, outside_forecast(value=5.0))
+        assert [planned.step.holds for planned in outlook.plan.steps[:3]] == [False, False, True]
+        assert lookahead.closes_before(bindings, now + 300)
+        level = lookahead.level_to_leave(outlook, closing=now + 300)
+        assert level == lookahead._level_of(outlook.plan.steps[1].option.rung)
+
+    @pytest.mark.parametrize("cycle", [60, 300, 900])
+    @pytest.mark.parametrize("offset", range(15))
+    def test_the_last_cycle_before_any_close_commands_the_plan_s_rung(self, offset, cycle):
+        """Wherever in a step the period ends, and however long the cycle, the last cycle that
+        acts commands the rung the plan chose for the stretch the devices are then left in."""
+        to = 21 * 60 + 30 + offset
+        document = heating(
+            active_period={"from": "20:00", "to": f"{to // 60:02d}:{to % 60:02d}", "end_state": "leave_unchanged"}
+        )
+        document["output"]["cycle_seconds"] = cycle
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        lookahead = Lookahead(document)
+        bindings = {**BINDINGS, "floor": 6.0}
+        last = NOW + (to - 20 * 60) * 60 - cycle
+        assert not lookahead.closes_before(bindings, last) and lookahead.closes_before(bindings, last + cycle)
+        outlook = lookahead.outlook(9.0, bindings, last, outside_forecast(value=5.0))
+        steps = outlook.plan.steps
+        choosing = next(index for index in range(len(steps) - 1) if steps[index + 1].step.holds)
+        assert lookahead.level_to_leave(outlook, closing=last + cycle) == lookahead._level_of(
+            steps[choosing].option.rung
+        )
 
     def test_the_level_of_a_mix_lies_between_its_stages(self):
         document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})

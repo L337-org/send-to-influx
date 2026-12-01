@@ -436,7 +436,8 @@ class PlanRecord(DataHandler):
         },
         "rung": {
             "kind": "state",
-            "description": "Where the plan runs on the ladder, its stages ordered by level and counted from 0. A "
+            "description": "Where the plan runs on the ladder, its stages ordered by level and counted from 0, one "
+            "per level (the earliest declared where stages share one, as a level runs only that). A "
             "fraction is a mix of two neighbouring stages: 1.25 is a quarter of the step at the stage above 1. "
             "Where acting is false it is -1, or the rung left in place where the devices are left unchanged.",
         },

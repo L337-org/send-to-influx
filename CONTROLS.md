@@ -1447,19 +1447,19 @@ draw, and the draw of the state the devices are left in while the control may no
 sum of its devices'. A value outside a driven device's table is refused rather than guessed.
 
 **Where the devices are left unchanged while the control may not act** (`end_state`, or
-`safe_state` where it has none, is `leave_unchanged`), a plan decides what they are left at.
-It chooses the rung for the last step before the control stops acting knowing that rung runs
-on, at its cost, until it acts again, so running a heater on through a night it cannot switch
-is weighed against the reading it keeps. **Through that last step, and on the last cycle before
-the control stops acting where the period ends between step boundaries, the control commands
-the plan's rung in place of the PID's demand**, because the PID does not know the stretch is
-coming; the PID is still stepped and recorded, and picks up again when the control resumes. A
-cap or a device's `min_transition_seconds` still applies to that command. The rung is a whole
-one, or a mix only where the stages it mixes differ just in driven devices, since a mix that
-switches a device is time-shared within each cycle and is never what the devices are left at.
-The plan can do this only where it knows in advance which steps those are, so
-`leave_unchanged` with a gate that reads the input `pid.input` names is refused; a gate on the
-clock or a forecast is fine.
+`safe_state` where it has none, is `leave_unchanged`), a plan decides what they are left at. It
+chooses the rung for the last step before the control stops acting knowing that rung runs on, at
+its cost, until it acts again, so running a heater on through a night it cannot switch is weighed
+against the reading it keeps. **Through that last step, and on the last cycle before the control
+stops acting where the period ends between step boundaries, the control commands the plan's rung
+in place of the PID's demand** (a window written on the clock, such as `enable_when: time < 1307`,
+counts as known in advance too), because the PID does not know the stretch is coming; the PID is
+still stepped and recorded, and picks up again when the control resumes. A cap or a device's
+`min_transition_seconds` still applies to that command. The rung is a whole one, or a mix only
+where the stages it mixes differ just in driven devices, since a mix that switches a device is
+time-shared within each cycle and is never what the devices are left at. The plan can do this only
+where it knows in advance which steps those are, so `leave_unchanged` with a gate that reads the
+input `pid.input` names is refused; a gate on the clock or a forecast is fine.
 
 **It needs a model.** The plan steps the model in `parameters` - `model_constant`, `model_self`,
 `model_device_<device>` and `model_input_<input>` - so fit one with `fit_control_model` first

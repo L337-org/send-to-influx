@@ -176,6 +176,20 @@ class TestTheParametersRoundTrip:
             readings.append(model.step(readings[-1], {"heater": 0.5}, {"outside": 4.0}, 6 * 3600))
         assert all(6.0 < later < earlier for earlier, later in zip(readings, readings[1:]))
 
+    @pytest.mark.parametrize("self_rate", [-0.1, -0.5, -0.9, -2.0])
+    @pytest.mark.parametrize("minutes", [5, 15, 60, 180, 600])
+    def test_any_step_moves_toward_where_the_rate_is_zero_without_passing_it(self, self_rate, minutes):
+        """Whatever the step's length beside the time constant, from either side."""
+        model = PlantModel(constant=1.0, self_rate=self_rate, devices={"heater": 2.0}, inputs={})
+        settled = -(1.0 + 2.0 * 0.5) / self_rate
+        for start in (settled + 10.0, settled - 10.0):
+            readings = [start]
+            for _ in range(6):
+                readings.append(model.step(readings[-1], {"heater": 0.5}, {}, minutes * 60))
+            gaps = [abs(reading - settled) for reading in readings]
+            assert all(later <= earlier for earlier, later in zip(gaps, gaps[1:]))
+            assert all((reading - settled) * (start - settled) >= 0 for reading in readings)
+
     def test_a_short_step_is_the_rate_over_the_step(self):
         model = PlantModel(constant=1.0, self_rate=-0.5, devices={"heater": 2.0}, inputs={"outside": 0.25})
         change = model.step(10.0, {"heater": 0.5}, {"outside": 4.0}, 1.0) - 10.0

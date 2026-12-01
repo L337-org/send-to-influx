@@ -1952,6 +1952,19 @@ class TestThePlanSection:
         errors = validate_control_structure("c", document)
         assert any("shorter than two 15-minute steps" in error for error in errors) is refused
 
+    @pytest.mark.parametrize("planning", [False, True], ids=["no-plan", "plan"])
+    @pytest.mark.parametrize("value", ["x", ["x"], 5], ids=["string", "list", "number"])
+    def test_no_section_of_any_shape_crashes_validation(self, planning, value):
+        """Every top-level key, each replaced by a value of the wrong kind: validation reports,
+        never raises, whatever the key and whether a plan is there to be checked too."""
+        template = a_planning_control() if planning else a_valid_control()
+        for key in template:
+            if key == "safe_state" and value == 5:
+                continue  # a number is a safe state: 5% for a dimmer, on for a switch
+            document = copy.deepcopy(template)
+            document[key] = value
+            assert validate_control(template["name"], document), f"{key}={value!r} passed validation"
+
     @pytest.mark.parametrize(
         "key, value, planning",
         [

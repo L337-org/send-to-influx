@@ -649,7 +649,8 @@ are gathered and before the controller steps. This is what must not change and w
 - **Before a stretch the devices are left unchanged through, the plan's rung is commanded.**
   `Lookahead.level_to_leave()` gives the level of the rung the step before the first holding one
   chose, where that is the present step, or where the next cycle will not act
-  (`Lookahead.closes_before()`, with this cycle's bindings) and that step has begun by then. The
+  (`Lookahead.closes_before()`, with this cycle's bindings and every clock input at that moment,
+  as a plan step takes them) and that step has begun by then. The
   second case exists because the gate is asked only at each step's start: a period ending at 20:32
   holds from the 20:45 step, so a cycle at 20:27 is the last that acts though the step after its own
   does not hold. In both cases `Controller.step(level=...)` builds the window from it in place of

@@ -55,7 +55,7 @@ from toinflux.planner import (
 )
 from toinflux.rules import RuleEvaluationError, RuleSyntaxError, parse_rule
 from toinflux.schedule import clock_reading, control_zone
-from toinflux.staging import build_ladder
+from toinflux.staging import build_ladder, first_at_each_level
 
 #: The key a control document plans under.
 PLAN_KEY = "plan"
@@ -173,7 +173,7 @@ class Lookahead:
         self.cost = _rule(plan.get("cost"), names, "plan.cost")
         controller = controller or Controller(document)
         self.max_level = controller.max_level_rule
-        self.ladder = reachable_ladder(build_ladder(section(document, "output").get("stages") or []))
+        self.ladder = first_at_each_level(build_ladder(section(document, "output").get("stages") or []))
         self.devices = document.get("devices") or {}
         self.inputs = document.get("inputs") or {}
         self.gate = Gate(document)
@@ -515,7 +515,7 @@ class Lookahead:
         time-proportions between them in the present: a plan that could only name whole rungs
         could not say "60% for the next hour". A mix's outputs and draw are the shares' weighted
         sum, which is what the model, linear in the outputs, makes of the step. Its ``rung`` is
-        its place on the ladder, ordered by level: 1.25 is a quarter of the step at the rung
+        its place on the ladder the plan works from, one stage per level: 1.25 is a quarter of the step at the rung
         above 1.
 
         Returns:
@@ -583,9 +583,10 @@ class Lookahead:
     def closes_before(self, bindings, moment):
         """Return whether the control will not act at a moment, judged with this cycle's bindings.
 
-        For the last cycle before the devices are left unchanged: the active period is a matter
-        of the clock, so is known ahead, and ``also_when`` and ``enable_when`` are judged with
-        the readings as they stand, since the next cycle's are not yet known.
+        For the last cycle before the devices are left unchanged. The clock is known ahead, so the
+        active period and every clock input are taken at that moment, as a plan's step takes
+        them; so a window written as ``enable_when: time < 1307`` closes when it says. Other
+        inputs are taken as they stand, since the next cycle's readings are not yet known.
 
         Args:
             bindings (dict): this cycle's bindings
@@ -595,8 +596,12 @@ class Lookahead:
             bool: True where it will not act; False where it will, or where the gate cannot be
             evaluated, which leaves the level to the step that holds
         """
+        then = dict(bindings)
+        for name, spec in self.inputs.items():
+            if is_clock_input(spec):
+                then[name] = clock_reading(spec.get("field"), moment, self.zone)
         try:
-            return not self.gate.would_act(bindings, datetime.datetime.fromtimestamp(moment, datetime.timezone.utc))
+            return not self.gate.would_act(then, datetime.datetime.fromtimestamp(moment, datetime.timezone.utc))
         except RuleEvaluationError:
             # Said by the cycle's own gate, which evaluates the same rules for this moment.
             return False
@@ -622,7 +627,7 @@ class Lookahead:
         A whole rung can, and a mix only where every device that differs between its two stages
         is driven, because a driven device holds one interpolated value across the window rather
         than switching between the two. Every option is already one a level reaches: see
-        :func:`reachable_ladder`.
+        :func:`staging.first_at_each_level`.
 
         Args:
             option (Option): a rung, a mix, or the state the devices are left in
@@ -787,24 +792,6 @@ def _pid_input(document):
     """
     pid = document.get("pid")
     return pid.get("input") if isinstance(pid, dict) else None
-
-
-def reachable_ladder(ladder):
-    """Return the stages a level can command, in ladder order: the earliest declared at each level.
-
-    The controller turns a level into stages through ``staging.bracket``, which of stages sharing
-    a level runs only the earliest declared, so a later one is never run by a level. A plan
-    offering it would cost and predict a stage that never runs, and a mix with it would lose the
-    mix the controller does run, between the levels either side. Rung numbers count along this
-    ladder.
-
-    Args:
-        ladder (tuple): Stage, from ``staging.build_ladder``
-
-    Returns:
-        tuple: Stage
-    """
-    return tuple(stage for index, stage in enumerate(ladder) if index == 0 or stage.level != ladder[index - 1].level)
 
 
 def gate_reads_reading(document):
