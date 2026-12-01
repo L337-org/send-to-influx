@@ -291,8 +291,45 @@ class TestTheGate:
         assert steps[7].option.rung > 0, "left off, the room would fall through the floor"
         assert outlook.plan.excursion == pytest.approx(0.0, abs=1e-6)
 
+    @pytest.mark.parametrize("floor", [5.5, 6.0, 7.0, 7.5])
+    def test_devices_that_switch_are_left_at_a_whole_rung_never_a_mix(self, floor):
+        """A mix of two stages that switch a heater is time-shared within each cycle, so once the
+        control stops acting the heater is on or off, never three quarters of the time."""
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        outlook = Lookahead(document).outlook(9.0, {**BINDINGS, "floor": floor}, NOW, outside_forecast(value=5.0))
+        steps = outlook.plan.steps
+        assert all(option.rung == int(option.rung) for option in steps[7].step.options)
+        assert steps[8].option.rung == int(steps[8].option.rung)
+        assert outlook.plan.excursion == pytest.approx(0.0, abs=1e-6)
+
+    def test_a_mix_that_differs_only_in_a_driven_device_can_be_left(self):
+        """A driven device holds one interpolated value across the window, so a mix between two
+        stages that differ only in it is a state the devices can be left in; one that switches
+        a heater is not."""
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        document["devices"]["near"] = {
+            "source": "hue",
+            "device": "Lamp",
+            "parameter": "brightness_pct",
+            "power": {0: 0, 100: 0.04},
+        }
+        for stage, value in zip(document["output"]["stages"], (0, 50, 100)):
+            stage["set"]["near"] = value
+        outlook = Lookahead(document).outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW, outside_forecast(value=5.0))
+        rungs = sorted(option.rung for option in outlook.plan.steps[7].step.options)
+        assert rungs == [0.0, 1.0, 1.25, 1.5, 1.75, 2.0]
+
     def test_devices_left_unchanged_by_a_gate_on_the_reading_cannot_be_planned(self):
         document = heating(enable_when="inside < 25", safe_state="leave_unchanged")
+        with pytest.raises(PlanningError, match="left unchanged"):
+            Lookahead(document).outlook(9.0, {**BINDINGS, "inside": 9.0}, NOW, outside_forecast())
+
+    def test_devices_left_unchanged_by_also_when_on_the_reading_cannot_be_planned(self):
+        document = heating(
+            active_period={"from": "20:00", "to": "22:00", "also_when": "inside < 5", "end_state": "leave_unchanged"}
+        )
         with pytest.raises(PlanningError, match="left unchanged"):
             Lookahead(document).outlook(9.0, {**BINDINGS, "inside": 9.0}, NOW, outside_forecast())
 

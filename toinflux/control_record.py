@@ -346,10 +346,10 @@ class ControlRecord(DataHandler):
                 "price": float(step.price),
                 "power": float(planned.option.power),
             }
-            # Always written, -1 where the control may not act: a rewrite keeps any field the new
-            # point leaves out, so a rung written only where acting would survive at a slot a
-            # later plan found not acting.
-            # A step that holds runs the rung chosen before it, but the control did not act there.
+            # Always written, -1 where the control may not act and the devices are put in their end
+            # state: a rewrite keeps any field the new point leaves out, so a rung written only where
+            # acting would survive at a slot a later plan found not acting. A step that holds runs
+            # the rung chosen before it, so it carries that rung, but the control does not act there.
             fields["acting"] = planned.option.rung is not None and not step.holds
             fields["rung"] = -1 if planned.option.rung is None else float(planned.option.rung)
             for name, value in (("lower", step.lower), ("upper", step.upper)):
@@ -426,7 +426,7 @@ class PlanRecord(DataHandler):
             "kind": "state",
             "description": "Where the plan runs on the ladder, its stages ordered by level and counted from 0. A "
             "fraction is a mix of two neighbouring stages: 1.25 is a quarter of the step at the stage above 1. "
-            "It is -1 where acting is false.",
+            "Where acting is false it is -1, or the rung left in place where the devices are left unchanged.",
         },
     }
 

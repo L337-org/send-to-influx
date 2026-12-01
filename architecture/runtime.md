@@ -584,9 +584,12 @@ parses only the plan's own three rule slots, which
   choice**: those steps are `Step(holds=True)`, and the planner treats a choosing step and the
   holding steps after it as one block (`planner._blocks()`), scoring and keeping the limits
   across the whole block, so the rung chosen before the control stops acting is the one that
-  runs through the stretch. Which steps hold must be known before choosing, so where the gate
+  runs through the stretch. That choosing step is offered only what can be left in place
+  (`Lookahead._can_be_left()`): whole rungs, and mixes whose stages differ only in driven
+  devices. Which steps hold must be known before choosing, so where the gate
   reads the controlled reading it is a `PlanningError` (`Lookahead._open_by_reading()`), and
-  `controls._check_plan_can_cost_the_closing_state()` refuses that document first. A plan whose
+  `controls._check_plan_can_cost_the_closing_state()` refuses that document first; both ask
+  `lookahead.gate_reads_reading()`, so they cannot disagree. A plan whose
   first step holds has no choice to hold, and is a `PlanningError` too.
 - **A rung's draw is the sum of its devices'** `power`, through `planner.draw()`; a driven
   device's value outside its table is a `PlanningError` naming the device.

@@ -1428,7 +1428,10 @@ sum of its devices'. A value outside a driven device's table is refused rather t
 `safe_state` where it has none, is `leave_unchanged`), they stay at whatever the control last
 set, so the plan chooses the rung for the last step before it stops acting knowing that rung
 runs on, at its cost, until it acts again. Running a heater on through the night it cannot
-switch is weighed against the reading it keeps. The plan can do that only where it knows in
+switch is weighed against the reading it keeps. It chooses a whole rung for that, or a mix
+only where the stages it mixes differ just in driven devices, since a mix that switches a
+device is time-shared within each cycle and is never what the devices are left at. The plan
+can do that only where it knows in
 advance which steps those are, so `leave_unchanged` with a gate that reads the input
 `pid.input` names is refused; a gate on the clock or a forecast is fine.
 

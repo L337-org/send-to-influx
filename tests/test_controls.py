@@ -1978,6 +1978,12 @@ class TestThePlanSection:
         document["enable_when"] = "inside < 25"
         assert any("left unchanged" in error for error in validate_control_structure("c", document))
 
+    def test_devices_left_unchanged_by_also_when_on_the_reading_cannot_be_planned(self):
+        document = a_planning_control()
+        document["active_period"]["end_state"] = "leave_unchanged"
+        document["active_period"]["also_when"] = "inside < 5"
+        assert any("left unchanged" in error for error in validate_control_structure("c", document))
+
 
 class TestRulesOnTheReading:
     def test_a_limit_that_reads_the_controlled_input_is_refused(self):

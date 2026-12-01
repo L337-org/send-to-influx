@@ -289,6 +289,18 @@ class TestThePlanAsWritten:
         assert last["acting"] == "false"
         assert float(last["rung"]) == float(held.option.rung)
 
+    def test_a_mix_is_written_as_its_fractional_rung(self, record, influx):
+        from toinflux.planner import Option
+
+        outlook = self._outlook([])
+        steps = list(outlook.plan.steps)
+        mixed = Option(0.5, {"heater": 0.5}, 1.0)
+        steps[1] = type(steps[1])(**{**vars(steps[1]), "option": mixed})
+        record.write_plan(
+            type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, tuple(steps))}), []
+        )
+        assert float(_plan_fields(influx)[0]["rung"]) == 0.5
+
     def test_inputs_named_x_and_x_from_each_keep_their_own_fields(self, record, influx):
         record.write_plan(self._outlook(["x", "x_from"]), ["x", "x_from"])
         fields = _plan_fields(influx)[0]

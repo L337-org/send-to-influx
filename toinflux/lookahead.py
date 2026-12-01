@@ -28,13 +28,14 @@ __author__ = "Gavin Lucas"
 __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
+import dataclasses
 import datetime
 import functools
 import math
 from dataclasses import dataclass
 
 from toinflux.controller import Controller
-from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, SETPOINT_NAME, is_clock_input, rule_names
+from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, SETPOINT_NAME, is_clock_input, parameter_devices, rule_names
 from toinflux.exceptions import ConfigError, ToolParamError
 from toinflux.gating import Gate, commands_for
 from toinflux.general import render_external
@@ -190,10 +191,7 @@ class Lookahead:
         # gate, cap or cost that reads it is worked out at each reading the plan considers.
         self.controlled = controlled_input(document)
         reading_dependent = (lambda text: _reads_controlled(text, document)) if self.controlled else (lambda _: False)
-        period = document.get("active_period") or {}
-        self.gate_reads_reading = any(
-            reading_dependent(text) for text in (document.get("enable_when"), period.get("also_when"))
-        )
+        self.gate_reads_reading = gate_reads_reading(document)
         cap_reads_setpoint = self.max_level is not None and SETPOINT_NAME in rule_reads(
             self.max_level.source, names + (SETPOINT_NAME,)
         )
@@ -308,6 +306,13 @@ class Lookahead:
             steps.append(self._step(start, seconds, values))
             sources.append(origin)
             used.append({name: values[name] for name in origin if name in values})
+        # The step that chooses for a stretch the devices are left in chooses only what can be left
+        # in place: a mix of two stages that switch something is time-shared within each cycle,
+        # so after the last one the devices sit at one stage or the other, never the mix.
+        for index in range(len(steps) - 1):
+            if steps[index + 1].holds and not steps[index].holds:
+                kept = tuple(option for option in steps[index].options if self._can_be_left(option))
+                steps[index] = dataclasses.replace(steps[index], options=kept)
         kwargs = {} if clock is None else {"clock": clock}
         plan = make_plan(self.model, reading, steps, deadline=deadline, **kwargs)
         return Outlook(plan=plan, sources=tuple(sources), values=tuple(used), horizon=end)
@@ -535,6 +540,26 @@ class Lookahead:
             self._acting = tuple(options)
         return self._acting
 
+    def _can_be_left(self, option):
+        """Return whether the devices can be left running an option once the control stops acting.
+
+        A whole rung can. A mix can only where every device that differs between its two stages
+        is driven, because a driven device holds one interpolated value across the window rather
+        than switching between the two.
+
+        Args:
+            option (Option): a rung, a mix, or the state the devices are left in
+
+        Returns:
+            bool: True where it can
+        """
+        if option.rung is None or option.rung == int(option.rung):
+            return True
+        position = int(option.rung)
+        below, above = dict(self.ladder[position].states), dict(self.ladder[position + 1].states)
+        driven = parameter_devices(self.devices)
+        return all(device in driven for device in below.keys() | above.keys() if below.get(device) != above.get(device))
+
     def _left_in(self):
         """Return the state the devices are put in while the control may not act.
 
@@ -653,6 +678,26 @@ def pid_inputs(document):
     return (
         {name for name in rule_reads(text, rule_names(document)) if name in inputs} if isinstance(text, str) else set()
     )
+
+
+def gate_reads_reading(document):
+    """Return whether the gate, ``enable_when`` or ``active_period.also_when``, reads the controlled reading.
+
+    One answer for validation and the running plan, so the two cannot disagree about which
+    documents can be planned.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        bool: True where either reads an input ``pid.input`` reads; False where ``pid.input`` does
+            not name one input, which validation refuses separately for a gate that reads it
+    """
+    if controlled_input(document) is None:
+        return False
+    period = document.get("active_period")
+    period = period if isinstance(period, dict) else {}
+    return any(_reads_controlled(text, document) for text in (document.get("enable_when"), period.get("also_when")))
 
 
 def _reads_controlled(text, document):

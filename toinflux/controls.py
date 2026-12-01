@@ -1245,13 +1245,9 @@ def _check_plan_can_cost_the_closing_state(document, errors) -> None:
         document (dict): the control document
         errors (list): appended to with any problems found
     """
-    from toinflux.lookahead import _reads_controlled
+    from toinflux.lookahead import gate_reads_reading
 
-    period = document.get("active_period") if isinstance(document.get("active_period"), dict) else {}
-    gate_reads_reading = any(
-        _reads_controlled(text, document) for text in (document.get("enable_when"), period.get("also_when"))
-    )
-    if _plan_closing_state(document) == SAFE_STATE_LEAVE_UNCHANGED and gate_reads_reading:
+    if _plan_closing_state(document) == SAFE_STATE_LEAVE_UNCHANGED and gate_reads_reading(document):
         errors.append(
             "plan: the devices are left unchanged while the control may not act, and whether it acts depends on "
             "the reading pid.input gives, so a plan cannot know in advance which steps hold what; use "
