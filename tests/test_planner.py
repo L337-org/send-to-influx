@@ -6,7 +6,9 @@ against a lower limit, a cooler against an upper one, a band with both, and pric
 through the horizon, including below zero.
 """
 
+import itertools
 import math
+import random
 import sys
 import time
 
@@ -175,6 +177,96 @@ class TestWhenTwoPlansBothKeepTheLimits:
         assert all(planned.option is not wasteful for planned in plan.steps)
 
 
+def exhaustive(model, reading, horizon):
+    """Return the best (excursion, cost) over every sequence of options, by trying them all.
+
+    Args:
+        model (PlantModel): the plant
+        reading (float): the reading now
+        horizon (list): the Steps
+
+    Returns:
+        tuple: (excursion, cost)
+    """
+    best = None
+    for sequence in itertools.product(*(step.options for step in horizon)):
+        current, excursion, cost = reading, 0.0, 0.0
+        for step, option in zip(horizon, sequence):
+            current = model.step(current, option.outputs, step.inputs, step.seconds)
+            excursion += max(0.0, (step.lower or -math.inf) - current) + max(0.0, current - (step.upper or math.inf))
+            cost += step.price * option.power * step.seconds / 3600.0
+        excursion *= QUARTER / 3600.0
+        if best is None or excursion < best[0] - 1e-9 or (abs(excursion - best[0]) <= 1e-9 and cost < best[1]):
+            best = (excursion, cost)
+    return best
+
+
+class TestAgainstEveryPossiblePlan:
+    """The planner against exhaustive search over every sequence of rungs, on short horizons.
+
+    **It never goes further outside the limits than the best plan does**, because whether a
+    plan can keep them is worked out exactly. **Its cost is the best plan's, or within one
+    step's price of it**: the cost still to come is interpolated on the grid, and where the
+    cheapest plan turns on a threshold between two grid readings it can choose one step dearer,
+    deep in the horizon. Only the first step is ever run before the plan is made again.
+    """
+
+    KINDS = ("lower", "upper", "band")
+
+    def cases(self, kind, count=60, seed=7):
+        """Yield random plants of one kind, each able to hold its limit with the unit on.
+
+        The plant settles three degrees on the wrong side of the limit with the unit off, and
+        a random distance past it on the right side with the unit on.
+        """
+        rng = random.Random(seed)
+        for _ in range(count):
+            rate = rng.uniform(0.1, 1.0)
+            middle = rng.uniform(3.0, 7.0)
+            toward = -1.0 if kind == "upper" else 1.0
+            settles_off = middle - 3.0 * toward
+            model = PlantModel(
+                constant=rate * settles_off,
+                self_rate=-rate,
+                devices={"unit": toward * rate * rng.uniform(3.5, 8.0)},
+                inputs={},
+            )
+            lower = middle if kind in ("lower", "band") else None
+            upper = {"lower": None, "upper": middle, "band": middle + 1.5}[kind]
+            prices = [rng.choice([1.0, 5.0, 30.0, -2.0]) for _ in range(8)]
+            horizon = [
+                Step(index * QUARTER, QUARTER, {}, lower, upper, price, (OFF, ON)) for index, price in enumerate(prices)
+            ]
+            yield model, middle + toward * rng.uniform(-0.5, 1.5), horizon
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_it_never_breaches_more_and_never_costs_more_than_a_step_over_the_best(self, kind):
+        holding, exact = 0, 0
+        for model, reading, horizon in self.cases(kind):
+            plan = make_plan(model, reading, horizon)
+            excursion, cost = exhaustive(model, reading, horizon)
+            assert plan.excursion <= excursion + 1e-9
+            if excursion <= 1e-9:
+                holding += 1
+                assert plan.cost <= cost + max(abs(step.price) for step in horizon) * QUARTER / 3600.0 + 1e-9
+                exact += plan.cost <= cost + 1e-9
+        assert holding >= 30, "too few cases can hold the limits to show anything"
+        assert exact >= 0.9 * holding
+
+    def test_the_review_case_a_grid_comparison_got_wrong(self):
+        """Off in the second step keeps the limit, by 0.02, and saves 7.5. Compared on the grid's
+        interpolated excursion, the heater ran in all twelve steps."""
+        model = PlantModel(0.0, -0.31588402467712884, {"unit": 1.766155823549104}, {})
+        prices = [1, 30, 1, 5, 5, 5, 1, 30, 5, 1, 30, 5]
+        horizon = [
+            Step(index * QUARTER, QUARTER, {}, 5.77651133393328, None, price, (OFF, ON))
+            for index, price in enumerate(prices)
+        ]
+        plan = make_plan(model, 6.669057778893201, horizon)
+        assert plan.excursion == 0.0
+        assert plan.cost == pytest.approx(22.25)
+
+
 class TestStepsWhereTheControlMayNotAct:
     def test_it_heats_beforehand_where_it_will_be_unable_to_later(self):
         """The control may act only for the first two hours; after that its devices are left
@@ -218,10 +310,25 @@ class TestWhatItRefuses:
         with pytest.raises(PlanningError, match="finite"):
             make_plan(heater(), math.nan, steps(4, 1.0))
 
-    def test_a_deadline_that_passes(self):
+    def test_a_deadline_that_passes_says_how_far_it_got(self):
+        with pytest.raises(PlanningError, match="did not finish in time: 0 of 4 steps scored"):
+            make_plan(heater(), 5.0, steps(4, 1.0), deadline=-1, clock=lambda: 0)
         ticks = iter(range(100))
-        with pytest.raises(PlanningError, match="in time"):
-            make_plan(heater(), 5.0, steps(16, 1.0), deadline=3, clock=lambda: next(ticks))
+        with pytest.raises(PlanningError, match="did not finish in time: 3 of 16 steps scored"):
+            make_plan(heater(), 5.0, steps(16, 1.0), deadline=2, clock=lambda: next(ticks))
+
+    def test_a_price_or_a_limit_that_is_not_a_number(self):
+        for field in ("price", "lower", "upper"):
+            horizon = [Step(**{**vars(step), field: math.nan}) for step in steps(4, 1.0, lower=1.0, upper=9.0)]
+            with pytest.raises(PlanningError, match="not a finite number"):
+                make_plan(heater(), 5.0, horizon)
+
+    @pytest.mark.parametrize("first", [True, False])
+    def test_an_output_that_is_not_a_number_whichever_option_it_is(self, first):
+        broken = Option(rung=2, outputs={"unit": math.nan}, power=1.0)
+        options = (broken, OFF) if first else (OFF, broken)
+        with pytest.raises(PlanningError, match="not a finite number"):
+            make_plan(heater(), 5.0, steps(4, 1.0, options=options))
 
 
 class TestTiming:

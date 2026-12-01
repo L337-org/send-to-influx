@@ -452,25 +452,39 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
 - **Within the limits first, then cost, compared in that order rather than weighted.** A step's
   excursion is how far its end reading lies outside the limits, times its hours. No single
   weight between an excursion and a price suits every plant and tariff, and one small enough to
-  let cost matter is large enough for some price to buy an excursion. Excursions within
-  `EXCURSION_TOLERANCE` are equal, because interpolating the grid leaves noise of about that size
-  in a total that should be zero.
+  let cost matter is large enough for some price to buy an excursion.
+- **Whether the limits can be kept is worked out exactly, never on the grid** (`_keepable()`):
+  backward from the horizon, the set of readings at each step from which every later step can
+  end within its limits. The model is affine in the reading and the limits are intervals, so
+  each set is a union of intervals. Where an option keeps the limits, `_choose()` picks among
+  those by cost alone. **Rejected: comparing the grid's interpolated excursions.** Near the edge
+  of a limit, interpolation blurs a plan that holds it with one that misses by a fraction of the
+  spacing, and that blur outweighed any price: a review found a plan heating all twelve steps at
+  a cost of 29.75 where switching off for one kept the limit by 0.02 and cost 22.25. A tolerance
+  scaled to the grid was rejected too, because it trades a real breach of up to that size for a
+  saving.
 - **Dynamic programming over one grid of readings per step**, each spanning exactly the readings
   the plant can reach by then (`_envelope()`: the model is affine in the reading, so each
   option's extremes are at the range's ends). A global grid wastes most of its points on
-  readings no plan can reach. The backward pass scores each grid reading; the forward pass steps
-  the model exactly from the actual reading and chooses by those scores, so the predicted
-  trajectory is the model's own and not rounded to the grid.
+  readings no plan can reach. The grid carries only the cost still to come; the forward pass
+  steps the model exactly from the actual reading, so the predicted trajectory is the model's
+  own and not rounded to the grid.
+- **Accepted: cost is optimal to within about one step's price.** The cost still to come is a
+  step function of the reading, and interpolating it can choose a plan one step dearer where the
+  cheapest turns on a threshold between two grid readings, deep in the horizon. Only the first
+  step is ever run before the plan is remade. `TestAgainstEveryPossiblePlan` holds the bound,
+  and that it never breaches more than the best plan, against exhaustive search.
 - **One rung per step.** Time-proportioning between two rungs is the PID's job in the present;
   planning mixes would multiply the options for a saving the next cycle's replan recovers.
 - **Steps where the control may not act offer one option**, the state its devices are left in,
   costed like any other. That is how a plan learns to act before a window closes rather than
   planning output it will never be allowed to deliver.
 - **No plan rather than part of one.** `make_plan()` raises `PlanningError` on no steps, a step
-  with no options, a model term no step gives a value, a reading that is not finite, or a
-  deadline passed. A plan cut short scores its last steps as though nothing followed, so it is a
-  different and worse answer, not a cheaper version of the right one; the caller runs on its
-  setpoint rule instead.
+  with no options, a model term no step gives a value, a price, limit or predicted reading that
+  is not finite (checked one by one, because `min` and `max` pass over a nan), or a deadline
+  passed. A plan cut short scores its last steps as though nothing followed, so it is a
+  different and worse answer, not a cheaper version of the right one; a caller should fall back
+  on something that needs no plan.
 - **A future step takes the shortest collected lead time whose series reaches it**
   (`forecast_value()`): each lead's series holds, per slot, the last forecast made at least that
   far ahead, so the shortest that covers a moment is the freshest. A slot covers from its stamp

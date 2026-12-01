@@ -13,11 +13,23 @@ for some price to buy an excursion. A step's excursion is how far its end readin
 the limits, times the step's length in hours.
 
 **Solved by dynamic programming over a grid of readings**, one grid per step spanning every
-reading the plant can reach by then, in pure Python: the problem is a few hundred readings by a
-handful of rungs by a hundred or so steps, and a compiled solver would cost the ``.deb`` its
-single architecture-independent build. The grid only scores what follows a step; the trajectory
-itself is stepped through the model exactly, so the predicted readings are the model's own and
-not rounded to the grid.
+reading the plant can reach by then, in pure Python, because a compiled solver would cost the
+``.deb`` its single architecture-independent build. The grid only scores what follows a step;
+the trajectory itself is stepped through the model exactly, so the predicted readings are the
+model's own and not rounded to the grid.
+
+**Whether the limits can be kept is worked out exactly, not on the grid.** A score read between
+two grid readings is interpolated, and near the edge of what keeps a limit that blurs a plan
+that holds it with one that misses it by a fraction of the grid's spacing; compared on the grid,
+that blur outweighs any price, and a dearer plan wins. So the planner first works backward the
+exact set of readings, at each step, from which every later step can end within its limits -
+a union of intervals, because the model is affine in the reading and the limits are intervals -
+and where a step can keep the limits it chooses among the options that do by cost alone. The
+grid then only interpolates the cost still to come. That is a step function of the reading, so
+where the cheapest plan turns on a threshold between two grid readings a plan can come out
+dearer by about one step's cost, deep in the horizon; only the first step is ever run before
+the plan is made again, and ``tests/test_planner.py::TestAgainstEveryPossiblePlan`` holds the
+bound against exhaustive search.
 
 Nothing here reads InfluxDB, evaluates a rule or knows what a device is: the caller works out
 each step's inputs, limits, price and rungs, so everything here can be tested on a synthetic
@@ -40,21 +52,21 @@ from dataclasses import dataclass
 from toinflux.exceptions import ToInfluxError
 from toinflux.plant_model import SECONDS_PER_HOUR
 
-#: Readings in each step's grid. Enough that the spacing is a small fraction of any band an
-#: author would write, few enough that a day of fifteen-minute steps plans in well under a
-#: second; measured, not guessed, by ``tests/test_planner.py::TestTiming``.
+#: Readings in each step's grid: resolution against planning time, which grows in proportion.
+#: It decides only how accurately the cost still to come is scored; whether the limits can be
+#: kept is worked out exactly, so this need not be fine.
 GRID_POINTS = 121
 
 #: Two excursions closer than this, in reading-hours, are the same excursion, and cost decides.
-#: Interpolating the grid leaves noise of about this size in a total that should be zero.
-EXCURSION_TOLERANCE = 1e-6
+#: Compared only where no option can keep the limits, between plans that cannot; only rounding.
+EXCURSION_TOLERANCE = 1e-9
 
 
 class PlanningError(ToInfluxError):
     """No plan could be made, and why.
 
-    Not a configuration fault and not a failed cycle: the caller runs the control on its
-    ordinary setpoint rule instead, and records the reason this carries.
+    Not a configuration fault and not a failed cycle: no plan is a reason to fall back on
+    something that needs none, and the reason this carries is what a caller should record.
     """
 
 
@@ -197,14 +209,138 @@ def _better(excursion, cost, best_excursion, best_cost):
     return cost < best_cost
 
 
+#: The most separate intervals a set of readings that can still keep the limits may break into
+#: before planning gives up. Each option's set is one interval, and with the few rungs a ladder
+#: has they overlap into one or two; a set this fragmented is a plant the grid cannot plan.
+MAX_INTERVALS = 256
+
+#: How far outside an interval a reading may be and still be in it: only rounding, from stepping
+#: the model one way and inverting it the other.
+_ROUNDING = 1e-9
+
+
+def _union(intervals):
+    """Return a set of readings as sorted, disjoint closed intervals.
+
+    Args:
+        intervals (list): ``(low, high)`` pairs, in any order, possibly overlapping
+
+    Returns:
+        list: the same set, merged
+    """
+    merged = []
+    for low, high in sorted(interval for interval in intervals if interval[0] <= interval[1]):
+        if merged and low <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], high))
+        else:
+            merged.append((low, high))
+    return merged
+
+
+def _intersect(intervals, low, high):
+    """Return a set of readings cut to a range.
+
+    Args:
+        intervals (list): sorted disjoint ``(low, high)`` pairs
+        low (float): the range's low end, or -inf
+        high (float): its high end, or inf
+
+    Returns:
+        list: sorted disjoint pairs
+    """
+    return [(max(a, low), min(b, high)) for a, b in intervals if max(a, low) <= min(b, high)]
+
+
+def _contains(intervals, reading):
+    """Return whether a reading lies in a set of readings, to rounding.
+
+    Args:
+        intervals (list): sorted disjoint ``(low, high)`` pairs
+        reading (float): the reading
+
+    Returns:
+        bool: True where it does
+    """
+    at = bisect.bisect_right(intervals, (reading, math.inf)) - 1
+    candidates = intervals[max(at, 0) : at + 2]
+    return any(low - _ROUNDING <= reading <= high + _ROUNDING for low, high in candidates)
+
+
+def _affine(model, step, option):
+    """Return an option's step as ``slope * reading + offset``, which the model is.
+
+    Args:
+        model (PlantModel): the plant
+        step (Step): the step
+        option (Option): the option
+
+    Returns:
+        tuple: (slope, offset)
+    """
+    offset = model.step(0.0, option.outputs, step.inputs, step.seconds)
+    return model.step(1.0, option.outputs, step.inputs, step.seconds) - offset, offset
+
+
+def _preimage(intervals, slope, offset):
+    """Return the readings an affine step takes into a set.
+
+    Args:
+        intervals (list): sorted disjoint ``(low, high)`` pairs
+        slope (float): the step's slope
+        offset (float): its offset
+
+    Returns:
+        list: ``(low, high)`` pairs, unmerged
+    """
+    if slope == 0.0:
+        return [(-math.inf, math.inf)] if _contains(intervals, offset) else []
+    pairs = [((low - offset) / slope, (high - offset) / slope) for low, high in intervals]
+    return [(min(pair), max(pair)) for pair in pairs]
+
+
+def _keepable(model, steps):
+    """Return, per step boundary, the readings from which every later step can end within its limits.
+
+    Worked backward exactly rather than on the grid: the model is affine in the reading and the
+    limits are intervals, so each such set is a union of intervals. Knowing it exactly is what
+    keeps the grid's blur out of the question the planner answers first.
+
+    Args:
+        model (PlantModel): the plant
+        steps (list): every Step
+
+    Returns:
+        list: per step, the readings it must end in to keep the limits from there on
+
+    Raises:
+        PlanningError: where a set breaks into more than :data:`MAX_INTERVALS` intervals
+    """
+    sets = [None] * len(steps) + [[(-math.inf, math.inf)]]
+    targets = [None] * len(steps)
+    for index in reversed(range(len(steps))):
+        step = steps[index]
+        low = -math.inf if step.lower is None else step.lower
+        high = math.inf if step.upper is None else step.upper
+        targets[index] = _intersect(sets[index + 1], low, high)
+        pieces = []
+        for option in step.options:
+            pieces += _preimage(targets[index], *_affine(model, step, option))
+        sets[index] = _union(pieces)
+        if len(sets[index]) > MAX_INTERVALS:
+            raise PlanningError(
+                f"the readings that can keep the limits break into more than {MAX_INTERVALS} pieces at step {index}"
+            )
+    return targets
+
+
 class _Grid:
-    """The readings one step's outcomes are scored at, and the scores themselves."""
+    """The readings one boundary's outcomes are scored at, and the scores themselves."""
 
     def __init__(self, low, high, points):
         """Lay out the readings.
 
         Args:
-            low (float): the lowest reading the plant can be at by this step
+            low (float): the lowest reading the plant can be at by this boundary
             high (float): the highest
             points (int): how many readings, where low and high differ
         """
@@ -228,8 +364,8 @@ class _Grid:
     def score(self, reading):
         """Return the best (excursion, cost) still to come from a reading, interpolated.
 
-        A reading off the grid's ends is scored at the nearest end; the grid spans every
-        reading the plant can reach, so that is only rounding.
+        A reading off the grid's ends is scored at the nearest end; the grid spans every reading
+        the plant can reach, so that is only rounding.
 
         Args:
             reading (float): the reading
@@ -261,6 +397,9 @@ def _envelope(model, reading, steps):
 
     Returns:
         list: (low, high) per step boundary, the first being the reading now
+
+    Raises:
+        PlanningError: where the model predicts a reading that is not a finite number
     """
     bounds = [(reading, reading)]
     for step in steps:
@@ -268,6 +407,9 @@ def _envelope(model, reading, steps):
         ends = [
             model.step(end, option.outputs, step.inputs, step.seconds) for option in step.options for end in (low, high)
         ]
+        # Each one, because min and max pass over a nan anywhere but first.
+        if not all(math.isfinite(end) for end in ends):
+            raise PlanningError("the model predicts a reading that is not a finite number within the horizon")
         bounds.append((min(ends), max(ends)))
     return bounds
 
@@ -277,7 +419,7 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
 
     Raises rather than returning an empty or partial plan: a plan cut short scores its last
     steps as though nothing followed them, so it is not a cheaper version of the full one but
-    a different and worse answer, and the caller is better off on its ordinary setpoint rule.
+    a different and worse answer, and a caller is better off with something that needs no plan.
 
     Args:
         model (PlantModel): the plant, with a term for every input and device any step names
@@ -294,24 +436,28 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
 
     Raises:
         PlanningError: where there are no steps, a step offers nothing to do, the model cannot
-            step one of them, it predicts a reading that is not a number, or the deadline passes
+            step one of them, it predicts a reading that is not a number, a value a step carries
+            is not a number, or the deadline passes
     """
     steps = list(steps)
-    grids = _grids(model, reading, steps, points)
+    bounds = _bounds(model, reading, steps)
+    targets = _keepable(model, steps)
+    grids = [_Grid(low, high, points) for low, high in bounds]
     # Backward: each grid reading's best outcome from there to the end. The last boundary has
     # nothing after it, so its scores stay zero.
     for index in reversed(range(len(steps))):
         if deadline is not None and clock() > deadline:
-            raise PlanningError(f"planning did not finish in time: {len(steps) - index} of {len(steps)} steps scored")
+            raise PlanningError(
+                f"planning did not finish in time: {len(steps) - 1 - index} of {len(steps)} steps scored"
+            )
         here = grids[index]
         for position in range(here.count):
-            best = _best_option(model, here.reading(position), steps[index], grids[index + 1])
+            best = _choose(model, here.reading(position), steps[index], grids[index + 1], targets[index])
             here.excursion[position], here.cost[position] = best.excursion, best.cost
-    # Forward: from the actual reading, stepping the model exactly, choosing each step's option
-    # by the scores of what follows it.
+    # Forward: from the actual reading, stepping the model exactly.
     planned, current = [], reading
     for index, step in enumerate(steps):
-        best = _best_option(model, current, step, grids[index + 1])
+        best = _choose(model, current, step, grids[index + 1], targets[index])
         planned.append(
             PlannedStep(
                 step=step, option=best.option, reading=best.end, excursion=best.own_excursion, cost=best.own_cost
@@ -321,17 +467,16 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
     return Plan(start=reading, steps=tuple(planned))
 
 
-def _grids(model, reading, steps, points):
-    """Return the grid for each step boundary, after checking the steps can be planned at all.
+def _bounds(model, reading, steps):
+    """Return the readings reachable at each step boundary, after checking the steps can be planned.
 
     Args:
         model (PlantModel): the plant
         reading (float): the reading now
         steps (list): the Steps
-        points (int): readings in each grid
 
     Returns:
-        list: one _Grid per step boundary, the first being the reading now
+        list: (low, high) per step boundary, the first being the reading now
 
     Raises:
         PlanningError: as :func:`make_plan` says, for everything but the deadline
@@ -341,13 +486,13 @@ def _grids(model, reading, steps, points):
     for position, step in enumerate(steps):
         if not step.options:
             raise PlanningError(f"step {position} offers nothing to run")
+        for what, value in (("price", step.price), ("lower limit", step.lower), ("upper limit", step.upper)):
+            if value is not None and not math.isfinite(value):
+                raise PlanningError(f"step {position}'s {what} is {value!r}, which is not a finite number")
     try:
-        bounds = _envelope(model, reading, steps)
+        return _envelope(model, reading, steps)
     except KeyError as exc:
         raise PlanningError(f"the model has a term for {exc.args[0]!r}, which no step gives a value") from exc
-    if not all(math.isfinite(value) for pair in bounds for value in pair):
-        raise PlanningError("the model predicts a reading that is not a finite number within the horizon")
-    return [_Grid(low, high, points) for low, high in bounds]
 
 
 @dataclass(frozen=True)
@@ -371,27 +516,58 @@ class _Choice:
     cost: float
 
 
-def _best_option(model, start, step, after):
-    """Return the best option from a reading over a step, scoring what follows from a grid.
+def _score(model, start, step, after, option):
+    """Return one option from a reading over a step, scoring what follows from a grid.
 
     Args:
         model (PlantModel): the plant
         start (float): the reading at the step's start
         step (Step): the step
         after (_Grid): the scores of the boundary at the step's end
+        option (Option): the option
+
+    Returns:
+        _Choice: the option and its scores
+
+    Raises:
+        PlanningError: where the model predicts a reading that is not a finite number
+    """
+    end = model.step(start, option.outputs, step.inputs, step.seconds)
+    if not math.isfinite(end):
+        raise PlanningError("the model predicts a reading that is not a finite number within the horizon")
+    rest_excursion, rest_cost = after.score(end)
+    own_excursion = _excursion(end, step)
+    own_cost = step.price * option.power * step.seconds / SECONDS_PER_HOUR
+    return _Choice(option, end, own_excursion, own_cost, own_excursion + rest_excursion, own_cost + rest_cost)
+
+
+def _choose(model, start, step, after, target):
+    """Return the best option from a reading over a step.
+
+    **Where some option keeps the limits from here on, the cheapest of those**, decided by
+    whether its end reading is in the exact set that can (``target``) rather than by the grid's
+    interpolated excursion, so the grid's blur cannot make a plan that holds look like one that
+    breaches. Otherwise the least excursion the scores show, then the least cost.
+
+    Args:
+        model (PlantModel): the plant
+        start (float): the reading at the step's start
+        step (Step): the step
+        after (_Grid): the scores of the boundary at the step's end
+        target (list): the readings this step must end in to keep the limits from there on
 
     Returns:
         _Choice: the best option
     """
-    hours = step.seconds / SECONDS_PER_HOUR
-    best = None
-    for option in step.options:
-        end = model.step(start, option.outputs, step.inputs, step.seconds)
-        rest_excursion, rest_cost = after.score(end)
-        own_excursion, own_cost = _excursion(end, step), step.price * option.power * hours
-        excursion, cost = own_excursion + rest_excursion, own_cost + rest_cost
-        if best is None or _better(excursion, cost, best.excursion, best.cost):
-            best = _Choice(option, end, own_excursion, own_cost, excursion, cost)
+    scored = [_score(model, start, step, after, option) for option in step.options]
+    keeping = [choice for choice in scored if _contains(target, choice.end)]
+    if keeping:
+        best = min(keeping, key=lambda each: each.cost)
+        return _Choice(best.option, best.end, 0.0, best.own_cost, 0.0, best.cost)
+    best = scored[0]
+    for choice in scored[1:]:
+        if _better(choice.excursion, choice.cost, best.excursion, best.cost):
+            best = choice
     return best
 
 
