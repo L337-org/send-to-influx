@@ -1,0 +1,494 @@
+"""Tests for toinflux/lookahead.py: what a control expects over the steps ahead.
+
+The documents here are synthetic and stripped to what planning reads. Forecasts are handed in
+as :func:`stored_forecasts` returns them, except in ``TestStoredForecasts``, which answers the
+range reads from a stand-in handler and canned series.
+"""
+
+import contextlib
+import copy
+import datetime
+
+import pytest
+
+from toinflux import lookahead
+from toinflux.carbonintensity import CarbonIntensity
+from toinflux.exceptions import ConfigError
+from toinflux.general import known_sources, source_class
+from toinflux.lookahead import FROM_CLOCK, FROM_FALLBACK, FROM_READING, MAX_FORECAST_POINTS, Lookahead, stored_forecasts
+from toinflux.openmeteo import OpenMeteo
+from toinflux.planner import PlanningError
+
+HOUR = 3600.0
+
+#: 20:00 in London on a Tuesday in December, which is 20:00 UTC.
+NOW = datetime.datetime(2026, 12, 1, 20, 0, tzinfo=datetime.timezone.utc).timestamp()
+
+
+def heating(**changes):
+    """Return a heating control that plans.
+
+    A room losing heat toward the outside with a time constant of about an hour, a ladder of
+    two heaters, and a lower limit of 8.
+
+    Args:
+        **changes: top-level keys to replace
+
+    Returns:
+        dict: the document
+    """
+    document = {
+        "timezone": "Europe/London",
+        "parameters": {
+            "floor": 8.0,
+            "model_constant": 0.0,
+            "model_self": -0.9,
+            "model_device_far": 1.2,
+            "model_device_near": 1.7,
+            "model_input_outside": 0.9,
+        },
+        "inputs": {
+            "inside": {"source": "hue", "field": "temperature_room", "max_age": 300},
+            "outside": {"source": "openmeteo", "field": "temperature_2m", "max_age": 10800},
+            "time": {"source": "clock", "field": "minute_of_day"},
+        },
+        "pid": {"input": "inside", "setpoint": "floor", "kp": 500.0, "ki": 0.1, "kd": 0.0},
+        "output": {
+            "cycle_seconds": 300,
+            "stages": [
+                {"level": 0, "set": {"far": False, "near": False}},
+                {"level": 1, "set": {"far": True, "near": False}},
+                {"level": 2, "set": {"far": True, "near": True}},
+            ],
+        },
+        "devices": {
+            "far": {"source": "hue", "device": "Heater far", "power": 1.0},
+            "near": {"source": "hue", "device": "Heater near", "power": 1.5},
+        },
+        "plan": {"lower": "floor", "cost": "if(time >= 1410 or time < 330, 6.6, 36.3)"},
+    }
+    document.update(copy.deepcopy(changes))
+    return document
+
+
+def hourly(start, end, value):
+    """Return an hourly forecast series.
+
+    Args:
+        start (float): the first slot
+        end (float): where the last slot ends
+        value (callable or float): slot time -> value, or one value throughout
+
+    Returns:
+        list: ``(unix seconds, value)`` oldest first
+    """
+    compute = value if callable(value) else (lambda _: value)
+    count = int((end - start) // HOUR)
+    return [(start + index * HOUR, compute(start + index * HOUR)) for index in range(count)]
+
+
+def outside_forecast(reach_hours=24, leads=(3, 24), value=4.0):
+    """Return stored forecasts of ``outside``: each lead reaching that far, the longest to
+    ``reach_hours``.
+
+    Returns:
+        dict: as stored_forecasts returns
+    """
+    series = {}
+    for lead in leads:
+        series[lead] = hourly(NOW - HOUR, NOW + min(lead, reach_hours) * HOUR, value)
+    return {"outside": (0, series)}
+
+
+BINDINGS = {"floor": 8.0, "inside": 9.0, "outside": 5.0, "time": 1200.0}
+
+
+class TestTheHorizon:
+    def test_it_is_as_far_as_the_stored_forecasts_reach(self):
+        planning = Lookahead(heating())
+        assert planning.horizon(outside_forecast(reach_hours=24), NOW) == NOW + 24 * HOUR
+
+    def test_it_is_the_soonest_end_among_the_forecast_inputs(self):
+        document = heating()
+        document["inputs"]["dew"] = {"source": "openmeteo", "field": "dew_point_2m"}
+        document["plan"]["lower"] = "dew + 3"
+        forecasts = {**outside_forecast(reach_hours=24), "dew": (0, {8: hourly(NOW - HOUR, NOW + 8 * HOUR, 3.0)})}
+        assert Lookahead(document).horizon(forecasts, NOW) == NOW + 8 * HOUR
+
+    def test_horizon_hours_caps_it(self):
+        document = heating(plan={"lower": "floor", "horizon_hours": 6})
+        assert Lookahead(document).horizon(outside_forecast(reach_hours=24), NOW) == NOW + 6 * HOUR
+
+    def test_without_any_forecast_horizon_hours_is_the_only_bound(self):
+        document = heating(plan={"lower": "floor"})
+        document["inputs"]["outside"]["fallback"] = 5.0
+        with pytest.raises(PlanningError, match="horizon_hours"):
+            Lookahead(document).horizon({}, NOW)
+
+    def test_an_input_naming_a_forecast_field_reaches_its_own_lead_less_far(self):
+        """An input reading the 4-hour-ahead forecast means, at each step, the forecast four
+        hours past that step, so its series runs out four hours sooner."""
+        assert Lookahead(heating()).horizon({"outside": (4, {24: hourly(NOW, NOW + 24 * HOUR, 1)})}, NOW) == (
+            NOW + 20 * HOUR
+        )
+
+    def test_a_forecast_too_short_to_tell_how_far_it_reaches_is_no_plan(self):
+        with pytest.raises(PlanningError, match="two stored points"):
+            Lookahead(heating()).horizon({"outside": (0, {24: [(NOW + 10 * HOUR, 1.0)]})}, NOW)
+
+    def test_a_forecast_that_ends_before_now_is_no_plan(self):
+        """A collector that stopped hours ago leaves a series that ends in the past."""
+        with pytest.raises(PlanningError, match="end at 2026-12-01T19:00:00Z, before now"):
+            Lookahead(heating()).horizon({"outside": (0, {24: [(NOW - 3 * HOUR, 1.0), (NOW - 2 * HOUR, 1.0)]})}, NOW)
+
+
+class TestWhereEachStepsValuesComeFrom:
+    def outlook(self, document=None, forecasts=None, fallen_back=()):
+        planning = Lookahead(document or heating())
+        return planning.outlook(BINDINGS, NOW, forecasts or outside_forecast(), fallen_back=fallen_back)
+
+    def test_the_first_step_is_this_cycles_readings(self):
+        outlook = self.outlook()
+        assert outlook.sources[0] == {"inside": FROM_READING, "outside": FROM_READING, "time": FROM_CLOCK}
+        assert outlook.plan.steps[0].step.inputs == {"outside": 5.0}
+
+    def test_an_input_this_cycle_used_its_fallback_for_says_so(self):
+        assert self.outlook(fallen_back={"outside"}).sources[0]["outside"] == FROM_FALLBACK
+
+    def test_later_steps_take_the_shortest_lead_time_that_reaches_them(self):
+        forecasts = {
+            "outside": (0, {3: hourly(NOW - HOUR, NOW + 3 * HOUR, 1.0), 24: hourly(NOW - HOUR, NOW + 24 * HOUR, 2.0)})
+        }
+        outlook = self.outlook(forecasts=forecasts)
+        by_time = {
+            planned.step.start: (planned.step.inputs["outside"], source)
+            for planned, source in zip(outlook.plan.steps, outlook.sources)
+        }
+        assert by_time[NOW + HOUR] == (1.0, {"outside": "forecast 3h", "time": FROM_CLOCK})
+        assert by_time[NOW + 5 * HOUR] == (2.0, {"outside": "forecast 24h", "time": FROM_CLOCK})
+
+    def test_an_input_naming_a_forecast_field_takes_that_far_past_each_step(self):
+        """An input reading the 3-hour-ahead forecast is, at each step, the forecast for three
+        hours past that step: what the same input will read when the step arrives."""
+        by_hour = lambda moment: (moment - NOW) / HOUR  # noqa: E731
+        forecasts = {"outside": (3, {24: hourly(NOW - HOUR, NOW + 24 * HOUR, by_hour)})}
+        outlook = self.outlook(forecasts=forecasts)
+        assert outlook.plan.steps[4].step.inputs["outside"] == 4.0  # step 4 begins at +1h; +3h on is +4h
+        assert outlook.sources[4]["outside"] == "forecast 24h"
+
+    def test_the_clock_takes_its_exact_value_at_each_step(self):
+        planning = Lookahead(heating(plan={"lower": "floor", "cost": "time"}))
+        outlook = planning.outlook(BINDINGS, NOW, outside_forecast())
+        # 20:00 now; the step four hours on is 00:00, and its cost is its minute of the day.
+        assert [planned.step.price for planned in outlook.plan.steps][16] == 0.0
+        assert outlook.plan.steps[1].step.price == 20 * 60 + 15
+
+    def test_an_input_with_no_forecast_takes_its_fallback_after_now(self):
+        document = heating()
+        document["inputs"]["charging"] = {"source": "myenergi", "field": "che", "difference": True, "fallback": 0}
+        document["plan"]["cost"] = "if(charging > 0, 6.6, 36.3)"
+        outlook = Lookahead(document).outlook({**BINDINGS, "charging": 2.0}, NOW, outside_forecast())
+        assert outlook.plan.steps[0].step.price == 6.6
+        assert outlook.sources[1]["charging"] == FROM_FALLBACK
+        assert all(planned.step.price == 36.3 for planned in outlook.plan.steps[1:])
+
+    def test_an_input_with_neither_is_no_plan(self):
+        document = heating()
+        document["inputs"]["charging"] = {"source": "myenergi", "field": "che", "difference": True}
+        document["plan"]["cost"] = "charging"
+        with pytest.raises(PlanningError, match="'charging' has no collected forecast and no fallback"):
+            Lookahead(document).outlook({**BINDINGS, "charging": 2.0}, NOW, outside_forecast())
+
+    def test_an_input_the_plan_does_not_read_needs_neither(self):
+        document = heating()
+        document["inputs"]["unused"] = {"source": "myenergi", "field": "che"}
+        outlook = Lookahead(document).outlook({**BINDINGS, "unused": 1.0}, NOW, outside_forecast())
+        assert "unused" not in outlook.sources[1]
+
+
+class TestTheGate:
+    def test_steps_outside_the_active_period_offer_only_the_end_state(self):
+        document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "unenergised"})
+        outlook = Lookahead(document).outlook(BINDINGS, NOW, outside_forecast())
+        for planned in outlook.plan.steps:
+            local = datetime.datetime.fromtimestamp(planned.step.start, datetime.timezone.utc)
+            inside = local.time() >= datetime.time(23, 30) or local.time() < datetime.time(5, 30)
+            assert (len(planned.step.options) == 3) is inside
+            if not inside:
+                assert planned.step.options[0].rung is None and planned.step.options[0].power == 0.0
+
+    def test_the_plan_heats_inside_the_window_to_carry_the_room_past_its_end(self):
+        """The room may only be heated until 05:30 and must stay at 6 or above from 00:30 to 06:30;
+        after the window it falls toward the outside's 5 degrees with nothing to stop it. The
+        plan holds the floor through the night and raises the room before the window closes,
+        rather than holding it high all night or letting it fall below the floor after."""
+        document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "unenergised"})
+        document["parameters"]["floor"] = 6.0
+        document["plan"] = {"lower": "if(time >= 30 and time < 390, floor, 0)", "cost": "1"}
+        outlook = Lookahead(document).outlook({**BINDINGS, "floor": 6.0}, NOW, outside_forecast(value=5.0))
+        by_time = {planned.step.start: planned.reading for planned in outlook.plan.steps}
+        assert outlook.plan.excursion == pytest.approx(0.0, abs=1e-6)
+        assert by_time[NOW + 6 * HOUR] < 6.6
+        assert by_time[NOW + 9.25 * HOUR] > 7.4
+
+    def test_an_end_state_left_on_is_costed(self):
+        document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "energised"})
+        outlook = Lookahead(document).outlook(BINDINGS, NOW, outside_forecast())
+        assert outlook.plan.steps[0].option.rung is None
+        assert outlook.plan.steps[0].option.power == 2.5
+
+    def test_devices_left_unchanged_cannot_be_planned(self):
+        document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "leave_unchanged"})
+        with pytest.raises(PlanningError, match="left unchanged"):
+            Lookahead(document).outlook(BINDINGS, NOW, outside_forecast())
+
+    def test_enable_when_is_read_with_each_steps_values(self):
+        document = heating(enable_when="outside < 10")
+        forecasts = outside_forecast(value=lambda moment: 5.0 if moment < NOW + 6 * HOUR else 15.0)
+        outlook = Lookahead(document).outlook(BINDINGS, NOW, forecasts)
+        assert len(outlook.plan.steps[4].step.options) == 3
+        assert len(outlook.plan.steps[30].step.options) == 1
+
+    def test_an_input_only_enable_when_reads_is_given_values_ahead(self):
+        document = heating(enable_when="door < 1")
+        document["inputs"]["door"] = {"source": "nuki", "field": "door_state", "fallback": 0}
+        outlook = Lookahead(document).outlook({**BINDINGS, "door": 1.0}, NOW, outside_forecast())
+        assert len(outlook.plan.steps[0].step.options) == 1
+        assert outlook.sources[1]["door"] == FROM_FALLBACK
+        assert len(outlook.plan.steps[1].step.options) == 3
+
+    def test_an_input_only_also_when_reads_is_given_values_ahead(self):
+        document = heating(active_period={"from": "23:30", "to": "05:30", "also_when": "boost > 0"})
+        document["inputs"]["boost"] = {"source": "myenergi", "field": "che", "fallback": 0}
+        outlook = Lookahead(document).outlook({**BINDINGS, "boost": 1.0}, NOW, outside_forecast())
+        assert len(outlook.plan.steps[0].step.options) == 3
+        assert outlook.sources[1]["boost"] == FROM_FALLBACK
+        assert len(outlook.plan.steps[1].step.options) == 1
+
+
+class TestTheRungs:
+    def test_the_cap_removes_rungs_above_it_at_each_step(self):
+        document = heating()
+        document["output"]["max_level"] = "if(time >= 1410 or time < 330, 2, 1)"
+        document["plan"]["cost"] = "1"
+        outlook = Lookahead(document).outlook(BINDINGS, NOW, outside_forecast())
+        assert len(outlook.plan.steps[0].step.options) == 2
+        assert len(outlook.plan.steps[16].step.options) == 3
+
+    def test_a_cap_reading_the_setpoint_reads_it_as_the_setpoint_rule_gives_it_then(self):
+        """The setpoint here follows the clock, so the cap it drives changes through the
+        horizon: evaluated once, now, it would hold one answer throughout."""
+        document = heating()
+        document["pid"]["setpoint"] = "if(time >= 1410 or time < 330, 10, 6)"
+        document["output"]["max_level"] = "if(setpoint > 7, 2, 1)"
+        steps = Lookahead(document).outlook(BINDINGS, NOW, outside_forecast()).plan.steps
+        assert len(steps[0].step.options) == 2
+        assert len(steps[16].step.options) == 3
+
+    def test_an_input_only_the_setpoint_reads_is_given_values_ahead_where_the_cap_reads_it(self):
+        document = heating()
+        document["inputs"]["dew"] = {"source": "openmeteo", "field": "dew_point_2m", "fallback": 2.0}
+        document["pid"]["setpoint"] = "dew + 5"
+        document["output"]["max_level"] = "if(setpoint > 8, 2, 1)"
+        outlook = Lookahead(document).outlook({**BINDINGS, "dew": 6.0}, NOW, outside_forecast())
+        assert outlook.sources[1]["dew"] == FROM_FALLBACK
+        assert len(outlook.plan.steps[0].step.options) == 3
+        assert len(outlook.plan.steps[1].step.options) == 2
+
+    def test_a_rungs_power_is_the_sum_of_its_devices(self):
+        outlook = Lookahead(heating()).outlook(BINDINGS, NOW, outside_forecast())
+        assert [option.power for option in outlook.plan.steps[0].step.options] == [0.0, 1.0, 2.5]
+
+    def test_a_driven_device_is_costed_from_its_table(self):
+        document = heating()
+        document["devices"]["near"] = {
+            "source": "hue",
+            "device": "Lamp",
+            "parameter": "brightness_pct",
+            "power": {0: 0, 100: 0.04},
+        }
+        for stage, value in zip(document["output"]["stages"], (0, 50, 100)):
+            stage["set"]["near"] = value
+        document["parameters"]["model_device_near"] = 0.01
+        outlook = Lookahead(document).outlook(BINDINGS, NOW, outside_forecast())
+        assert [option.power for option in outlook.plan.steps[0].step.options] == pytest.approx([0.0, 1.02, 1.04])
+
+    def test_a_device_with_no_power_is_no_plan(self):
+        document = heating()
+        del document["devices"]["near"]["power"]
+        with pytest.raises(PlanningError, match="'near' declares no power"):
+            Lookahead(document).outlook(BINDINGS, NOW, outside_forecast())
+
+
+class TestWhenThereIsNoPlan:
+    def test_parameters_that_hold_no_model(self):
+        document = heating()
+        del document["parameters"]["model_self"]
+        with pytest.raises(PlanningError, match="no usable model"):
+            Lookahead(document).outlook(BINDINGS, NOW, outside_forecast())
+
+    def test_forecasts_reaching_less_than_one_step(self):
+        forecasts = {"outside": (0, {3: [(NOW - 0.05 * HOUR, 1.0), (NOW + 0.05 * HOUR, 1.0)]})}
+        with pytest.raises(PlanningError, match="less than one"):
+            Lookahead(heating()).outlook(BINDINGS, NOW, forecasts)
+
+    def test_a_rule_that_cannot_be_evaluated_at_a_step(self):
+        document = heating()
+        document["plan"]["cost"] = "1 / (outside - 4)"
+        with pytest.raises(PlanningError, match="2026-12-01T20:15:00Z"):
+            Lookahead(document).outlook(BINDINGS, NOW, outside_forecast(value=4.0))
+
+    def test_a_rule_that_does_not_parse_is_a_configuration_fault(self):
+        with pytest.raises(ConfigError, match="plan.lower"):
+            Lookahead(heating(plan={"lower": "floor +"}))
+
+    @pytest.mark.parametrize("key", ["step_minutes", "horizon_hours"])
+    @pytest.mark.parametrize("value", [0, -15, "15m", True, float("inf")])
+    def test_a_step_or_horizon_that_is_not_a_positive_number_is_a_configuration_fault(self, key, value):
+        with pytest.raises(ConfigError, match=f"plan.{key} must be a positive number"):
+            Lookahead(heating(plan={"lower": "floor", key: value}))
+
+
+def real_handler(source_class, section):
+    """Return a real source class's handler for a settings section, without a settings file.
+
+    The real class rather than a stand-in, because what a source says it forecasts, and whether
+    that depends on forecasting being switched on, is the class's own behaviour.
+
+    Args:
+        source_class (type): the source's class
+        section (dict): its settings section
+
+    Returns:
+        DataHandler: the handler, holding only its section
+    """
+    handler = source_class.__new__(source_class)
+    handler.source = source_class.__name__.lower()
+    handler.source_settings = section
+    return handler
+
+
+class TestStoredForecasts:
+    SECTIONS = {
+        "openmeteo": (OpenMeteo, {"latitude": 1, "longitude": 1, "forecast_hours": [24, 3]}),
+        "carbonintensity": (CarbonIntensity, {"forecast_hours": [4]}),
+    }
+
+    class Asked(list):
+        """The range reads made, oldest first, and the sections the stand-in handlers hold."""
+
+    @pytest.fixture
+    def reads(self, monkeypatch):
+        asked = self.Asked()
+        sections = dict(self.SECTIONS)
+
+        @contextlib.contextmanager
+        def handler(source, enabled, settings_file=None, instance=None):
+            source_class, section = sections[source]
+            yield real_handler(source_class, section)
+
+        def history(session, settings, handler, field, start, end, limit):
+            asked.append((field, start, end, limit))
+            return hourly(NOW - HOUR, NOW + 3 * HOUR, 1.0)
+
+        monkeypatch.setattr(lookahead, "source_handler", handler)
+        monkeypatch.setattr(lookahead, "history_points", history)
+        asked.sections = sections
+        return asked
+
+    def found(self, document):
+        return stored_forecasts(None, {}, Lookahead(document), NOW, frozenset())
+
+    def test_each_collected_lead_time_is_read_from_before_now_to_as_far_as_it_reaches(self, reads):
+        found = self.found(heating())
+        assert sorted(found["outside"][1]) == [3, 24]
+        assert found["outside"][0] == 0
+        assert [(field, start, end) for field, start, end, _ in reads] == [
+            ("temperature_2m_forecast_3h", "2026-12-01T17:00:00Z", "2026-12-02T00:00:00Z"),
+            ("temperature_2m_forecast_24h", "2026-12-01T17:00:00Z", "2026-12-02T21:00:00Z"),
+        ]
+
+    def test_with_forecasting_switched_off_an_input_takes_its_fallback(self, reads):
+        """The source still says which fields it would forecast; that is not a forecast."""
+        reads.sections["openmeteo"] = (OpenMeteo, {"latitude": 1, "longitude": 1})
+        document = heating(plan={"lower": "floor", "horizon_hours": 6})
+        document["inputs"]["outside"]["fallback"] = 5.0
+        assert self.found(document) == {}
+        assert reads == []
+        outlook = Lookahead(document).outlook(BINDINGS, NOW, {})
+        assert outlook.sources[1]["outside"] == FROM_FALLBACK
+
+    def test_an_input_whose_field_is_not_forecast_is_left_out(self, reads):
+        reads.sections["openmeteo"] = (
+            OpenMeteo,
+            {"latitude": 1, "longitude": 1, "fields": ["dew_point_2m"], "forecast_hours": [3]},
+        )
+        assert self.found(heating()) == {}
+        assert reads == []
+
+    def test_an_input_reporting_a_difference_takes_its_fallback_rather_than_a_forecast_level(self, reads):
+        document = heating()
+        document["inputs"]["falling"] = {
+            "source": "openmeteo",
+            "field": "temperature_2m",
+            "difference": True,
+            "fallback": 0,
+        }
+        document["plan"]["cost"] = "if(falling < 0, 6.6, 36.3)"
+        found = self.found(document)
+        assert "falling" not in found
+        outlook = Lookahead(document).outlook({**BINDINGS, "falling": -0.5}, NOW, found)
+        assert outlook.plan.steps[0].step.price == 6.6
+        assert outlook.sources[1]["falling"] == FROM_FALLBACK
+        assert outlook.plan.steps[1].step.price == 36.3
+
+    def test_an_input_naming_a_forecast_field_reads_the_base_fields_forecasts(self, reads):
+        document = heating()
+        document["inputs"]["outside"]["field"] = "temperature_2m_forecast_3h"
+        found = self.found(document)
+        assert found["outside"][0] == 3
+        assert reads[0][0] == "temperature_2m_forecast_3h"
+
+    def test_carbon_intensitys_live_fields_are_not_its_forecasts_base(self, reads):
+        """The forecast is of ``intensity``, which is not a live field: an input on
+        ``intensity_actual`` has no forecast of its own field, and takes its fallback ahead."""
+        document = heating()
+        document["inputs"]["grid"] = {"source": "carbonintensity", "field": "intensity_actual", "fallback": 200}
+        document["plan"]["cost"] = "grid"
+        assert "grid" not in self.found(document)
+
+    def test_a_series_too_long_to_be_one_plans_is_refused_rather_than_buffered(self, reads, monkeypatch):
+        monkeypatch.setattr(
+            lookahead, "history_points", lambda *args: [(NOW + index, 1.0) for index in range(MAX_FORECAST_POINTS + 1)]
+        )
+        with pytest.raises(PlanningError, match="more than"):
+            self.found(heating())
+
+    def test_the_bound_holds_the_longest_lead_any_source_allows(self):
+        """Every registered source that forecasts, so one added later is counted. Quarter-hour
+        slots are the finest any of them stores."""
+        leads = [source_class(name).FORECAST_MAX_LEAD_HOURS for name in known_sources()]
+        longest = max(lead for lead in leads if lead is not None)
+        assert MAX_FORECAST_POINTS > (longest + 1) * 4 + lookahead._LOOKBACK_SECONDS / 900
+
+    def test_the_clock_is_never_read(self, reads):
+        document = heating()
+        document["plan"]["cost"] = "time"
+        self.found(document)
+        assert all("minute" not in field for field, *_ in reads)
+
+
+class TestTheModuleStandsAlone:
+    def test_importing_it_loads_nothing_from_the_mcp_layer(self):
+        """A control process plans with the MCP SDK absent. Imported in a fresh interpreter,
+        because this one has the MCP modules loaded by other tests already."""
+        import subprocess
+        import sys
+
+        script = (
+            "import sys, toinflux.lookahead\n"
+            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'toinflux.mcp'))))"
+        )
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "[]"

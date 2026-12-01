@@ -117,6 +117,29 @@ class TestTheThreeConditions:
             gate.decide({"outside": 5.0}, NIGHT)
 
 
+class TestAskingAhead:
+    """``would_act`` answers for a moment ahead, for a planner, and must leave the running
+    gate's memory exactly as it was: a planner asking about every step of a day would otherwise
+    report edges that never happened, or swallow one that did."""
+
+    def test_it_answers_as_decide_would(self):
+        gate = Gate(_document())
+        assert gate.would_act({"outside": 5.0}, NIGHT) is True
+        assert gate.would_act({"outside": 5.0}, DAY) is False
+        assert gate.would_act({"outside": 20.0}, NIGHT) is False
+
+    def test_it_changes_nothing_the_running_gate_remembers(self):
+        gate = Gate(_document(active_period={"from": "23:35", "to": "05:25", "also_when": "outside < 0"}))
+        gate.decide({"outside": 5.0}, NIGHT)
+        assert gate.would_act({"outside": -1.0}, DAY) is True
+        assert gate.extended is False
+        assert gate.decide({"outside": 5.0}, NIGHT).edge is None
+
+    def test_a_naive_moment_is_refused(self):
+        with pytest.raises(ConfigError):
+            Gate(_document()).would_act({"outside": 5.0}, datetime.datetime(2026, 1, 15, 2, 0))
+
+
 class TestEdges:
     def test_the_first_cycle_is_not_an_edge(self):
         """A control starting up has not *become* inactive. Reporting an edge would apply a

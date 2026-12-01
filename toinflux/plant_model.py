@@ -644,7 +644,7 @@ def _refuse_truncated(count, what) -> None:
         )
 
 
-def _reads(rule_text, names):
+def rule_reads(rule_text, names):
     """Return the names a rule reads.
 
     Asked of the parser rather than worked out from the text: the rule is parsed without
@@ -695,7 +695,7 @@ def choose_fields(document, fields=None, extra_inputs=None):
     """
     declared = document.get("inputs") or {}
     names = tuple(declared) + tuple(document.get("parameters") or {})
-    steered = _reads((document.get("pid") or {}).get("input", ""), names)
+    steered = rule_reads((document.get("pid") or {}).get("input", ""), names)
     if fields is None:
         chosen = {name: spec for name, spec in declared.items() if name not in steered and not is_clock_input(spec)}
     else:
