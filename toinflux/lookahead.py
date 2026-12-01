@@ -35,7 +35,7 @@ import math
 from dataclasses import dataclass
 
 from toinflux.controller import Controller
-from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, SETPOINT_NAME, is_clock_input, parameter_devices, rule_names
+from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, is_clock_input, parameter_devices, rule_names
 from toinflux.exceptions import ConfigError, ToolParamError
 from toinflux.gating import Gate, commands_for
 from toinflux.general import render_external
@@ -55,7 +55,7 @@ from toinflux.planner import (
 )
 from toinflux.rules import RuleEvaluationError, RuleSyntaxError, parse_rule
 from toinflux.schedule import clock_reading, control_zone
-from toinflux.staging import build_ladder
+from toinflux.staging import bracket, build_ladder
 
 #: The key a control document plans under.
 PLAN_KEY = "plan"
@@ -181,25 +181,23 @@ class Lookahead:
         # The model is read here rather than per cycle because its parameters are part of the
         # document, and an edit restarts the process. A model that cannot be built is not a
         # configuration fault: the control runs on its setpoint rule and says why.
+        # The input the plan predicts rather than reads: `pid.input` where it names one input. A
+        # gate, cap or cost that reads it is worked out at each reading the plan considers.
+        self.controlled = controlled_input(document)
         try:
             self.model = PlantModel.from_parameters(document.get("parameters") or {}, self.devices, self.inputs)
             self.model_problem = None
         except ToolParamError as exc:
             self.model, self.model_problem = None, str(exc)
+        if self.model is not None and self.controlled in self.model.inputs:
+            # The plan predicts this input, so it has no value of it at a future step to give the
+            # term; validation refuses it, and this keeps a document that got past that planless
+            # rather than failing every cycle.
+            self.model, self.model_problem = None, controlled_model_term_problem(self.controlled)
         self.reads = self._inputs_read()
-        # The input the plan predicts rather than reads: `pid.input` where it names one input. A
-        # gate, cap or cost that reads it is worked out at each reading the plan considers.
-        self.controlled = controlled_input(document)
         reading_dependent = (lambda text: _reads_controlled(text, document)) if self.controlled else (lambda _: False)
         self.gate_reads_reading = gate_reads_reading(document)
-        cap_reads_setpoint = self.max_level is not None and SETPOINT_NAME in rule_reads(
-            self.max_level.source, names + (SETPOINT_NAME,)
-        )
-        self.cap_reads_setpoint = cap_reads_setpoint
-        self.cap_reads_reading = self.max_level is not None and (
-            reading_dependent(self.max_level.source)
-            or (cap_reads_setpoint and reading_dependent(self.setpoint_rule.source))
-        )
+        self.cap_reads_reading = self.max_level is not None and reading_dependent(self.max_level.source)
         self.cost_reads_reading = self.cost is not None and reading_dependent(self.cost.source)
         # Devices left as they are while the control may not act: the step before chooses for the
         # stretch, which the planner models where the stretch is known in advance.
@@ -216,7 +214,7 @@ class Lookahead:
         Returns:
             frozenset: input names
         """
-        return inputs_read(self.document, set(self.model.inputs) if self.model is not None else set(), self.max_level)
+        return inputs_read(self.document, set(self.model.inputs) if self.model is not None else set())
 
     def forecast_inputs(self):
         """Return the inputs the plan reads that are not the clock, whose forecasts to look for.
@@ -292,9 +290,11 @@ class Lookahead:
         end = self.horizon(forecasts, now)
         starts = self._starts(now, end)
         if not starts:
+            capped = self.horizon_seconds is not None and end >= now + self.horizon_seconds - 1e-6
+            reach = "plan.horizon_hours reaches" if capped else "the stored forecasts reach"
             raise PlanningError(
-                f"the stored forecasts reach {max(0.0, end - now) / 60:.0f} minutes ahead, less than one "
-                f"{self.step_seconds / 60:g}-minute step"
+                f"{reach} {max(0.0, end - now) / 60:.0f} minutes ahead, not far enough for one whole "
+                f"{self.step_seconds / 60:g}-minute step from the next boundary"
             )
         fallen = set(fallen_back)
         present = {
@@ -477,12 +477,11 @@ class Lookahead:
             float or None: the cap
 
         Raises:
-            RuleEvaluationError: where the cap, or the setpoint it reads, cannot be evaluated
+            RuleEvaluationError: where the cap cannot be evaluated
         """
         if self.max_level is None:
             return None
-        later = {**values, SETPOINT_NAME: self.setpoint_rule.evaluate(values)} if self.cap_reads_setpoint else values
-        return self.max_level.evaluate(later)
+        return self.max_level.evaluate(values)
 
     def _under(self, option, cap):
         """Return whether an option is within a cap, as ``staging.cap_ladder`` reads one.
@@ -558,7 +557,17 @@ class Lookahead:
         # Only a step whose devices are left unchanged holds, so nothing else need be asked.
         if len(steps) < 2 or not steps[1].step.holds:
             return None
-        rung = steps[0].option.rung
+        return self._level_of(steps[0].option.rung)
+
+    def _level_of(self, rung):
+        """Return the level that commands a rung, a mix's lying between its two stages' levels.
+
+        Args:
+            rung (float): a ladder position, a fraction for a mix
+
+        Returns:
+            float: the level
+        """
         position = int(rung)
         level = self.ladder[position].level
         if rung != position:
@@ -568,8 +577,10 @@ class Lookahead:
     def _can_be_left(self, option):
         """Return whether the devices can be left running an option once the control stops acting.
 
-        A whole rung can. A mix can only where every device that differs between its two stages
-        is driven, because a driven device holds one interpolated value across the window rather
+        Only where its level lands on its own stages, since a level is how it is commanded: of
+        stages sharing a level, a level reaches only the one ``staging.bracket`` picks. Then a
+        whole rung can, and a mix only where every device that differs between its two stages is
+        driven, because a driven device holds one interpolated value across the window rather
         than switching between the two.
 
         Args:
@@ -578,9 +589,14 @@ class Lookahead:
         Returns:
             bool: True where it can
         """
-        if option.rung is None or option.rung == int(option.rung):
+        if option.rung is None:
             return True
         position = int(option.rung)
+        lower, upper = bracket(self.ladder, self._level_of(option.rung))
+        if option.rung == position:
+            return lower is upper is self.ladder[position]
+        if lower is not self.ladder[position] or upper is not self.ladder[position + 1]:
+            return False
         below, above = dict(self.ladder[position].states), dict(self.ladder[position + 1].states)
         driven = parameter_devices(self.devices)
         return all(device in driven for device in below.keys() | above.keys() if below.get(device) != above.get(device))
@@ -630,19 +646,18 @@ class Lookahead:
         return Option(rung=rung, outputs=outputs, power=power)
 
 
-def inputs_read(document, model_inputs=None, max_level=None):
+def inputs_read(document, model_inputs=None):
     """Return the inputs a control's plan reads at future steps.
 
     Shared by the plan and by validation, so what one asks for and what the other checks are
     the same set. The model's input terms, and every input read by the limits, the cost, the
-    gate's rules and the cap - and by the setpoint rule where the cap reads the setpoint - less
+    gate's rules and the cap - less
     the input ``pid.input`` names, which the plan predicts rather than reads.
 
     Args:
         document (dict): the control document
         model_inputs (set or None): the inputs the model has terms for; read from the
             document's ``model_input_<input>`` parameters where None
-        max_level (object): unused; kept so a caller can pass the parsed cap without effect
 
     Returns:
         frozenset: input names
@@ -658,15 +673,29 @@ def inputs_read(document, model_inputs=None, max_level=None):
         document.get("enable_when"),
         (document.get("active_period") or {}).get("also_when"),
     ]
-    cap = (document.get("output") or {}).get("max_level")
-    if isinstance(cap, str):
-        texts.append(cap)
-        if SETPOINT_NAME in rule_reads(cap, names + (SETPOINT_NAME,)):
-            texts.append((document.get("pid") or {}).get("setpoint"))
+    texts.append((document.get("output") or {}).get("max_level"))
     for text in texts:
         if isinstance(text, str):
             read |= rule_reads(text, names)
     return frozenset(name for name in read if name in inputs and name != controlled_input(document))
+
+
+def controlled_model_term_problem(name):
+    """Return why a model term for the controlled input cannot be planned with.
+
+    One message for validation and the running plan.
+
+    Args:
+        name (str): the input ``pid.input`` names
+
+    Returns:
+        str: the reason
+    """
+    return (
+        f"model_input_{name} is a term for the input pid.input names, which the plan predicts rather than "
+        f"reads, so it has no value of it ahead; the model's own term for the reading is model_self, so "
+        f"remove model_input_{name} and fit the model again"
+    )
 
 
 def controlled_input(document):
@@ -681,9 +710,10 @@ def controlled_input(document):
         document (dict): the control document
 
     Returns:
-        str or None: the input's name
+        str or None: the input's name; None too where ``pid`` is not a mapping, which structural
+        validation reports
     """
-    text = (document.get("pid") or {}).get("input")
+    text = _pid_input(document)
     if isinstance(text, str) and text.strip() in (document.get("inputs") or {}):
         return text.strip()
     return None
@@ -696,13 +726,29 @@ def pid_inputs(document):
         document (dict): the control document
 
     Returns:
-        set: input names
+        set: input names, empty where ``pid`` is not a mapping
     """
-    text = (document.get("pid") or {}).get("input")
+    text = _pid_input(document)
     inputs = document.get("inputs") or {}
     return (
         {name for name in rule_reads(text, rule_names(document)) if name in inputs} if isinstance(text, str) else set()
     )
+
+
+def _pid_input(document):
+    """Return the ``pid.input`` text, or None where it is absent or ``pid`` is not a mapping.
+
+    Validation calls on before the document's shape is known good, and a ``pid`` that is a
+    string must be reported as the wrong shape, not crash the check that reads it.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        object: the slot's value, whatever its type
+    """
+    pid = document.get("pid")
+    return pid.get("input") if isinstance(pid, dict) else None
 
 
 def gate_reads_reading(document):

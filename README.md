@@ -948,9 +948,18 @@ readable through the MCP read tools as source `controls`, and what each device w
 other inputs, and says how well it predicts. CONTROLS.md says what each field means and how to read
 it.
 
+**A control can plan ahead.** Given that model, a `plan` section with limits on the reading and a
+cost, and the forecasts the installation stores, a control works out the cheapest way to keep the
+reading within its limits over the next day or so, and sets the setpoint the PID follows from that
+plan - heating while power is cheap or the grid is clean, before a cold night rather than during
+it. The plan is recorded to `control_plan`, readable through the MCP read tools as
+`controls_plan`. It is opt-in per control, and without a usable model or forecasts the control
+runs on its `pid.setpoint` rule as before.
+
 **[CONTROLS.md](CONTROLS.md) is the reference**: the document format key by key, the rule language
 and the things about it that bite, safe states and the active period, the stage ladder, a worked
-example, recording the PID history, fitting a model of the plant, and what `--check-config` checks.
+example, recording the PID history, fitting a model of the plant, planning ahead, and what
+`--check-config` checks.
 The same reference is available at runtime from the `get_control_schema` MCP tool, built from the
 same constants, so a connected model composing a control is not guessing.
 

@@ -551,9 +551,8 @@ parses only the plan's own three rule slots, which
   moment and its neighbour, times the span), because its own points are written that far apart.
 - **Only inputs the plan reads are asked for future values** (`inputs_read()`, shared with
   validation): the model's input terms, and every input read by `plan.lower`, `plan.upper`,
-  `plan.cost`, `enable_when`, `active_period.also_when` and `output.max_level`, and by
-  `pid.setpoint` where the cap reads the setpoint - less the input `pid.input` names, which the
-  plan predicts rather than reads. An input nothing there reads neither
+  `plan.cost`, `enable_when`, `active_period.also_when` and `output.max_level` - less the input
+  `pid.input` names, which the plan predicts rather than reads. An input nothing there reads neither
   shortens the horizon nor needs a fallback. Which names a rule reads is asked of the parser, by
   `plant_model.rule_reads()`, shared with the fit.
 - **The gate and `output.max_level` are honoured at every step.** Rules that read nothing of the
@@ -586,9 +585,10 @@ parses only the plan's own three rule slots, which
   across the whole block, so the rung chosen before the control stops acting is the one that
   runs through the stretch. That choosing step is offered only what can be left in place
   (`Lookahead._can_be_left()`): whole rungs, and mixes whose stages differ only in driven
-  devices. Which steps hold must be known before choosing, so where the gate
+  devices, and of either only those a level lands on through `staging.bracket()`, since the
+  choice is commanded as a level and of stages sharing one a level reaches only one. Which steps hold must be known before choosing, so where the gate
   reads the controlled reading it is a `PlanningError` (`Lookahead._open_by_reading()`), and
-  `controls._check_plan_can_cost_the_closing_state()` refuses that document first; both ask
+  `controls._check_plan_knows_what_is_held()` refuses that document first; both ask
   `lookahead.gate_reads_reading()`, so they cannot disagree. A plan whose
   first step holds has no choice to hold, and is a `PlanningError` too.
 - **A rung's draw is the sum of its devices'** `power`, through `planner.draw()`; a driven
@@ -613,8 +613,9 @@ are gathered and before the controller steps. This is what must not change and w
   reason in the record, which would be a log kept in InfluxDB.
 - **The planned setpoint is the reading the plan expects at the next cycle**
   (`Outlook.predicted_at(now + cycle_seconds)`), interpolated between the steps' ends, which the
-  PID chases through `Controller.step(setpoint=...)`; `max_level`, which may read `setpoint`,
-  reads that one.
+  PID chases through `Controller.step(setpoint=...)`; only `pid.starting_output` reads that
+  one. `output.max_level` may not read `setpoint` at all: a cap that moved with the setpoint
+  would be no cap, and a plan choosing the setpoint would be moving its own limit.
 - **Before a stretch the devices are left unchanged through, the plan's rung is commanded.**
   Where the step after the present one holds, `Lookahead.level_to_leave()` gives the level of the
   rung the present step chose, and `Controller.step(level=...)` builds the window from it in place

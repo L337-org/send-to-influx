@@ -350,6 +350,11 @@ class TestBuildingOne:
     def test_max_level_is_optional(self):
         assert Controller(_document())._max_level_rule is None
 
+    def test_a_cap_reading_the_setpoint_is_refused_at_build_time(self):
+        """A cap that moved with the setpoint would be no cap, and a plan would move its own limit."""
+        with pytest.raises(ConfigError, match="setpoint"):
+            Controller(_document(output={"max_level": "if(inside > setpoint + 2, 0, 1500)"}))
+
     def test_a_rule_naming_an_undeclared_input_is_refused_at_build_time(self):
         """Not at three in the morning. The parser resolves names against what the control
         declared, so this is a --check-config failure rather than a runtime surprise."""
@@ -848,9 +853,9 @@ class TestStartingOutput:
         assert controller.pid._integral == pytest.approx(1500)
         # simple-pid clamps the integral on its own, so the report is what this pins down.
         assert controller.starting_integral == pytest.approx(1500)
-        capped = self._controller(clock, starting_output=99999, max_level="setpoint * 50")
+        capped = self._controller(clock, starting_output=99999, max_level="900")
         self._step(capped, clock)
-        # setpoint 18 x 50 = 900 caps the ladder at its 750 rung
+        # 900 caps the ladder at its 750 rung
         assert capped.pid._integral == pytest.approx(750)
         # The report, because simple-pid would clamp the integral to the cap on its own.
         assert capped.starting_integral == pytest.approx(750)

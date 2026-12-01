@@ -192,7 +192,9 @@ CONTROL_KEY_HELP = {
         "pricing a unit of power for an hour at each step. Without a usable model or stored "
         "forecasts the control runs on pid.setpoint. The gate and output.max_level are honoured at every "
         "step; one that reads the input pid.input names is worked out at the reading the plan predicts, "
-        "and lower and upper may not read it"
+        "and lower and upper may not read it. Where the devices are left unchanged while the control may "
+        "not act (leave_unchanged), the plan decides what they are left at, and commands it before the "
+        "control stops; that is refused where enable_when or also_when reads the input pid.input names"
     ),
 }
 
@@ -209,6 +211,10 @@ _SETPOINT_REFUSED = {
         "a reading defined in terms of the setpoint would make the error a function of the "
         "setpoint rather than a measurement"
     ),
+    "output.max_level": (
+        "a cap that moves with the setpoint is no cap, because the setpoint can rise to any value, "
+        "and a plan choosing the setpoint would be moving its own limit; read a parameter instead"
+    ),
     "enable_when": "the gate decides it before the setpoint is worked out",
     "active_period.also_when": "the gate decides it before the setpoint is worked out",
     "plan.lower": "it is worked out at future steps, where the setpoint is what the plan decides",
@@ -218,8 +224,8 @@ _SETPOINT_REFUSED = {
 
 #: Every slot in a control document holding a rule expression: where it lives, the name to call
 #: it in a message, whether it may be absent, and whether it may read :data:`SETPOINT_NAME`.
-#: Only the slots that use the setpoint to shape the output can - see `_SETPOINT_REFUSED` for
-#: why each of the others cannot.
+#: Only ``pid.starting_output`` can, because starting near the output the setpoint needs is
+#: what it is for - see `_SETPOINT_REFUSED` for why each of the others cannot.
 #:
 #: One table, because the runtime parses these in two other modules and a validator with its
 #: own private list would be a second copy that drifts - a rule slot the runtime honours and
@@ -230,7 +236,7 @@ CONTROL_RULE_SLOTS = (
     (("pid", "setpoint"), "pid.setpoint", False, False),
     (("pid", "input"), "pid.input", False, False),
     (("pid", "starting_output"), "pid.starting_output", True, True),
-    (("output", "max_level"), "output.max_level", True, True),
+    (("output", "max_level"), "output.max_level", True, False),
     (("enable_when",), "enable_when", True, False),
     (("active_period", "also_when"), "active_period.also_when", True, False),
     (("plan", "lower"), "plan.lower", True, False),
@@ -1207,15 +1213,31 @@ def _check_plan(document, devices, errors) -> None:
     if "lower" not in plan and "upper" not in plan:
         errors.append("plan: needs lower, upper or both - a limit on the reading is what a plan keeps")
     _check_plan_step(document, plan, errors)
-    _check_plan_can_cost_the_closing_state(document, errors)
+    _check_plan_knows_what_is_held(document, errors)
+    _check_no_model_term_for_the_reading(document, errors)
     driven = parameter_devices(devices)
     for name, spec in devices.items():
         if isinstance(spec, dict):
             _check_power(name, spec, name in driven, document, errors)
 
 
+def _check_no_model_term_for_the_reading(document, errors) -> None:
+    """Refuse a model term for the input ``pid.input`` names, which a plan has no future value of.
+
+    Args:
+        document (dict): the control document
+        errors (list): appended to with any problems found
+    """
+    from toinflux.lookahead import controlled_input, controlled_model_term_problem
+
+    controlled = controlled_input(document)
+    parameters = document.get("parameters")
+    if controlled is not None and isinstance(parameters, dict) and f"model_input_{controlled}" in parameters:
+        errors.append(f"parameters.model_input_{controlled}: {controlled_model_term_problem(controlled)}")
+
+
 def _check_plan_step(document, plan, errors) -> None:
-    """Refuse a plan step shorter than a cycle.
+    """Refuse a plan step shorter than a cycle, or a horizon shorter than two steps.
 
     Args:
         document (dict): the control document
@@ -1229,9 +1251,18 @@ def _check_plan_step(document, plan, errors) -> None:
             f"plan.step_minutes: is {step!r}, shorter than output.cycle_seconds ({cycle!r}s); the setpoint a "
             f"plan sets is followed for a whole cycle, so a step must be at least one"
         )
+    # Two steps, not one: a plan needs one whole step after the next boundary, which can be
+    # almost a step away, so a horizon shorter than two plans only in the cycles that happen to
+    # start near a boundary.
+    horizon = plan.get("horizon_hours")
+    if _is_number(step) and _is_number(horizon) and 0 < horizon * 60 < 2 * step:
+        errors.append(
+            f"plan.horizon_hours: is {horizon!r}, shorter than two {step!r}-minute steps; a plan needs one whole "
+            f"step after the next step boundary, so make it at least two"
+        )
 
 
-def _check_plan_can_cost_the_closing_state(document, errors) -> None:
+def _check_plan_knows_what_is_held(document, errors) -> None:
     """Refuse a plan whose devices are left unchanged where it cannot know when that happens.
 
     Left unchanged, the devices run whatever the plan last chose before the control stopped
@@ -1570,9 +1601,6 @@ def _check_rules_on_the_reading(document, plan, errors) -> None:
         ("active_period.also_when", period.get("also_when")),
         ("output.max_level", cap),
     ]
-    if isinstance(cap, str) and SETPOINT_NAME in rule_reads(cap, names + (SETPOINT_NAME,)):
-        # The plan works the setpoint out ahead too, where the cap reads it.
-        ahead.append(("pid.setpoint (output.max_level reads it)", (document.get("pid") or {}).get("setpoint")))
     for where, text in ahead:
         read = sorted(rule_reads(text, names) & steered) if isinstance(text, str) else []
         if read:

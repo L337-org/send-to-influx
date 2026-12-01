@@ -322,6 +322,20 @@ class TestOptionsThatDependOnTheReading:
         self.respects(plan, 6.0)
         assert plan.excursion == pytest.approx(exhaustive(heater(), 6.0, horizon)[0], abs=1e-9)
 
+    def test_a_heater_open_only_while_warm_is_used_before_it_closes(self):
+        """The heater may run only above 5.5, and the floor is 5. Left off, the room falls below
+        5.5 and the heater closes for good, so the floor is lost; the plan knows that only by
+        keeping out of readings it cannot recover from, so it heats in time however much that
+        costs."""
+        horizon = [
+            Step(**{**vars(step), "allowed": lambda reading, option: option is OFF or reading > 5.5})
+            for step in steps(16, 10.0, lower=5.0)
+        ]
+        plan = make_plan(heater(), 6.0, horizon)
+        self.respects(plan, 6.0)
+        assert plan.excursion == pytest.approx(0.0, abs=1e-9)
+        assert exhaustive(heater(), 6.0, horizon)[0] == pytest.approx(0.0, abs=1e-9)
+
     def test_a_cost_that_reads_the_reading_is_charged_at_the_reading_predicted(self):
         horizon = [Step(**{**vars(step), "pricing": lambda reading: 10.0 * reading}) for step in steps(2, 0.0)]
         plan = make_plan(heater(), 6.0, horizon)

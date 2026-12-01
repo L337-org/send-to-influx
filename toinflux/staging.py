@@ -118,7 +118,8 @@ def bracket(ladder, demand):
     and the caller spends the whole window at 1500 rather than pretending otherwise.
 
     Where several rungs share the level being landed on, the earliest declared wins, which is
-    what ``build_ladder`` ordered them for.
+    what ``build_ladder`` ordered them for - at the top of the ladder too, so the stage a level
+    lands on does not change when a cap makes its level the top.
 
     Args:
         ladder (tuple): Stage in ladder order
@@ -130,7 +131,8 @@ def bracket(ladder, demand):
     if demand <= ladder[0].level:
         return ladder[0], ladder[0]
     if demand >= ladder[-1].level:
-        return ladder[-1], ladder[-1]
+        top = next(rung for rung in ladder if rung.level == ladder[-1].level)
+        return top, top
     lower = ladder[0]
     for rung in ladder:
         # An exact landing collapses, like either end of the ladder does. Returning the next
