@@ -57,6 +57,9 @@ PARAMETER_TAG = "parameter"
 #: there would be the newest, and every read of the present would take it for now.
 PLAN_MEASUREMENT = "control_plan"
 
+#: The name the MCP read tools know the plans by: read-only, offered wherever the history is.
+PLAN_SOURCE = "controls_plan"
+
 #: ``state`` for a cycle that ran the loop.
 ACTIVE = "active"
 
@@ -352,6 +355,104 @@ class ControlRecord(DataHandler):
                     fields[f"input_{name}"] = float(outlook.values[index][name])
                     fields[f"input_{name}_from"] = origin
             self.send_data(fields, timestamp=int(step.start))
+
+
+class PlanRecord(DataHandler):
+    """Describes the controls' plans to the MCP read tools, as a source of their own.
+
+    Read-only, and built on the ``controls`` section, so it reads the database the plans were
+    written to. **Its newest points are in the future**, stamped at the time each step is for,
+    so the current-state read refuses it as it refuses a forecast; history reads work, and
+    plan against what happened is one read of this and one of ``controls``.
+
+    Attributes:
+        MCP_MEASUREMENT (str): "control_plan"
+        MCP_INSTANCE_TAG (str): "control" - which control's plan, as for the history.
+        MCP_LIVE_STATE (bool): False - nothing to read live.
+        MCP_FORECAST (bool): True - the current-state read refuses it.
+        MCP_FORECAST_KIND (str): what the refusal says it holds.
+        MCP_DESCRIPTION (str): what this source advertises to an MCP client.
+        MCP_FIELD_METADATA (dict): every fixed field's aggregation kind and meaning.
+    """
+
+    MCP_MEASUREMENT = PLAN_MEASUREMENT
+    MCP_INSTANCE_TAG = RECORD_TAG
+    MCP_LIVE_STATE = False
+    MCP_FORECAST = True
+    MCP_FORECAST_KIND = "each control's plan"
+    MCP_DESCRIPTION = (
+        "Each planning control's plan, one point per step at the time the step is for, rewritten every "
+        "cycle, so the newest points are in the future and a past point holds the last plan made for it. "
+        "Read it beside the controls history: reading against input shows the plan against what happened."
+    )
+    MCP_FIELD_METADATA = {
+        "reading": {
+            "kind": "gauge",
+            "description": "The reading the plan expected at the step's start, in the control's input units.",
+        },
+        "lower": {
+            "kind": "gauge",
+            "description": "The plan's lower limit on the reading at the step, where it has one.",
+        },
+        "upper": {
+            "kind": "gauge",
+            "description": "The plan's upper limit on the reading at the step, where it has one.",
+        },
+        "price": {
+            "kind": "gauge",
+            "description": "plan.cost at the step: the cost of drawing one unit of power for an hour, in the "
+            "author's own unit.",
+        },
+        "power": {
+            "kind": "gauge",
+            "description": "What the planned rung, or the state the devices are left in, draws over the step, "
+            "in the unit the devices' power is given in.",
+        },
+        "acting": {
+            "kind": "state",
+            "description": "Whether the control may act at the step; false where its active period or gate "
+            "would stop it, and its devices are in their end state.",
+        },
+        "rung": {
+            "kind": "state",
+            "description": "The planned stage's position in output.stages, counting from 0, or -1 where acting "
+            "is false.",
+        },
+    }
+
+    def __init__(self, settings_file=None):
+        """Build the reader for every control's plan.
+
+        Args:
+            settings_file (str or None): the settings path the reader was started with
+
+        Raises:
+            ConfigError: where the settings have no ``controls`` section
+        """
+        super().__init__(RECORD_SOURCE, settings_file=settings_file)
+        self.source = PLAN_SOURCE
+
+    def mcp_field_metadata(self):
+        """Return the fixed fields' metadata, and the pattern each control's inputs follow.
+
+        Each input a plan reads ahead is two fields named after the control's own input,
+        ``input_<name>`` and ``input_<name>_from``, so they cannot be tabulated in advance;
+        they are described by pattern under those keys.
+
+        Returns:
+            dict: field key or pattern -> metadata
+        """
+        described = dict(self.MCP_FIELD_METADATA)
+        described["input_<name>"] = {
+            "kind": "gauge",
+            "description": "The value the plan used for the control's input <name> at the step.",
+        }
+        described["input_<name>_from"] = {
+            "kind": "state",
+            "description": "Where that value came from: 'reading' (this cycle's), 'clock', 'fallback', or "
+            "'forecast <N>h' (the stored forecast from that lead time).",
+        }
+        return described
 
 
 def log_record_destination(settings) -> None:

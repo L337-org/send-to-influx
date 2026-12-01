@@ -282,7 +282,8 @@ for tuning.
 | `predicted`, `prediction_error` | - | A control with a plan: the reading the plan expects at the next cycle, and this cycle's `input` minus what the model expected from what the devices were actually told to do, both in `input`'s units |
 
 A control with a plan also writes its plan to the `control_plan` measurement, tagged `control`, one
-point per step stamped at the step's start, which is in the future. Steps start on fixed boundaries,
+point per step stamped at the step's start, which is in the future. The MCP read tools list it as
+`controls_plan`. Steps start on fixed boundaries,
 so each cycle overwrites the last cycle's points; a past point holds the last plan made for it. A
 field a later plan leaves out - a limit or an input the document no longer has - survives at the
 slots already written, because InfluxDB merges a point into one at the same time.

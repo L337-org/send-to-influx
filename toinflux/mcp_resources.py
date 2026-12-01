@@ -32,6 +32,7 @@ __license__ = "MIT"
 
 from mcp.server.mcpserver.exceptions import ResourceError
 
+from toinflux.control_record import PLAN_SOURCE
 from toinflux.mcp_common import forecast_sources, readable_sources, translate_failures
 from toinflux.mcp_read import build_documentation, current_state_result, list_fields_result
 
@@ -104,7 +105,8 @@ def register_resources(server, settings, settings_file=None):
     async def _documentation_resource() -> str:
         return await anyio.to_thread.run_sync(build_documentation, settings, settings_file)
 
-    forecasts = set(forecast_sources(settings))
+    # A source whose newest points are in the future has no current state to offer.
+    forecasts = set(forecast_sources(settings)) | {PLAN_SOURCE}
     for source in readable_sources(settings):
         _register_source_resources(server, anyio, source, settings, settings_file, state=source not in forecasts)
     return server

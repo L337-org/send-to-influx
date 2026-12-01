@@ -18,7 +18,7 @@ import inspect
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from toinflux.control_record import RECORD_SOURCE, ControlRecord, record_destination
+from toinflux.control_record import PLAN_SOURCE, RECORD_SOURCE, ControlRecord, PlanRecord, record_destination
 from toinflux.exceptions import ConfigError, ToInfluxError, ToolParamError
 from toinflux.general import (
     FORECAST_LEADS_KEY,
@@ -166,11 +166,11 @@ def configured_sources(settings):
 def readable_sources(settings):
     """Return the lowercased source names the MCP *read* tools expose.
 
-    The collected sources, plus the controls' own history where it is configured. That one
-    is written by the control processes rather than collected, so it is not in ``sources:``
-    and must not be: a collector named for it has nothing to poll. Kept apart from
-    :func:`configured_sources` for that reason - the write tools and the control tools
-    answer about what is collected, and the history is neither writable nor a control input.
+    The collected sources, plus the controls' own history and their plans where the history is
+    configured. Those are written by the control processes rather than collected, so they are
+    not in ``sources:`` and must not be: a collector named for one has nothing to poll. Kept
+    apart from :func:`configured_sources` for that reason - the write tools and the control
+    tools answer about what is collected, and neither is writable nor a control input.
 
     Args:
         settings (dict): parsed settings dict
@@ -179,8 +179,8 @@ def readable_sources(settings):
         list: lowercased source names
     """
     sources = configured_sources(settings)
-    if record_destination(settings) and RECORD_SOURCE not in sources:
-        sources.append(RECORD_SOURCE)
+    if record_destination(settings):
+        sources += [name for name in (RECORD_SOURCE, PLAN_SOURCE) if name not in sources]
     for name in forecast_sources(settings):
         if name not in sources:
             sources.append(name)
@@ -285,6 +285,8 @@ def _construct(source, settings_file, instance=None):
     if source.lower() == RECORD_SOURCE:
         # Not through get_class, which knows only what can be collected - see readable_sources.
         return ControlRecord(settings_file)
+    if source.lower() == PLAN_SOURCE:
+        return PlanRecord(settings_file)
     if source.lower().endswith(FORECAST_SOURCE_SUFFIX):
         # Likewise: a forecast is read under its own name, from its collector's section.
         return ForecastRecord(source.lower()[: -len(FORECAST_SOURCE_SUFFIX)], settings_file)
@@ -340,7 +342,7 @@ def resolve_handlers(source, settings, settings_file):
     """
     _require_available(source, settings)
     # The record is one handler reading every control, and expand_sources knows only collectors.
-    if source.lower() == RECORD_SOURCE or source.lower() in forecast_sources(settings):
+    if source.lower() in (RECORD_SOURCE, PLAN_SOURCE) or source.lower() in forecast_sources(settings):
         units = [(source.lower(), None)]
     else:
         units = expand_sources([source.lower()], settings)

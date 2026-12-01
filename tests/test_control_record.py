@@ -181,3 +181,22 @@ class TestSayingWhereItGoes:
         with caplog.at_level(logging.INFO):
             log_record_destination({"influx": V1, "controls": {"db": "control_db"}})
         assert "'control_db'" in caplog.text
+
+
+class TestThePlanSource:
+    """The read-only source the MCP tools read the plans through."""
+
+    def test_it_reads_the_plan_measurement_by_control(self):
+        from toinflux.control_record import PLAN_MEASUREMENT, PlanRecord, RECORD_TAG
+
+        assert (PlanRecord.MCP_MEASUREMENT, PlanRecord.MCP_INSTANCE_TAG) == (PLAN_MEASUREMENT, RECORD_TAG)
+        assert PlanRecord.MCP_FORECAST is True and PlanRecord.MCP_LIVE_STATE is False
+
+    def test_it_describes_every_field_a_plan_writes(self):
+        """Each fixed field by name, and the per-control input fields by their pattern."""
+        from toinflux.control_record import PlanRecord
+
+        described = PlanRecord.mcp_field_metadata(PlanRecord.__new__(PlanRecord))
+        assert {"reading", "lower", "upper", "price", "power", "acting", "rung"} <= set(described)
+        assert {"input_<name>", "input_<name>_from"} <= set(described)
+        assert all(entry["description"].strip() and entry["kind"] for entry in described.values())

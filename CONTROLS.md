@@ -1535,7 +1535,8 @@ it resumes - not every cycle.
   `reading`, the `lower` and `upper` limits, the `price`, the `rung` and its `power`, whether the
   control may act, and each input it read ahead as `input_<name>` with where it came from in
   `input_<name>_from`. Graph `reading` against the control's `input` to see the plan and what
-  happened; a past slot holds the last plan made for it. See [UNITS.md](UNITS.md).
+  happened; a past slot holds the last plan made for it. See [UNITS.md](UNITS.md). Over MCP it is
+  the source `controls_plan`.
 * **What it cost** is each device's on-time from `control_device` times its `power` times the
   price at the time, on nights with a plan and nights without one alike. Compare those, and how
   long the reading spent outside the limits, before and after.
@@ -1574,7 +1575,10 @@ With `controls.enabled` and the MCP server both on, the read-only tools appear:
 worked out), `get_control_devices` (each device's share of a period, from the recorded
 history), `fit_control_model` (a model of the plant, fitted from the recorded history - see
 *Fitting a model of the plant*) and `get_control_schema` (this format). The two that read the
-history are offered only where `controls.db` is set.
+history are offered only where `controls.db` is set. The read tools also list the history
+itself as the source `controls`, and the plans of controls that plan as `controls_plan`, read
+with `query_history` over the period wanted; `get_current_state` refuses `controls_plan`, whose
+newest points are in the future.
 They are not behind any write flag: a control document holds no secrets, and being able to
 ask what is being controlled and whether it is running should not require granting the
 ability to change it.
