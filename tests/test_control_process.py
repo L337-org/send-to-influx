@@ -2165,6 +2165,22 @@ class TestACycleWithAPlan:
         assert float(fields["rule_setpoint"]) == 18.0
         assert float(fields["setpoint"]) != 18.0
 
+    def test_a_setpoint_rule_that_is_not_finite_is_left_out(self, state_directory, influx, caplog):
+        document = _planning()
+        document["pid"]["setpoint"] = "target * 1e400"
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.WARNING):
+                assert process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        fields = _fields(_recorded_points(influx)[0])
+        assert fields["planned"] == "true" and "rule_setpoint" not in fields
+        assert any("rule_setpoint is not recorded" in record.getMessage() for record in caplog.records)
+
     def test_a_setpoint_rule_that_fails_is_left_out_and_said_once(self, state_directory, influx, caplog):
         """The plan has a setpoint, so the cycle runs; the rule is what the control falls back to,
         so its failing is worth a warning, but only once while it persists, and its mending is
@@ -2198,7 +2214,13 @@ class TestACycleWithAPlan:
         assert sum("can evaluate pid.setpoint again" in message for message in messages) == 1
 
     def test_what_the_planner_did_is_kept_for_get_control_state(self, planning, influx):
+        """Read back through the tool too, so the digest the process wrote is shown to be the one
+        the tool computes from the stored document: were the two ever to differ, every report
+        would read as written under another document."""
+        from toinflux.mcp_controls import _control_state_result
+
         planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        assert _control_state_result("conservatory", planning.settings_file)["plan"]["matches_document"] is True
         report = TransitionLog("conservatory", planning.settings_file).plan
         now = NIGHT.timestamp()
         assert report["planning"] is True and report["reason"] is None
@@ -2499,13 +2521,13 @@ class TestWhenNoPlanCanBeMade:
             return outcome
 
         monkeypatch.setattr("toinflux.control_process.stored_forecasts", flaky)
-        original = TransitionLog.record_plan
+        original = TransitionLog.note_plan
 
         def kept(log, report, now=None):
             reports.append(dict(report))
             original(log, report, now=now)
 
-        monkeypatch.setattr(TransitionLog, "record_plan", kept)
+        monkeypatch.setattr(TransitionLog, "note_plan", kept)
         self._run(state_directory, _planning(), cycles=5)
         at = [NIGHT.timestamp() + 60 * index for index in range(5)]
         assert [report["planning"] for report in reports] == [False, False, False, True, False]

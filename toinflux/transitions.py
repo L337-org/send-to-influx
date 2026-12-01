@@ -436,18 +436,19 @@ class TransitionLog:
         """
         return dict(self._plan)
 
-    def record_plan(self, report, now=None) -> None:
+    def note_plan(self, report, now=None) -> None:
         """Note what the planner did this cycle, so it can be read from outside the process.
 
         Nothing in the control reads this back: it is for `get_control_state`, which otherwise
         could say that planning stopped but not why, the reason reaching only the service log.
+        **Not written here**: the cycle writes the loop's state a moment later, every cycle,
+        and that write carries this, rather than the file being rewritten twice a cycle.
 
         Args:
             report (dict): plain values, as `ControlProcess` builds them
             now (float or None): epoch seconds; read from the clock when None
         """
         self._plan = {**report, "at": float(self._clock() if now is None else now)}
-        self._write()
 
     def states(self):
         """Return what each device was last commanded to.

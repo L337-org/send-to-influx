@@ -1197,6 +1197,7 @@ class TestReportingWhatAControlHasWorkedOut:
             "instance": name,
             "loop": "query_history",
             "devices": "get_control_devices",
+            "model": "fit_control_model",
         }
 
     def test_it_names_the_setting_when_nothing_is_recorded(self, state_directory, bridge):
@@ -1339,7 +1340,8 @@ class TestReportingWhatAControlHasWorkedOut:
             "reaches": None,
             "document": document_digest(document),
         }
-        log.record_plan(report, now=1060.0)
+        log.note_plan(report, now=1060.0)
+        log.record_loop({}, "fingerprint")
         plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
         assert {key: plan[key] for key in ("planning", "reason", "since", "last_planned_at", "reaches")} == {
             key: report[key] for key in ("planning", "reason", "since", "last_planned_at", "reaches")
@@ -1373,9 +1375,22 @@ class TestReportingWhatAControlHasWorkedOut:
         from toinflux.mcp_controls import _MAX_PLAN_REASON
 
         self._planning(state_directory)
-        TransitionLog("conservatory", state_directory.settings_file).record_plan({"reason": "x" * 5000})
+        log = TransitionLog("conservatory", state_directory.settings_file)
+        log.note_plan({"reason": "x" * 5000})
+        log.record_loop({}, "fingerprint")
         plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
-        assert len(plan["reason"]) == _MAX_PLAN_REASON
+        assert plan["reason"] == "x" * _MAX_PLAN_REASON + "... (cut short: 5000 characters in all)"
+
+    def test_a_document_the_digest_cannot_read_reports_without_failing(self, state_directory):
+        """Mixed key types cannot be sorted to digest; such a document cannot be running, so
+        the report is simply not its own."""
+        document = self._planning(state_directory)
+        path = state_directory.write_control(document)
+        document["devices"][1] = {}
+        with open(path, "w", encoding="utf-8") as handle:
+            yaml.safe_dump(document, handle, sort_keys=False)
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert plan["matches_document"] is False
 
     def test_a_control_that_has_never_run_reports_no_loop(self, state_directory):
         state_directory.write_control(conservatory())
@@ -1523,6 +1538,16 @@ class TestFittingAControlsModel:
         name, document, settings, settings_file, start, end, fields, extra = args
         assert (name, document, settings_file) == ("conservatory", conservatory(), state_directory.settings_file)
         assert (start, end, fields, extra) == (1793491200.0, 1793577600.0, ["outside"], None)
+
+    def test_it_names_the_tool_to_apply_it_with_only_where_that_tool_exists(self, state_directory, fitted):
+        """`save_control` is registered only with controls.mcp_write, so a description naming it
+        would name a tool that may not be there; the result names it where it is."""
+        assert "apply_with" not in _fit_model_result(
+            "conservatory", "-1d", "now", settings_file=state_directory.settings_file
+        )
+        state_directory.set_settings("controls", db="controls", enabled=True, mcp_write=True)
+        result = _fit_model_result("conservatory", "-1d", "now", settings_file=state_directory.settings_file)
+        assert result["apply_with"] == "save_control"
 
     def test_nothing_recorded_names_the_setting(self, state_directory):
         state_directory.write_control(conservatory())

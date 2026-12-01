@@ -611,12 +611,14 @@ are gathered and before the controller steps. This is what must not change and w
 - **Said through the process's `RepeatingProblem`**, under one key: once when planning stops,
   again when the reason changes, once when it resumes. Rejected: a text field holding the
   reason in the record, which would be a log kept in InfluxDB.
-- **And kept for `get_control_state`** by `_report_plan()`, every planned cycle, in the `plan`
-  section of the control's `TransitionLog` file: `planning`, `reason`, `since` (when the state
+- **And kept for `get_control_state`** by `_report_plan()`, every cycle the planner runs, in the
+  `plan` section of the control's `TransitionLog` file, written with the loop state that follows: `planning`, `reason`, `since` (when the state
   or its reason last changed, by the same identity the log line uses), `last_planned_at`,
   `reaches` and the `document_digest()` it was written under. Nothing in the control reads it
   back. The MCP tool passes each value on only where it has the type written, and cuts a long
-  reason, because the file is hand-editable and the result reaches a model.
+  reason and says so, because the file is hand-editable and the result reaches a model; it
+  digests only a document that validates, since a hand-edited one can hold mixed key types the
+  digest cannot sort.
 - **`rule_setpoint` records `pid.setpoint` on a planned cycle**, so the plan's setpoint can be
   compared with the rule's. Only there: unplanned, `setpoint` is the rule's. A rule that cannot
   be evaluated leaves the field out and is said once through the `RepeatingProblem`, rather than

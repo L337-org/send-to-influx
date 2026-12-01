@@ -970,9 +970,10 @@ class TestReadingTheFile:
             assert log.loop_state("fp", 10_000) is not None, "losing the device key lost the loop"
 
     def test_the_planner_s_report_is_kept_when_a_device_changes(self, state_directory):
-        """Every write rewrites the whole file, so one that forgot the section would drop it."""
+        """Every write rewrites the whole file, so one that forgot the section would drop it, and
+        any write carries a report noted since the last."""
         log = TransitionLog("conservatory", state_directory.settings_file, clock=lambda: 2000.0)
-        log.record_plan({"planning": True, "reason": None})
+        log.note_plan({"planning": True, "reason": None})
         log.record({"heater": True})
         assert TransitionLog("conservatory", state_directory.settings_file).plan == {
             "planning": True,

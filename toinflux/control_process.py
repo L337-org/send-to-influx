@@ -30,7 +30,7 @@ import time
 import requests
 
 from toinflux.control_record import ACTIVE, FAIL_SAFE, ControlRecord, record_destination
-from toinflux.controller import Controller, document_digest
+from toinflux.controller import Controller, document_digest, finite
 from toinflux.controls import (
     DEFAULT_CYCLE_SECONDS,
     control_path,
@@ -1024,13 +1024,9 @@ class ControlProcess:
             float or None: the rule's value, or None where it has none
         """
         try:
-            value = self.controller.setpoint_rule.evaluate(bindings)
+            value = finite(self.controller.setpoint_rule.evaluate(bindings), "pid.setpoint")
         except RuleEvaluationError as exc:
-            value, reason = None, render_external(exc)
-        else:
-            usable = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
-            reason = None if usable else f"it gave {value!r}, not a finite number"
-        if reason is not None:
+            reason = render_external(exc)
             self._problems.report(
                 "rule_setpoint",
                 logging.WARNING,
@@ -1065,7 +1061,7 @@ class ControlProcess:
             since = previous["since"]
         last = now if planning else (previous or {}).get("last_planned_at")
         self._plan_report = {"planning": planning, "identity": identity, "since": since, "last_planned_at": last}
-        self.transitions.record_plan(
+        self.transitions.note_plan(
             {
                 "planning": planning,
                 "reason": reason,

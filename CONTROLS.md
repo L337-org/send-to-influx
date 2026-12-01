@@ -1164,7 +1164,8 @@ reach for when an output moves against its input, because the integral is the us
 and is invisible from the device side.  Where `controls.db` is set it also names where the
 control's cycles are recorded, as a `source` and `instance` for `query_history`, so a caller
 tuning the gains can read the loop over time rather than only as it stands, and names
-`get_control_devices` for each device's share; where it is not, it names that setting. For a
+`get_control_devices` for each device's share and `fit_control_model` for a model of the plant;
+where it is not, it names that setting. For a
 control with a `plan` it reports the planner too - see
 [Tuning it with an assistant](#tuning-it-with-an-assistant).
 
@@ -1308,6 +1309,7 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
 * **`rungs`**: each rung's `level` and its devices' combined effect on the rate.
 * **`samples`**, **`skipped`**, **`inputs`**: how many steps were fitted and held out, why
   others were left out, and what each fitted input read.
+* **`apply_with`**: `save_control`, where `controls.mcp_write` offers it.
 
 ### Reading it
 
@@ -1593,23 +1595,6 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
   price at the time, on nights with a plan and nights without one alike. Compare those, and how
   long the reading spent outside the limits, before and after.
 
-### Tuning it with an assistant
-
-An assistant connected over MCP can tune a plan without reading the service log or the
-database directly:
-
-1. **`get_control_state`** - its `plan` says whether the plan set the setpoint (`planning`) and,
-   where it did not, the `reason`, `since` when, when it `last_planned_at`, how far ahead that
-   plan `reaches`, and whether the report `matches_document`. It is written each cycle the
-   control acts, so its `age_seconds` grows outside the active period.
-2. **`fit_control_model`** - where there is no usable model, or `prediction_error` drifts, fit
-   one from the recorded cycles. Its `parameters` go in the document's `parameters`, and its
-   `rungs` give each stage's measured rate.
-3. **`save_control`** - write the parameters, or a changed ladder or limits. The control
-   restarts on the new document; nothing is applied without it.
-4. **`query_history`** - on the `controls` source for `planned`, `setpoint`, `rule_setpoint` and
-   `prediction_error`, and on `controls_plan` for what the plan then intended.
-
 **What it can run at a step.** Each rung, and mixes of two neighbouring rungs, each held for a
 share of the step, as the controller time-proportions between them, so a plan can say how hard to
 run as well as which rungs. Planning time grows with the options: each rung, and for each pair of
@@ -1622,6 +1607,24 @@ the horizon, it can take one a step dearer. Whether it keeps the limits is worke
 except that a rule on the controlled reading whose answer changes back and forth within a narrow
 range of readings can have that range missed. The model is first order and linear, and a plan is
 only as good as it and the forecasts.
+
+### Tuning it with an assistant
+
+An assistant connected over MCP can tune a plan without reading the service log or the
+database directly:
+
+1. **`get_control_state`** - its `plan` says whether the plan set the setpoint (`planning`) and,
+   where it did not, the `reason`, `since` when, when it `last_planned_at`, how far ahead that
+   plan `reaches`, and whether the report `matches_document`. It is written each cycle the
+   control acts, so its `age_seconds` grows outside the active period.
+2. **`fit_control_model`**, offered where `controls.db` is set - where there is no usable model,
+   or `prediction_error` drifts, fit one from the recorded cycles. Its `parameters` go in the document's `parameters`, and its
+   `rungs` give each stage's measured rate.
+3. **`save_control`**, offered with `controls.mcp_write` - write the parameters, or a changed
+   ladder or limits. The control
+   restarts on the new document; nothing is applied without it.
+4. **`query_history`** - on the `controls` source for `planned`, `setpoint`, `rule_setpoint` and
+   `prediction_error`, and on `controls_plan` for what the plan then intended.
 
 What is checked, and when
 -------------------------

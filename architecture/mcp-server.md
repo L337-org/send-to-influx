@@ -323,7 +323,10 @@ absent from `sources:` and nothing else in a control's result would lead a calle
 it is `query_history`'s job, which already carries the field meanings, so a second reader here
 would only be a second thing to keep in step. **Its `plan` is the exception**: why a plan is not
 being made reaches no record, only the service log, so the control process keeps its planner's
-last report in its own state file for this tool to read (see runtime.md).
+last report in its own state file for this tool to read (see runtime.md). **A tool that may not
+be registered is named in a result, not a description**: `history` names `fit_control_model`
+only where `controls.db` registers it, and the fit's `apply_with` names `save_control` only
+where `controls.mcp_write` does, since a description is fixed whatever the settings.
 
 **`get_control_devices` is registered only where `controls.db` is set**, since without the
 record every call could only refuse; the refusal stays for a settings file edited after
