@@ -282,8 +282,8 @@ class TestRecoveringKnownValues:
     def test_a_rung_whose_device_has_no_evidence_gets_no_suggestion(self):
         """Near does nothing, so nothing can be said about a rung that has only near on; the
         others, whose devices do have evidence, still get theirs."""
-        # Seed 2: evidence is two standard errors, so a device that does nothing shows some about
-        # one fit in twenty, and seed 1 is one of them.
+        # Evidence is two standard errors, so a device that does nothing shows some about one fit
+        # in twenty: the seed is pinned to one where it does not, which the test checks by failing.
         rungs = self._fit_far_and_near({"far": 2.0, "near": 0.0}, [(0, {}), (500, {"near"}), (1000, {"far"})], seed=2)
         assert rungs[1]["no_suggestion"] == "'near' has no evidence"
         assert "suggested_level" not in rungs[1]
@@ -297,13 +297,22 @@ class TestRecoveringKnownValues:
         "stages, reason",
         [
             ([(500, {"far"}), (500, {"near"})], "one level"),
-            ([(0, {"far"}), (500, {"near"}), (1000, {"far"})], "change the rate equally"),
+            ([(0, {"far"}), (500, {"near"}), (1000, {"far"})], "within two standard errors"),
         ],
         ids=["one-level", "equal-ends"],
     )
     def test_a_ladder_with_no_scale_gets_no_suggestions(self, stages, reason):
         rungs = self._fit_far_and_near({"far": 2.0, "near": 1.0}, stages)
         assert all(reason in rung["no_suggestion"] for rung in rungs)
+
+    @pytest.mark.parametrize("seed", [1, 2, 3])
+    def test_ends_that_cannot_be_told_apart_give_no_scale(self, seed):
+        """Far and near add the same, so ends of far alone and near alone differ only by noise,
+        though each device has evidence: dividing by that suggested the middle rung at -53065."""
+        rungs = self._fit_far_and_near(
+            {"far": 1.0, "near": 1.0}, [(0, {"far"}), (500, {"far", "near"}), (1000, {"near"})], seed=seed
+        )
+        assert all("within two standard errors" in rung["no_suggestion"] for rung in rungs)
 
     def _fit_far_and_near(self, gains, ladder, seed=1):
         truth = PlantModel(constant=0.0, self_rate=-0.2, devices=gains, inputs={})

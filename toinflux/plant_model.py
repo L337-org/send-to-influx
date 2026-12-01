@@ -29,6 +29,7 @@ __license__ = "MIT"
 
 import bisect
 import datetime
+import functools
 import math
 import re
 from dataclasses import dataclass
@@ -511,7 +512,8 @@ def fit(samples, devices, inputs, stages=None, driven=None):
     Returns:
         dict: ``parameters`` (name -> fitted value, ready for the control's parameters),
         ``terms`` (each term's coefficient, standard error, typical effect and the held-out
-        error without it), ``rungs`` (each rung's effect on the rate), ``prediction`` (the
+        error without it), ``rungs`` (each rung's effect on the rate, and the level that
+        suggests or why there is none - see :func:`_rungs`), ``prediction`` (the
         held-out one-step and free-run errors beside the no-change baseline), ``samples``
         (how many steps were fitted and held out) and, where the reading settles,
         ``time_constant_hours``
@@ -585,11 +587,34 @@ def fit(samples, devices, inputs, stages=None, driven=None):
         result["time_constant_hours"] = _sig(-1.0 / model.self_rate)
     if stages:
         evidence = {name: entry["evidence"] for entry, (_, kind, name) in zip(result_terms, terms) if kind == "device"}
-        result["rungs"] = _rungs(model, stages, driven or {}, evidence)
+        position = {name: j for j, (_, kind, name) in enumerate(terms) if kind == "device"}
+        error_of = functools.partial(_sum_error, position, covariance, variance)
+        result["rungs"] = _rungs(model, stages, driven or {}, evidence, error_of)
     return result
 
 
-def _rungs(model, stages, driven, evidence):
+def _sum_error(position, covariance, variance, weights):
+    """Return the standard error of a weighted sum of device coefficients.
+
+    From their covariance rather than their separate errors, because the coefficients are
+    correlated: what a difference between two rungs' rates is uncertain by.
+
+    Args:
+        position (dict): device name -> its term's index
+        covariance (list): the fit's unscaled covariance, as rows
+        variance (float): the residual variance it scales by
+        weights (dict): device name -> its weight in the sum
+
+    Returns:
+        float: the standard error
+    """
+    spread = sum(
+        wa * wb * covariance[position[a]][position[b]] for a, wa in weights.items() for b, wb in weights.items()
+    )
+    return math.sqrt(max(spread, 0.0) * variance)
+
+
+def _rungs(model, stages, driven, evidence, error_of):
     """Return each rung's effect on the rate, and the level that effect suggests.
 
     **A suggested level maps the measured rates onto the author's own scale**, keeping the
@@ -600,7 +625,10 @@ def _rungs(model, stages, driven, evidence):
     ladder is the author's to change.
 
     Given only where the fit supports it: none at all where a device on the lowest or highest rung
-    has no evidence, or those two rungs do the same; and none for a rung whose own devices lack it.
+    has no evidence, or those two rungs' rates are within two standard errors of each other - the
+    test ``evidence`` applies to one coefficient, applied to the scale's span, since dividing by a
+    span that is mostly noise suggests levels anywhere; and none for a rung whose own devices lack
+    it.
     A rung declared below another and measured above it, or the other way about, is marked
     ``order_differs`` - the ladder's order is wrong as well as its spacing.
 
@@ -609,6 +637,8 @@ def _rungs(model, stages, driven, evidence):
         stages (list): ``output.stages``, in declared order
         driven (dict): device name -> parameter, for the devices set to a value
         evidence (dict): device name -> whether its coefficient is distinguishable from zero
+        error_of (callable): device name -> weight, to the standard error of that weighted sum
+            of coefficients
 
     Returns:
         list: one entry per stage in declared order: ``level`` and ``rate``, and either
@@ -630,8 +660,17 @@ def _rungs(model, stages, driven, evidence):
         reason = "the ladder has one level, so there is no scale to map the rates onto"
     elif ends:
         reason = f"{render_values(ends)} on the lowest or highest rung has no evidence, so the scale has no ends"
-    elif rates[top] == rates[bottom]:
-        reason = "the lowest and highest rungs change the rate equally, so the rates give no scale"
+    else:
+        weights = {
+            d: outputs[top].get(d, 0.0) - outputs[bottom].get(d, 0.0)
+            for d in outputs[top].keys() | outputs[bottom].keys()
+        }
+        span, error = rates[top] - rates[bottom], error_of(weights)
+        if abs(span) <= 2.0 * error:
+            reason = (
+                f"the lowest and highest rungs' rates differ by {_sig(span)}, within two standard errors "
+                f"({_sig(2.0 * error)}), so the rates give no scale"
+            )
     suggested = [None] * len(stages)
     entries = [{"level": levels[i], "rate": _sig(rates[i])} for i in range(len(stages))]
     for i, entry in enumerate(entries):

@@ -1332,8 +1332,9 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
   proportioning between stages on a false premise. `order_differs` means the order is wrong as
   well as the spacing: the near heater, say, declared above the far one and warming less. There is
   no suggestion for a stage with a device that has no `evidence`, and none at all where the ladder
-  has one level, or a device on its lowest or highest stage has no evidence, or those two do the
-  same. Nothing is changed: edit the ladder if you agree.
+  has one level, or a device on its lowest or highest stage has no evidence, or the rates of those
+  two differ by no more than two standard errors, since a scale that is mostly noise suggests
+  levels anywhere. Nothing is changed: edit the ladder if you agree.
 * **Plants change with the seasons.** Fit again from recent history rather than trusting last
   winter's numbers in summer.
 
