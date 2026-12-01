@@ -1984,6 +1984,18 @@ class TestRulesOnTheReading:
         document["output"]["max_level"] = "if(inside > 20, 0, 1500)"
         assert validate_control_rules(document) == []
 
+    def test_nor_may_the_setpoint_where_the_cap_reads_it(self):
+        """The plan works the setpoint out ahead for a cap that reads it."""
+        document = a_planning_control()
+        document["inputs"]["inside_two"] = {"source": "hue", "field": "temperature_two", "instance": "bridge1"}
+        document["pid"]["input"] = "(inside + inside_two) / 2"
+        document["pid"]["setpoint"] = "max(18, inside_two)"
+        document["output"]["max_level"] = "if(setpoint > 20, 750, 1500)"
+        errors = validate_control_rules(document)
+        assert any(
+            error.startswith("pid.setpoint, which output.max_level reads, reads 'inside_two'") for error in errors
+        )
+
     def test_where_pid_input_combines_inputs_no_rule_ahead_may_read_one(self):
         document = a_planning_control()
         document["inputs"]["inside_two"] = {"source": "hue", "field": "temperature_two", "instance": "bridge1"}

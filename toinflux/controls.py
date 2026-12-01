@@ -1555,12 +1555,17 @@ def _check_rules_on_the_reading(document, plan, errors) -> None:
             )
     if controlled_input(document) is not None:
         return
-    for where, text in (
+    cap = (document.get("output") or {}).get("max_level")
+    ahead = [
         ("plan.cost", plan.get("cost")),
         ("enable_when", document.get("enable_when")),
         ("active_period.also_when", period.get("also_when")),
-        ("output.max_level", (document.get("output") or {}).get("max_level")),
-    ):
+        ("output.max_level", cap),
+    ]
+    if isinstance(cap, str) and SETPOINT_NAME in rule_reads(cap, names + (SETPOINT_NAME,)):
+        # The plan works the setpoint out ahead too, where the cap reads it.
+        ahead.append(("pid.setpoint (output.max_level reads it)", (document.get("pid") or {}).get("setpoint")))
+    for where, text in ahead:
         read = sorted(rule_reads(text, names) & steered) if isinstance(text, str) else []
         if read:
             errors.append(
