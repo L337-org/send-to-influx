@@ -1950,6 +1950,20 @@ class TestThePlanSection:
         document = a_planning_control(upper="setpoint + 2")
         assert any("plan.upper" in error and "setpoint" in error for error in validate_control_rules(document))
 
+    def test_a_field_that_is_not_a_string_is_reported_rather_than_crashing_the_check(self):
+        document = a_planning_control()
+        document["inputs"]["dew"]["field"] = ["dew_point_2m"]
+        errors = validate_control("conservatory", document, FORECASTING)
+        assert any("inputs['dew']: field is required" in error for error in errors)
+
+    def test_devices_left_unchanged_with_no_window_or_gate_can_be_planned(self):
+        """Such a control always acts, so the plan never meets a step it may not act in, and
+        safe_state governs only startup, failure and shutdown."""
+        document = a_planning_control()
+        del document["active_period"], document["enable_when"]
+        document["safe_state"] = "leave_unchanged"
+        assert not any("left unchanged" in error for error in validate_control_structure("c", document))
+
     def test_devices_left_unchanged_cannot_be_planned(self):
         document = a_planning_control()
         document["active_period"]["end_state"] = "leave_unchanged"
@@ -1980,6 +1994,14 @@ class TestPower:
         assert any("runs 0 to 50" in error and "100" in error for error in validate_control_structure("c", document))
         document["devices"]["heater_near"]["power"] = {0: 0, 100: 0.04}
         assert _plan_errors(validate_control_structure("c", document)) == []
+
+    def test_a_named_end_state_counts_as_the_value_it_commands(self):
+        """`unenergised` sets a driven device to 0, so a table starting above 0 does not cover it."""
+        document = a_planning_control()
+        document["devices"]["heater_near"].update(parameter="brightness_pct", power={10: 0.01, 100: 0.04})
+        for stage, value in zip(document["output"]["stages"], (10, 10, 100)):
+            stage["set"]["heater_near"] = value
+        assert any("runs 10 to 100" in error and "0" in error for error in validate_control_structure("c", document))
 
     def test_changing_it_keeps_what_the_device_has_done(self):
         """A draw says nothing about what a recorded state means, so editing it must not

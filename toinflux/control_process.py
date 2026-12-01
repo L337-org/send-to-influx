@@ -67,7 +67,7 @@ RESUMABLE_CYCLES = 5
 
 #: The share of a cycle a plan may take to make. It is made before the window's first command,
 #: so it delays that command by as long as it takes; a quarter of a cycle bounds the delay well
-#: inside the window while leaving the planner several times what it needs on slow hardware.
+#: inside the window. ``tests/test_planner.py::TestTiming`` prints what a day ahead takes.
 PLANNING_SHARE = 0.25
 
 #: How far from when it was predicted for a reading may be and still be compared with the

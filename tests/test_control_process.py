@@ -2181,6 +2181,25 @@ class TestACycleWithAPlan:
         assert set(fields) == {"reading", "price", "power", "acting", "rung", "lower"}
         assert fields["acting"] == "true" and float(fields["lower"]) == 18.0 and float(fields["price"]) == 10.0
 
+    def test_a_step_where_the_control_may_not_act_writes_its_rung_as_minus_one(self, state_directory, influx):
+        """Written rather than left out, because a rewrite keeps a field the new point leaves
+        out, and a rung from an earlier plan would survive at a slot no longer acting."""
+        document = _planning()
+        document["active_period"] = {"from": "01:00", "to": "02:30", "end_state": "unenergised"}
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        rungs = {_fields(point)["acting"]: set() for point in _plan_points(influx)}
+        for point in _plan_points(influx):
+            rungs[_fields(point)["acting"]].add(_fields(point)["rung"])
+        assert rungs["false"] == {"-1"}
+        assert "-1" not in rungs["true"]
+
     def test_a_second_cycle_rewrites_the_same_times(self, planning, influx):
         planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         planning.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)

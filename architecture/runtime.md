@@ -389,7 +389,10 @@ this is how it is wired and what must not change.
   point per step stamped at the step's start, which is in the future. **Its own measurement, never
   `control`**, for the reason forecasts have theirs: a future-stamped point in `control` would be
   its newest, and every read of the present would take it for now. Only the steps that start on a
-  boundary are written, so each cycle overwrites the last cycle's points. Each input the plan
+  boundary are written, so each cycle overwrites the last cycle's points. **A rewrite keeps any
+  field the new point leaves out** (InfluxDB merges points at one series and time), so every
+  field a plan always has is always written, `rung` as -1 where the control may not act; a limit
+  or input the document stops having survives at slots already written. Each input the plan
   read ahead is a pair of fields, `input_<name>` and `input_<name>_from`, prefixed so an input
   named `price` cannot overwrite the step's own; every such name is an identifier, because a rule
   or the model reads it. The `control` point carries `planned`, `predicted` and
@@ -589,8 +592,8 @@ are gathered and before the controller steps. This is what must not change and w
   it only where it lands within `PREDICTION_TOLERANCE` of a cycle of the time predicted, so a
   late cycle is not compared with a prediction for another moment.
 - **Planning has `PLANNING_SHARE` of a cycle**, because it runs before the window's first command
-  and delays it by as long as it takes. Measured on the hardware the service runs on, a day of
-  15-minute steps over four rungs plans in about 2.3s.
+  and delays it by as long as it takes. Planning time grows in proportion to the number of steps;
+  `tests/test_planner.py::TestTiming` prints the figure for a day of quarter-hours.
 
 ## The control rule language (`toinflux/rules.py`)
 

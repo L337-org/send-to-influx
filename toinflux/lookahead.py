@@ -510,9 +510,10 @@ def forecast_of(handler, section, spec):
         tuple or None: ``(base field, lead hours of the input's own field or 0, collected lead
         hours)``, or None
     """
-    if spec.get("difference") is True or not isinstance(section, dict):
-        return None
     field = spec.get("field")
+    # A field that is not a string is the structural check's to report; it names no forecast.
+    if spec.get("difference") is True or not isinstance(section, dict) or not isinstance(field, str):
+        return None
     parts = forecast_field_parts(handler, field)
     base, offset = (handler.FORECAST_OF.get(field, field), 0) if parts is None else parts
     leads = handler.forecast_lead_hours_for(section)

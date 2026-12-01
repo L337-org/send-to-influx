@@ -202,13 +202,16 @@ class ControlRecord(DataHandler):
         },
         "predicted": {
             "kind": "gauge",
-            "description": "The reading the plan expects at the next cycle, in input's units. Compare with the "
-            "next cycle's input, as prediction_error does, to judge the model.",
+            "description": "The reading the plan expects at the next cycle, in input's units, and the setpoint "
+            "the PID chases this cycle.",
         },
         "prediction_error": {
             "kind": "gauge",
-            "description": "This cycle's input minus the previous cycle's predicted: how far the model's "
-            "prediction one cycle ahead missed. Drifting one way means the model needs refitting.",
+            "description": "This cycle's input minus the previous cycle's predicted. It combines the model's "
+            "error with the loop not following the plan exactly - the PID's demand is not the plan's rung - so "
+            "it is not zero even for a perfect model while the plan is moving the reading. A steady offset "
+            "while the plan holds the reading still points at the model; one that swings with the plan points "
+            "at the loop.",
         },
         "state": {
             "kind": "state",
@@ -308,7 +311,10 @@ class ControlRecord(DataHandler):
     def write_plan(self, outlook, inputs) -> None:
         """Hand a plan's steps to the writer, one point each, stamped at each step's start.
 
-        **Only the steps that start on a boundary.** The first step runs from now to the first
+        **A rewrite keeps any field the new point leaves out**, as InfluxDB merges a point into
+        one at the same series and time, so what the plan always has is always written; a limit
+        or an input the document stops having survives at the slots already written, until they
+        pass out of the horizon. **Only the steps that start on a boundary.** The first step runs from now to the first
         boundary, so its start moves with every cycle; the rest land on the same timestamps as
         the last cycle's plan and overwrite it, so the measurement grows by a step's worth, not
         a plan's worth, per step length. A past slot holds the last plan made for it.
@@ -330,9 +336,11 @@ class ControlRecord(DataHandler):
                 "price": float(step.price),
                 "power": float(planned.option.power),
             }
+            # Always written, -1 where the control may not act: a rewrite keeps any field the new
+            # point leaves out, so a rung written only where acting would survive at a slot a
+            # later plan found not acting.
             fields["acting"] = planned.option.rung is not None
-            if planned.option.rung is not None:
-                fields["rung"] = int(planned.option.rung)
+            fields["rung"] = -1 if planned.option.rung is None else int(planned.option.rung)
             for name, value in (("lower", step.lower), ("upper", step.upper)):
                 if value is not None:
                     fields[name] = float(value)

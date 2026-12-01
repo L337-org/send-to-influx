@@ -1171,7 +1171,9 @@ def _check_active_period(document, errors) -> None:
         _check_state_reaches_the_devices("active_period.end_state", end_state, document, errors)
 
 
-#: The plan's step length where the document names none, in minutes.
+#: The plan's step length where the document names none, in minutes. Short against most plants'
+#: time constants, which is what a step must be to see the reading move within it, and half a
+#: half-hourly price slot, so a tariff's changes fall on step boundaries.
 DEFAULT_PLAN_STEP_MINUTES = 15
 
 
@@ -1232,7 +1234,10 @@ def _check_plan_can_cost_the_closing_state(document, errors) -> None:
     """Refuse a plan where the devices are left unchanged while the control may not act.
 
     The closing state is the active period's ``end_state`` where there is a period, and
-    ``safe_state`` otherwise, as the gate has it.
+    ``safe_state`` otherwise, as the gate has it. Only where a plan can meet a step at which the
+    control may not act: a control with neither an active period nor ``enable_when`` always
+    acts, and its ``safe_state`` then governs only startup, failure and shutdown, none of which
+    a plan costs.
 
     Args:
         document (dict): the control document
@@ -1241,13 +1246,48 @@ def _check_plan_can_cost_the_closing_state(document, errors) -> None:
     period = document.get("active_period")
     if isinstance(period, dict):
         closing = period.get("end_state", SAFE_STATE_UNENERGISED)
-    else:
+    elif document.get("enable_when") is not None:
         closing = document.get("safe_state", SAFE_STATE_UNENERGISED)
+    else:
+        return
     if closing == SAFE_STATE_LEAVE_UNCHANGED:
         errors.append(
             f"plan: cannot plan the steps where the control may not act, because its devices are left unchanged "
             f"then and nothing says what they do; use {SAFE_STATE_UNENERGISED!r}, {SAFE_STATE_ENERGISED!r} or a value"
         )
+
+
+def _values_states_give(name, document):
+    """Return the values a driven device's safe and end states set it to.
+
+    Through the gate's own ``commands_for``, so a named state counts as the value it commands:
+    ``unenergised`` is 0, and ``energised`` the parameter's full scale where that is known
+    without asking the device.
+
+    Args:
+        name (str): the device
+        document (dict): the control document
+
+    Returns:
+        list: the values
+    """
+    from toinflux.gating import commands_for
+
+    devices = document.get("devices") or {}
+    values = []
+    for state in (
+        document.get("safe_state", SAFE_STATE_UNENERGISED),
+        (document.get("active_period") or {}).get("end_state", SAFE_STATE_UNENERGISED),
+    ):
+        try:
+            commanded = commands_for(state, devices)
+        except ConfigError:
+            # A state that is unusable, or a full scale only the device can say, is reported, or
+            # checked at the far end, elsewhere.
+            continue
+        if commanded is not None and _is_number(commanded.get(name)):
+            values.append(commanded[name])
+    return values
 
 
 def _check_power(name, spec, driven, document, errors) -> None:
@@ -1285,9 +1325,7 @@ def _check_power(name, spec, driven, document, errors) -> None:
         for stage in (document.get("output") or {}).get("stages") or []
         if isinstance(stage, dict) and isinstance(stage.get("set"), dict) and _is_number(stage["set"].get(name))
     ]
-    for state in (document.get("safe_state"), (document.get("active_period") or {}).get("end_state")):
-        if _is_number(state):
-            values.append(state)
+    values += _values_states_give(name, document)
     outside = sorted({value for value in values if not low <= value <= high})
     if outside:
         errors.append(
