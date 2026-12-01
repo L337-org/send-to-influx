@@ -442,6 +442,62 @@ plant", has the formula and what each value means; the MCP tool is `fit_control_
 - **Every series read is bounded** at `MAX_HISTORY_POINTS`, asking for one more and refusing
   where it arrives, because an InfluxDB read here has no size cap of its own.
 
+## The planner (`toinflux/planner.py`)
+
+Plans which rung each future step runs, from a `PlantModel`, the reading now, and the steps
+ahead: each `Step` carries its inputs, its limits, the price of power over it and the `Option`s
+open to it. Pure: it reads nothing, evaluates no rule and knows no device, so every case is
+tested on a synthetic plant in `tests/test_planner.py`. This is what must not change and why.
+
+- **Within the limits first, then cost, compared in that order rather than weighted.** A step's
+  excursion is how far its end reading lies outside the limits, times its hours. No single
+  weight between an excursion and a price suits every plant and tariff, and one small enough to
+  let cost matter is large enough for some price to buy an excursion.
+- **Whether the limits can be kept is worked out exactly, never on the grid** (`_keepable()`):
+  backward from the horizon, the set of readings at each step from which every later step can
+  end within its limits. The model is affine in the reading and the limits are intervals, so
+  each set is a union of intervals. Where an option keeps the limits, `_choose()` picks among
+  those by cost alone. **Rejected: comparing the grid's interpolated excursions.** Near the edge
+  of a limit, interpolation blurs a plan that holds it with one that misses by a fraction of the
+  spacing, and that blur outweighs any price, so a dearer plan wins.
+  `test_it_switches_off_where_that_keeps_the_limit_and_saves_cost` holds it. A tolerance scaled
+  to the grid was rejected too, because it trades a real breach of up to that size for a saving.
+- **Dynamic programming over one grid of readings per step**, each spanning exactly the readings
+  the plant can reach by then (`_envelope()`: the model is affine in the reading, so each
+  option's extremes are at the range's ends). A global grid wastes most of its points on
+  readings no plan can reach. The grid carries only the cost still to come; the forward pass
+  steps the model exactly from the actual reading, so the predicted trajectory is the model's
+  own and not rounded to the grid.
+- **Accepted: cost is optimal to within about one step's price.** The cost still to come is a
+  step function of the reading, and interpolating it can choose a plan one step dearer where the
+  cheapest turns on a threshold between two grid readings, deep in the horizon. Only the first
+  step is ever run before the plan is remade. `TestAgainstEveryPossiblePlan` holds the bound,
+  and that it never breaches more than the best plan, against exhaustive search.
+- **One rung per step.** Time-proportioning between two rungs is the PID's job in the present;
+  planning mixes would multiply the options for a saving the next cycle's replan recovers.
+- **Steps where the control may not act offer one option**, the state its devices are left in,
+  costed like any other. That is how a plan learns to act before a window closes rather than
+  planning output it will never be allowed to deliver.
+- **No plan rather than part of one.** `make_plan()` raises `PlanningError` on no steps, a step
+  with no options, a model term no step gives a value, a price, limit or predicted reading that is
+  not finite (checked one by one, because `min` and `max` pass over a nan), a set of readings that
+  can keep the limits broken into more than `MAX_INTERVALS` pieces, or a deadline passed. A plan
+  cut short scores its last steps as though nothing followed, so it is a different and worse
+  answer, not a cheaper version of the right one; a caller should fall back on something that
+  needs no plan.
+- **A future step takes the shortest collected lead time whose series reaches it**
+  (`forecast_value()`): each lead's series holds, per slot, the last forecast made at least that
+  far ahead, so the shortest that covers a moment is the freshest. A slot covers from its stamp
+  to where the next would begin, by the series' smallest gap (`forecast_spacing()`), so a slot
+  the collector missed is a gap rather than a coarser series. A series of one point has no
+  spacing and is passed over.
+- **A driven device's draw is read off its own table, never extrapolated** (`draw()`): a value
+  outside the table is a `PlanningError`, because a guessed draw would be a guessed cost.
+- **Pure Python, as the fit is**, for the same reason: no compiled dependency for the `.deb`.
+  `TestTiming` holds a day of quarter-hours over four rungs as a regression bound on CI.
+- **Nothing from the MCP layer is imported**, so a control process can plan without the SDK:
+  `tests/test_planner.py::TestTheModuleStandsAlone`.
+
 ## The control rule language (`toinflux/rules.py`)
 
 A control's setpoint, cap and gate are expressions - hold the conservatory at the greater of the
