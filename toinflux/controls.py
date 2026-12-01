@@ -858,6 +858,24 @@ def _render_names(values):
     return ", ".join(repr(value) for value in sorted(values, key=repr))
 
 
+def section(document, key):
+    """Return one section of a control document, or an empty mapping where it is not one.
+
+    For code that may meet a document before its shape is known good - validation, and the read
+    tools, which report what is stored - so a section that is a string or a list is reported by
+    the structural check rather than raising AttributeError on the way to it.
+
+    Args:
+        document (dict): the control document
+        key (str): the section
+
+    Returns:
+        dict: the section, or an empty one
+    """
+    value = document.get(key)
+    return value if isinstance(value, dict) else {}
+
+
 def _is_number(value):
     """Whether a value is a number rather than something YAML merely allows.
 
@@ -1245,7 +1263,7 @@ def _check_plan_step(document, plan, errors) -> None:
         errors (list): appended to with any problems found
     """
     step = plan.get("step_minutes", DEFAULT_PLAN_STEP_MINUTES)
-    cycle = (document.get("output") or {}).get("cycle_seconds", DEFAULT_CYCLE_SECONDS)
+    cycle = section(document, "output").get("cycle_seconds", DEFAULT_CYCLE_SECONDS)
     if _is_number(step) and _is_number(cycle) and 0 < step * 60 < cycle:
         errors.append(
             f"plan.step_minutes: is {step!r}, shorter than output.cycle_seconds ({cycle!r}s); the setpoint a "
@@ -1397,7 +1415,7 @@ def _check_power(name, spec, driven, document, errors) -> None:
     low, high = min(table), max(table)
     values = [
         stage["set"][name]
-        for stage in (document.get("output") or {}).get("stages") or []
+        for stage in section(document, "output").get("stages") or []
         if isinstance(stage, dict) and isinstance(stage.get("set"), dict) and _is_number(stage["set"].get(name))
     ]
     values += _values_states_give(name, document)
@@ -1594,7 +1612,7 @@ def _check_rules_on_the_reading(document, plan, errors) -> None:
             )
     if controlled_input(document) is not None:
         return
-    cap = (document.get("output") or {}).get("max_level")
+    cap = section(document, "output").get("max_level")
     ahead = [
         ("plan.cost", plan.get("cost")),
         ("enable_when", document.get("enable_when")),
@@ -1898,7 +1916,7 @@ def _check_no_fallback_steers(document, names, errors) -> None:
     """
     from toinflux.rules import RuleSyntaxError, parse_rule
 
-    text = (document.get("pid") or {}).get("input")
+    text = section(document, "pid").get("input")
     if not isinstance(text, str):
         return
     try:
@@ -2250,11 +2268,11 @@ def _warn_about_stale_feedback(document, settings, warnings) -> None:
     """
     from toinflux.inputs import input_max_age
 
-    feedback = (document.get("pid") or {}).get("input")
-    spec = ((document.get("inputs") or {}).get(feedback)) if isinstance(feedback, str) else None
+    feedback = section(document, "pid").get("input")
+    spec = (section(document, "inputs").get(feedback)) if isinstance(feedback, str) else None
     if not isinstance(spec, dict):
         return
-    cycle = (document.get("output") or {}).get("cycle_seconds", DEFAULT_CYCLE_SECONDS)
+    cycle = section(document, "output").get("cycle_seconds", DEFAULT_CYCLE_SECONDS)
     if not (_is_number(cycle) and cycle > 0):
         return
     try:

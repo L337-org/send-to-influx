@@ -362,7 +362,9 @@ class ControlRecord(DataHandler):
             # the rung chosen before it, so it carries that rung, but the control does not act there.
             fields["acting"] = planned.option.rung is not None and not step.holds
             fields["rung"] = -1 if planned.option.rung is None else float(planned.option.rung)
-            for name, value in (("lower", step.lower), ("upper", step.upper)):
+            # The limits the reading at this moment was held to, which are the ones the step before
+            # bound at its end, so the point shows reading and limit for the same moment.
+            for name, value in (("lower", before.step.lower), ("upper", before.step.upper)):
                 if value is not None:
                     fields[name] = float(value)
             # Prefixed, so an input named after one of the fields above cannot overwrite it.
@@ -434,7 +436,8 @@ class PlanRecord(DataHandler):
         },
         "rung": {
             "kind": "state",
-            "description": "Where the plan runs on the ladder, its stages ordered by level and counted from 0. A "
+            "description": "Where the plan runs on the ladder, its stages ordered by level and counted from 0, one "
+            "per level (the earliest declared where stages share one, as a level runs only that). A "
             "fraction is a mix of two neighbouring stages: 1.25 is a quarter of the step at the stage above 1. "
             "Where acting is false it is -1, or the rung left in place where the devices are left unchanged.",
         },

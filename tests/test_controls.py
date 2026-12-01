@@ -1952,6 +1952,38 @@ class TestThePlanSection:
         errors = validate_control_structure("c", document)
         assert any("shorter than two 15-minute steps" in error for error in errors) is refused
 
+    @pytest.mark.parametrize("planning", [False, True], ids=["no-plan", "plan"])
+    @pytest.mark.parametrize("value", ["x", ["x"], 5], ids=["string", "list", "number"])
+    def test_no_section_of_any_shape_crashes_validation(self, planning, value):
+        """Every top-level key, each replaced by a value of the wrong kind: validation reports,
+        never raises, whatever the key and whether a plan is there to be checked too."""
+        template = a_planning_control() if planning else a_valid_control()
+        for key in template:
+            if key == "safe_state" and value == 5:
+                continue  # a number is a safe state: 5% for a dimmer, on for a switch
+            document = copy.deepcopy(template)
+            document[key] = value
+            assert validate_control(template["name"], document), f"{key}={value!r} passed validation"
+
+    @pytest.mark.parametrize(
+        "key, value, planning",
+        [
+            ("active_period", "nightly", True),
+            ("output", ["x"], True),
+            ("pid", "inside", False),
+            ("output", ["x"], False),
+        ],
+        ids=["period-with-plan", "output-with-plan", "pid", "output"],
+    )
+    def test_a_section_that_is_not_a_mapping_is_reported_not_a_crash(self, key, value, planning):
+        """Every check that reads a section reaches it through `section()`, so a string or a list
+        is the structural check's to report, not an AttributeError on the way to it."""
+        document = a_planning_control() if planning else a_valid_control()
+        document[key] = value
+        errors = validate_control(document["name"], document)
+        assert any(error.startswith(f"{key}: must be a mapping") for error in errors), errors
+        control_warnings(document)
+
     @pytest.mark.parametrize("pid", ["x", ["x"]])
     def test_a_pid_that_is_not_a_mapping_is_reported_not_a_crash(self, pid):
         document = a_planning_control()

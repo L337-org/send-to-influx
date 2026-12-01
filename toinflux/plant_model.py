@@ -132,6 +132,12 @@ class PlantModel:
     def step(self, reading, outputs, inputs, seconds):
         """Return the reading one step later.
 
+        **The exact solution over the step**, with the outputs and inputs held for it: the rate
+        depends on the reading, so the reading relaxes exponentially toward where the rate is
+        zero. A single straight-line step from the starting rate overshoots that once the step is
+        long beside the time constant, and oscillates or diverges past twice it; this does not,
+        at any step length. Over a step short beside the time constant the two agree.
+
         Args:
             reading (float): the reading at the start of the step
             outputs (dict): device name -> its output over the step, as for :meth:`rate`
@@ -139,9 +145,19 @@ class PlantModel:
             seconds (float): the step's length
 
         Returns:
-            float: the predicted reading at the end of the step
+            float: the predicted reading at the end of the step; infinite where a plant whose
+            reading feeds itself (``model_self`` above zero) runs away beyond what a float holds
         """
-        return reading + self.rate(reading, outputs, inputs) * seconds / SECONDS_PER_HOUR
+        hours = seconds / SECONDS_PER_HOUR
+        drive = self.rate(0.0, outputs, inputs)
+        exponent = self.self_rate * hours
+        if exponent == 0.0:
+            return reading + drive * hours
+        try:
+            grown = math.exp(exponent)
+        except OverflowError:
+            return math.copysign(math.inf, reading * self.self_rate + drive)
+        return reading * grown + drive * math.expm1(exponent) / self.self_rate
 
     def parameters(self):
         """Return the model as the ``parameters`` entries a control document holds it in.

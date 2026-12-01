@@ -251,6 +251,25 @@ def interpolated(lower, upper, demand, driven):
     return values
 
 
+def first_at_each_level(ladder):
+    """Return the ladder with only the earliest declared stage at each level.
+
+    The stages a level commands, as :func:`bracket` lands on them, which a planner choosing
+    among levels must work from: offered a later stage at a shared level, it would cost and
+    predict one no level runs, and a mix with it would hide the mix a level between the levels
+    either side does run. The exception is a cycle in which the earliest would switch a device
+    still inside its minimum, where :func:`reachable_ladder` drops it and a later one at that
+    level runs instead; a plan steps whole steps ahead of that and cannot know it.
+
+    Args:
+        ladder (tuple): Stage, from :func:`build_ladder`
+
+    Returns:
+        tuple: Stage, in ladder order
+    """
+    return tuple(stage for index, stage in enumerate(ladder) if index == 0 or stage.level != ladder[index - 1].level)
+
+
 def reachable_ladder(ladder, frozen, states):
     """Return the rungs a control may move to while some devices must not change.
 

@@ -317,6 +317,20 @@ class TestThePlanAsWritten:
         prices = [float(fields["price"]) for fields in _plan_fields(influx)]
         assert prices == pytest.approx([2.0 * planned.reading for planned in outlook.plan.steps[:-1]])
 
+    def test_each_point_carries_the_limits_its_reading_was_held_to(self, record, influx):
+        """A step's limits bind on its end reading, which is the next point's reading, so each point
+        carries the limits of the step before it: reading and limit for the same moment."""
+        from toinflux.planner import Step
+
+        outlook = self._outlook([])
+        steps = tuple(
+            type(planned)(**{**vars(planned), "step": Step(**{**vars(planned.step), "lower": float(index)})})
+            for index, planned in enumerate(outlook.plan.steps)
+        )
+        record.write_plan(type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, steps)}), [])
+        lowers = [float(fields["lower"]) for fields in _plan_fields(influx)]
+        assert lowers == [float(index) for index in range(len(steps) - 1)]
+
     def test_inputs_named_x_and_x_from_each_keep_their_own_fields(self, record, influx):
         record.write_plan(self._outlook(["x", "x_from"]), ["x", "x_from"])
         fields = _plan_fields(influx)[0]

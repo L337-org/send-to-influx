@@ -160,11 +160,47 @@ class TestTheParametersRoundTrip:
         with pytest.raises(ToolParamError, match="model_self"):
             PlantModel.from_parameters({CONSTANT: 0, SELF: value}, [], [])
 
-    def test_step_is_the_rate_over_the_step(self):
+    def test_step_solves_the_rate_over_the_step(self):
+        """rate = 1 - 0.5*10 + 2*0.5 + 0.25*4 = -2 per hour at 10, zero at 6: the reading relaxes
+        toward 6 with a two-hour time constant, so half an hour later it is 6 + 4 * exp(-0.25)."""
         model = PlantModel(constant=1.0, self_rate=-0.5, devices={"heater": 2.0}, inputs={"outside": 0.25})
-        # rate = 1 - 0.5*10 + 2*0.5 + 0.25*4 = -2 per hour, so -1 over half an hour.
         assert model.rate(10.0, {"heater": 0.5}, {"outside": 4.0}) == pytest.approx(-2.0)
-        assert model.step(10.0, {"heater": 0.5}, {"outside": 4.0}, 1800) == pytest.approx(9.0)
+        assert model.step(10.0, {"heater": 0.5}, {"outside": 4.0}, 1800) == pytest.approx(6.0 + 4.0 * math.exp(-0.25))
+
+    def test_a_step_long_beside_the_time_constant_settles_rather_than_overshooting(self):
+        """A straight-line step of three time constants would take 10 to -2 and swing back; the
+        exact one approaches 6 from above and never passes it."""
+        model = PlantModel(constant=1.0, self_rate=-0.5, devices={"heater": 2.0}, inputs={"outside": 0.25})
+        readings = [10.0]
+        for _ in range(5):
+            readings.append(model.step(readings[-1], {"heater": 0.5}, {"outside": 4.0}, 6 * 3600))
+        assert all(6.0 < later < earlier for earlier, later in zip(readings, readings[1:]))
+
+    @pytest.mark.parametrize("self_rate", [-0.1, -0.5, -0.9, -2.0])
+    @pytest.mark.parametrize("minutes", [5, 15, 60, 180, 600])
+    def test_any_step_moves_toward_where_the_rate_is_zero_without_passing_it(self, self_rate, minutes):
+        """Whatever the step's length beside the time constant, from either side."""
+        model = PlantModel(constant=1.0, self_rate=self_rate, devices={"heater": 2.0}, inputs={})
+        settled = -(1.0 + 2.0 * 0.5) / self_rate
+        for start in (settled + 10.0, settled - 10.0):
+            readings = [start]
+            for _ in range(6):
+                readings.append(model.step(readings[-1], {"heater": 0.5}, {}, minutes * 60))
+            gaps = [abs(reading - settled) for reading in readings]
+            assert all(later <= earlier for earlier, later in zip(gaps, gaps[1:]))
+            assert all((reading - settled) * (start - settled) >= 0 for reading in readings)
+
+    def test_a_short_step_is_the_rate_over_the_step(self):
+        model = PlantModel(constant=1.0, self_rate=-0.5, devices={"heater": 2.0}, inputs={"outside": 0.25})
+        change = model.step(10.0, {"heater": 0.5}, {"outside": 4.0}, 1.0) - 10.0
+        assert change == pytest.approx(-2.0 / 3600, rel=1e-3)
+
+    @pytest.mark.parametrize("self_rate", [0.0, 0.5])
+    def test_a_plant_that_does_not_settle_is_stepped_too(self, self_rate):
+        model = PlantModel(constant=1.0, self_rate=self_rate, devices={}, inputs={})
+        expected = 10.0 + 3600 / 3600 if self_rate == 0.0 else (10.0 + 2.0) * math.exp(0.5) - 2.0
+        assert model.step(10.0, {}, {}, 3600) == pytest.approx(expected)
+        assert model.step(10.0, {}, {}, 3600 * 10_000) == (math.inf if self_rate else pytest.approx(10_010.0))
 
 
 class TestRecoveringKnownValues:

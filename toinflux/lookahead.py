@@ -35,7 +35,7 @@ import math
 from dataclasses import dataclass
 
 from toinflux.controller import Controller
-from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, is_clock_input, parameter_devices, rule_names
+from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, is_clock_input, parameter_devices, rule_names, section
 from toinflux.exceptions import ConfigError, ToolParamError
 from toinflux.gating import Gate, commands_for
 from toinflux.general import render_external
@@ -55,7 +55,7 @@ from toinflux.planner import (
 )
 from toinflux.rules import RuleEvaluationError, RuleSyntaxError, parse_rule
 from toinflux.schedule import clock_reading, control_zone
-from toinflux.staging import bracket, build_ladder
+from toinflux.staging import build_ladder, first_at_each_level
 
 #: The key a control document plans under.
 PLAN_KEY = "plan"
@@ -173,7 +173,7 @@ class Lookahead:
         self.cost = _rule(plan.get("cost"), names, "plan.cost")
         controller = controller or Controller(document)
         self.max_level = controller.max_level_rule
-        self.ladder = build_ladder((document.get("output") or {}).get("stages") or [])
+        self.ladder = first_at_each_level(build_ladder(section(document, "output").get("stages") or []))
         self.devices = document.get("devices") or {}
         self.inputs = document.get("inputs") or {}
         self.gate = Gate(document)
@@ -306,6 +306,12 @@ class Lookahead:
             steps.append(self._step(start, seconds, values))
             sources.append(origin)
             used.append({name: values[name] for name in origin if name in values})
+        # **A limit binds at the end of a step, so it is the limit in force then**: the one worked
+        # out at the next step's start. Worked out at its own start, a floor from 23:30 would bind
+        # first on the reading at 23:45. The last step, with nothing after it, keeps its own.
+        for index in range(len(steps) - 1):
+            following = steps[index + 1]
+            steps[index] = dataclasses.replace(steps[index], lower=following.lower, upper=following.upper)
         # The step that chooses for a stretch the devices are left in chooses only what can be left
         # in place: a mix of two stages that switch something is time-shared within each cycle,
         # so after the last one the devices sit at one stage or the other, never the mix.
@@ -509,7 +515,7 @@ class Lookahead:
         time-proportions between them in the present: a plan that could only name whole rungs
         could not say "60% for the next hour". A mix's outputs and draw are the shares' weighted
         sum, which is what the model, linear in the outputs, makes of the step. Its ``rung`` is
-        its place on the ladder, ordered by level: 1.25 is a quarter of the step at the rung
+        its place on the ladder the plan works from, one stage per level: 1.25 is a quarter of the step at the rung
         above 1.
 
         Returns:
@@ -539,25 +545,66 @@ class Lookahead:
             self._acting = tuple(options)
         return self._acting
 
-    def level_to_leave(self, outlook):
+    def level_to_leave(self, outlook, closing=None):
         """Return the level to command now, where the devices are about to be left as they are.
 
-        Where the step after the present one holds, the present step is the one that chose for
-        the stretch, and the devices must be at its rung when the control stops acting: the PID
-        does not know the stretch is coming, so its demand is not the plan's choice. A mix's
-        level lies between its two stages', as its share says.
+        The step before the first that holds is the one that chose for the stretch, and the
+        devices must be at its rung when the control stops acting: the PID does not know the
+        stretch is coming, so its demand is not the plan's choice. A mix's level lies between its
+        two stages', as its share says.
+
+        **Two ways a cycle is the one to command it.** Where the present step is that choosing
+        step; and where this is the control's last cycle before it stops acting (``closing``) and
+        the choosing step has begun by then. The second is needed because the gate is asked
+        only at each step's start: a period ending at 20:32 holds from the 20:45 step, so the
+        20:30 step chooses, and a cycle at 20:27 is the last that acts, though the step after
+        its own does not hold.
 
         Args:
             outlook (Outlook): this cycle's plan
+            closing (float or None): unix seconds the next cycle begins, where the control will
+                not act then; None where it will, or cannot tell
 
         Returns:
-            float or None: the level, or None where the next step does not hold
+            float or None: the level, or None where this cycle is not the one to command it
         """
         steps = outlook.plan.steps
         # Only a step whose devices are left unchanged holds, so nothing else need be asked.
-        if len(steps) < 2 or not steps[1].step.holds:
+        choosing = next(
+            (index for index in range(len(steps) - 1) if steps[index + 1].step.holds and not steps[index].step.holds),
+            None,
+        )
+        if choosing is None:
             return None
-        return self._level_of(steps[0].option.rung)
+        if choosing == 0 or (closing is not None and steps[choosing].step.start < closing):
+            return self._level_of(steps[choosing].option.rung)
+        return None
+
+    def closes_before(self, bindings, moment):
+        """Return whether the control will not act at a moment, judged with this cycle's bindings.
+
+        For the last cycle before the devices are left unchanged. The clock is known ahead, so the
+        active period and every clock input are taken at that moment, as a plan's step takes
+        them; so a window written as ``enable_when: time < 1307`` closes when it says. Other
+        inputs are taken as they stand, since the next cycle's readings are not yet known.
+
+        Args:
+            bindings (dict): this cycle's bindings
+            moment (float): unix seconds
+
+        Returns:
+            bool: True where it will not act; False where it will, or where the gate cannot be
+            evaluated, which leaves the level to the step that holds
+        """
+        then = dict(bindings)
+        for name, spec in self.inputs.items():
+            if is_clock_input(spec):
+                then[name] = clock_reading(spec.get("field"), moment, self.zone)
+        try:
+            return not self.gate.would_act(then, datetime.datetime.fromtimestamp(moment, datetime.timezone.utc))
+        except RuleEvaluationError:
+            # Said by the cycle's own gate, which evaluates the same rules for this moment.
+            return False
 
     def _level_of(self, rung):
         """Return the level that commands a rung, a mix's lying between its two stages' levels.
@@ -577,11 +624,10 @@ class Lookahead:
     def _can_be_left(self, option):
         """Return whether the devices can be left running an option once the control stops acting.
 
-        Only where its level lands on its own stages, since a level is how it is commanded: of
-        stages sharing a level, a level reaches only the one ``staging.bracket`` picks. Then a
-        whole rung can, and a mix only where every device that differs between its two stages is
-        driven, because a driven device holds one interpolated value across the window rather
-        than switching between the two.
+        A whole rung can, and a mix only where every device that differs between its two stages
+        is driven, because a driven device holds one interpolated value across the window rather
+        than switching between the two. Every option is already one a level reaches: see
+        :func:`staging.first_at_each_level`.
 
         Args:
             option (Option): a rung, a mix, or the state the devices are left in
@@ -592,11 +638,8 @@ class Lookahead:
         if option.rung is None:
             return True
         position = int(option.rung)
-        lower, upper = bracket(self.ladder, self._level_of(option.rung))
         if option.rung == position:
-            return lower is upper is self.ladder[position]
-        if lower is not self.ladder[position] or upper is not self.ladder[position + 1]:
-            return False
+            return True
         below, above = dict(self.ladder[position].states), dict(self.ladder[position + 1].states)
         driven = parameter_devices(self.devices)
         return all(device in driven for device in below.keys() | above.keys() if below.get(device) != above.get(device))
@@ -671,9 +714,9 @@ def inputs_read(document, model_inputs=None):
     plan = document.get(PLAN_KEY) or {}
     texts = [plan.get(key) for key in ("lower", "upper", "cost")] + [
         document.get("enable_when"),
-        (document.get("active_period") or {}).get("also_when"),
+        section(document, "active_period").get("also_when"),
     ]
-    texts.append((document.get("output") or {}).get("max_level"))
+    texts.append(section(document, "output").get("max_level"))
     for text in texts:
         if isinstance(text, str):
             read |= rule_reads(text, names)
@@ -714,7 +757,7 @@ def controlled_input(document):
         validation reports
     """
     text = _pid_input(document)
-    if isinstance(text, str) and text.strip() in (document.get("inputs") or {}):
+    if isinstance(text, str) and text.strip() in section(document, "inputs"):
         return text.strip()
     return None
 

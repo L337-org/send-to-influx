@@ -730,7 +730,11 @@ class ControlProcess:
         # this window's changes against it.
         before = self.transitions.states()
         planned_setpoint, plan_fields, outlook = self._plan(bindings, moment)
-        level = None if outlook is None else self.lookahead.level_to_leave(outlook)
+        level = None
+        if outlook is not None and self.lookahead.leaves_unchanged:
+            following = moment.timestamp() + self.cycle_seconds
+            closing = following if self.lookahead.closes_before(bindings, following) else None
+            level = self.lookahead.level_to_leave(outlook, closing=closing)
         if level is not None:
             # Said at INFO: the delivered level departs from the PID's demand here on purpose,
             # and without this line the record shows only that it did.
