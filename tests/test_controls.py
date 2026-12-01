@@ -2003,6 +2003,15 @@ class TestPower:
             stage["set"]["heater_near"] = value
         assert any("runs 10 to 100" in error and "0" in error for error in validate_control_structure("c", document))
 
+    def test_a_state_the_plan_never_costs_is_not_checked(self):
+        """With an active period the plan costs its end state; safe_state's 0 is never planned."""
+        document = a_planning_control()
+        document["devices"]["heater_near"].update(parameter="brightness_pct", power={10: 0.01, 100: 0.04})
+        for stage, value in zip(document["output"]["stages"], (10, 10, 100)):
+            stage["set"]["heater_near"] = value
+        document["active_period"]["end_state"] = 10
+        assert not any("power" in error for error in validate_control_structure("c", document))
+
     def test_changing_it_keeps_what_the_device_has_done(self):
         """A draw says nothing about what a recorded state means, so editing it must not
         discard the transition record the minimums are kept by."""

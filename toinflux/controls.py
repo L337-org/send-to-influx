@@ -1233,61 +1233,68 @@ def _check_plan_step(document, plan, errors) -> None:
 def _check_plan_can_cost_the_closing_state(document, errors) -> None:
     """Refuse a plan where the devices are left unchanged while the control may not act.
 
-    The closing state is the active period's ``end_state`` where there is a period, and
-    ``safe_state`` otherwise, as the gate has it. Only where a plan can meet a step at which the
-    control may not act: a control with neither an active period nor ``enable_when`` always
-    acts, and its ``safe_state`` then governs only startup, failure and shutdown, none of which
-    a plan costs.
+    See :func:`_plan_closing_state` for which state that is, and when there is none.
 
     Args:
         document (dict): the control document
         errors (list): appended to with any problems found
     """
-    period = document.get("active_period")
-    if isinstance(period, dict):
-        closing = period.get("end_state", SAFE_STATE_UNENERGISED)
-    elif document.get("enable_when") is not None:
-        closing = document.get("safe_state", SAFE_STATE_UNENERGISED)
-    else:
-        return
-    if closing == SAFE_STATE_LEAVE_UNCHANGED:
+    if _plan_closing_state(document) == SAFE_STATE_LEAVE_UNCHANGED:
         errors.append(
             f"plan: cannot plan the steps where the control may not act, because its devices are left unchanged "
             f"then and nothing says what they do; use {SAFE_STATE_UNENERGISED!r}, {SAFE_STATE_ENERGISED!r} or a value"
         )
 
 
+def _plan_closing_state(document):
+    """Return the state a plan costs at steps where the control may not act, or None.
+
+    The active period's ``end_state`` where there is a period; ``safe_state`` where only
+    ``enable_when`` can stop the control; None where nothing can, because such a control always
+    acts and ``safe_state`` then governs only startup, failure and shutdown, none of which a plan
+    costs. As the gate has it, in ``closing_state()``.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        str or float or None: the state
+    """
+    period = document.get("active_period")
+    if isinstance(period, dict):
+        return period.get("end_state", SAFE_STATE_UNENERGISED)
+    if document.get("enable_when") is not None:
+        return document.get("safe_state", SAFE_STATE_UNENERGISED)
+    return None
+
+
 def _values_states_give(name, document):
-    """Return the values a driven device's safe and end states set it to.
+    """Return the value the plan's closing state sets a driven device to, as a list.
 
     Through the gate's own ``commands_for``, so a named state counts as the value it commands:
     ``unenergised`` is 0, and ``energised`` the parameter's full scale where that is known
-    without asking the device.
+    without asking the device. Only the closing state a plan costs: see
+    :func:`_plan_closing_state`.
 
     Args:
         name (str): the device
         document (dict): the control document
 
     Returns:
-        list: the values
+        list: the value, or nothing
     """
     from toinflux.gating import commands_for
 
-    devices = document.get("devices") or {}
-    values = []
-    for state in (
-        document.get("safe_state", SAFE_STATE_UNENERGISED),
-        (document.get("active_period") or {}).get("end_state", SAFE_STATE_UNENERGISED),
-    ):
-        try:
-            commanded = commands_for(state, devices)
-        except ConfigError:
-            # A state that is unusable, or a full scale only the device can say, is reported, or
-            # checked at the far end, elsewhere.
-            continue
-        if commanded is not None and _is_number(commanded.get(name)):
-            values.append(commanded[name])
-    return values
+    state = _plan_closing_state(document)
+    if state is None:
+        return []
+    try:
+        commanded = commands_for(state, document.get("devices") or {})
+    except ConfigError:
+        # A state that is unusable, or a full scale only the device can say, is reported, or
+        # checked at the far end, elsewhere.
+        return []
+    return [commanded[name]] if commanded is not None and _is_number(commanded.get(name)) else []
 
 
 def _check_power(name, spec, driven, document, errors) -> None:

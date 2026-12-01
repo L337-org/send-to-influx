@@ -314,7 +314,9 @@ class ControlRecord(DataHandler):
         **A rewrite keeps any field the new point leaves out**, as InfluxDB merges a point into
         one at the same series and time, so what the plan always has is always written; a limit
         or an input the document stops having survives at the slots already written, until they
-        pass out of the horizon. **Only the steps that start on a boundary.** The first step runs from now to the first
+        pass out of the horizon.
+
+        **Only the steps that start on a boundary.** The first step runs from now to the first
         boundary, so its start moves with every cycle; the rest land on the same timestamps as
         the last cycle's plan and overwrite it, so the measurement grows by a step's worth, not
         a plan's worth, per step length. A past slot holds the last plan made for it.
