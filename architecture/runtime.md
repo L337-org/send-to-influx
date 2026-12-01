@@ -551,9 +551,8 @@ parses only the plan's own three rule slots, which
   moment and its neighbour, times the span), because its own points are written that far apart.
 - **Only inputs the plan reads are asked for future values** (`inputs_read()`, shared with
   validation): the model's input terms, and every input read by `plan.lower`, `plan.upper`,
-  `plan.cost`, `enable_when`, `active_period.also_when` and `output.max_level`, and by
-  `pid.setpoint` where the cap reads the setpoint - less the input `pid.input` names, which the
-  plan predicts rather than reads. An input nothing there reads neither
+  `plan.cost`, `enable_when`, `active_period.also_when` and `output.max_level` - less the input
+  `pid.input` names, which the plan predicts rather than reads. An input nothing there reads neither
   shortens the horizon nor needs a fallback. Which names a rule reads is asked of the parser, by
   `plant_model.rule_reads()`, shared with the fit.
 - **The gate and `output.max_level` are honoured at every step.** Rules that read nothing of the
@@ -614,8 +613,10 @@ are gathered and before the controller steps. This is what must not change and w
   reason in the record, which would be a log kept in InfluxDB.
 - **The planned setpoint is the reading the plan expects at the next cycle**
   (`Outlook.predicted_at(now + cycle_seconds)`), interpolated between the steps' ends, which the
-  PID chases through `Controller.step(setpoint=...)`; `max_level`, which may read `setpoint`,
-  reads that one.
+  PID chases through `Controller.step(setpoint=...)`; only `pid.starting_output` reads that
+  one. `output.max_level` may not read `setpoint` at all (6.4 withdrew it): a cap that moved
+  with the setpoint would be no cap, and a plan choosing the setpoint would be moving its own
+  limit, which the plan, working the cap out from the setpoint rule, also modelled wrongly.
 - **Before a stretch the devices are left unchanged through, the plan's rung is commanded.**
   Where the step after the present one holds, `Lookahead.level_to_leave()` gives the level of the
   rung the present step chose, and `Controller.step(level=...)` builds the window from it in place

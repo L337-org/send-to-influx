@@ -211,6 +211,10 @@ _SETPOINT_REFUSED = {
         "a reading defined in terms of the setpoint would make the error a function of the "
         "setpoint rather than a measurement"
     ),
+    "output.max_level": (
+        "a cap that moves with the setpoint is no cap, because the setpoint can rise to any value, "
+        "and a plan choosing the setpoint would be moving its own limit; read a parameter instead"
+    ),
     "enable_when": "the gate decides it before the setpoint is worked out",
     "active_period.also_when": "the gate decides it before the setpoint is worked out",
     "plan.lower": "it is worked out at future steps, where the setpoint is what the plan decides",
@@ -220,8 +224,8 @@ _SETPOINT_REFUSED = {
 
 #: Every slot in a control document holding a rule expression: where it lives, the name to call
 #: it in a message, whether it may be absent, and whether it may read :data:`SETPOINT_NAME`.
-#: Only the slots that use the setpoint to shape the output can - see `_SETPOINT_REFUSED` for
-#: why each of the others cannot.
+#: Only ``pid.starting_output`` can, because starting near the output the setpoint needs is
+#: what it is for - see `_SETPOINT_REFUSED` for why each of the others cannot.
 #:
 #: One table, because the runtime parses these in two other modules and a validator with its
 #: own private list would be a second copy that drifts - a rule slot the runtime honours and
@@ -232,7 +236,7 @@ CONTROL_RULE_SLOTS = (
     (("pid", "setpoint"), "pid.setpoint", False, False),
     (("pid", "input"), "pid.input", False, False),
     (("pid", "starting_output"), "pid.starting_output", True, True),
-    (("output", "max_level"), "output.max_level", True, True),
+    (("output", "max_level"), "output.max_level", True, False),
     (("enable_when",), "enable_when", True, False),
     (("active_period", "also_when"), "active_period.also_when", True, False),
     (("plan", "lower"), "plan.lower", True, False),
@@ -1597,9 +1601,6 @@ def _check_rules_on_the_reading(document, plan, errors) -> None:
         ("active_period.also_when", period.get("also_when")),
         ("output.max_level", cap),
     ]
-    if isinstance(cap, str) and SETPOINT_NAME in rule_reads(cap, names + (SETPOINT_NAME,)):
-        # The plan works the setpoint out ahead too, where the cap reads it.
-        ahead.append(("pid.setpoint (output.max_level reads it)", (document.get("pid") or {}).get("setpoint")))
     for where, text in ahead:
         read = sorted(rule_reads(text, names) & steered) if isinstance(text, str) else []
         if read:

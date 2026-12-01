@@ -296,12 +296,14 @@ declares is refused when the document is validated, not discovered at three in t
 
 The one exception is `setpoint`, which is the value `pid.setpoint` produced this cycle rather
 than a copy of its text, so a rule reading it follows the setpoint when the setpoint rule is
-edited. Only `pid.starting_output` and `output.max_level` can read it. `pid.setpoint` would be
-defined in terms of itself; `pid.input` would make the error a function of the setpoint rather
-than a measurement; and `enable_when` and `active_period.also_when` are decided before the
-setpoint is worked out. A plan's rules are worked out at future steps, where the setpoint is
-what the plan decides. The name is
-reserved, so an input or parameter called `setpoint` is refused.
+edited. Only `pid.starting_output` can read it, because starting near the output the setpoint
+needs is what it is for. `pid.setpoint` would be defined in terms of itself; `pid.input` would
+make the error a function of the setpoint rather than a measurement; `output.max_level` would
+be no cap, because the setpoint can rise to any value and a plan choosing the setpoint would be
+moving its own limit, so write the cap against a parameter instead; and `enable_when` and
+`active_period.also_when` are decided before the setpoint is worked out. A plan's rules are
+worked out at future steps, where the setpoint is what the plan decides. The name is reserved,
+so an input or parameter called `setpoint` is refused.
 
 | Function | |
 | --- | --- |
@@ -1488,8 +1490,7 @@ devices:
 ### Where each future step's inputs come from
 
 Every input the plan reads at a future step - the model's inputs, and what `lower`, `upper`,
-`cost`, `enable_when`, `active_period.also_when` and `output.max_level` read, and `pid.setpoint`
-where `output.max_level` reads `setpoint` - takes one of:
+`cost`, `enable_when`, `active_period.also_when` and `output.max_level` read - takes one of:
 
 * **a stored forecast of its field**, from the shortest collected lead time whose series reaches
   the step. An input on `temperature_2m` takes the stored `temperature_2m_forecast_<N>h` series;

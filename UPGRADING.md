@@ -4,6 +4,24 @@ Version-specific steps needed when moving between releases. Anything not listed 
 with no action: `settings.yaml` is never rewritten by an upgrade, and new configuration is
 optional with a safe default.
 
+## 6.3 to 6.4
+
+### `output.max_level` can no longer read `setpoint`
+
+**Who this affects:** anyone running controls whose `output.max_level` rule reads `setpoint`.
+If none does, skip this section.
+
+From 6.2 a cap could read `setpoint`. A cap that moves with the setpoint is no cap, because the
+setpoint can rise to any value, and a control that plans ahead chooses its own setpoint, so it
+would be moving its own limit. From 6.4 only `pid.starting_output` can read `setpoint`.
+
+**What happens if you do nothing:** `--check-config` reports the control as invalid
+(`output.max_level: reads 'setpoint', which only pid.starting_output can read ...`), and the
+service does not start that control. Everything else starts and runs as before.
+
+**What to do:** write the cap against a parameter rather than the setpoint, for example
+`if(inside >= max_temp, 0, 3)` with `max_temp` in `parameters`, then restart the service.
+
 ## 6.1 to 6.2
 
 ### `setpoint` is a reserved name in a control
@@ -12,7 +30,8 @@ optional with a safe default.
 `setpoint`. If none is, skip this section.
 
 From 6.2 a rule in `pid.starting_output` or `output.max_level` can read `setpoint`, which is
-the value `pid.setpoint` produced that cycle. A declared name spelt the same would make the
+the value `pid.setpoint` produced that cycle (6.4 withdrew it from `output.max_level`; see
+above). A declared name spelt the same would make the
 one word mean two things, so it is refused.
 
 **What happens if you do nothing:** `--check-config` reports the control as invalid

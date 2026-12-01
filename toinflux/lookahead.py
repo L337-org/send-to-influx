@@ -35,7 +35,7 @@ import math
 from dataclasses import dataclass
 
 from toinflux.controller import Controller
-from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, SETPOINT_NAME, is_clock_input, parameter_devices, rule_names
+from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, is_clock_input, parameter_devices, rule_names
 from toinflux.exceptions import ConfigError, ToolParamError
 from toinflux.gating import Gate, commands_for
 from toinflux.general import render_external
@@ -197,14 +197,7 @@ class Lookahead:
         self.reads = self._inputs_read()
         reading_dependent = (lambda text: _reads_controlled(text, document)) if self.controlled else (lambda _: False)
         self.gate_reads_reading = gate_reads_reading(document)
-        cap_reads_setpoint = self.max_level is not None and SETPOINT_NAME in rule_reads(
-            self.max_level.source, names + (SETPOINT_NAME,)
-        )
-        self.cap_reads_setpoint = cap_reads_setpoint
-        self.cap_reads_reading = self.max_level is not None and (
-            reading_dependent(self.max_level.source)
-            or (cap_reads_setpoint and reading_dependent(self.setpoint_rule.source))
-        )
+        self.cap_reads_reading = self.max_level is not None and reading_dependent(self.max_level.source)
         self.cost_reads_reading = self.cost is not None and reading_dependent(self.cost.source)
         # Devices left as they are while the control may not act: the step before chooses for the
         # stretch, which the planner models where the stretch is known in advance.
@@ -484,12 +477,11 @@ class Lookahead:
             float or None: the cap
 
         Raises:
-            RuleEvaluationError: where the cap, or the setpoint it reads, cannot be evaluated
+            RuleEvaluationError: where the cap cannot be evaluated
         """
         if self.max_level is None:
             return None
-        later = {**values, SETPOINT_NAME: self.setpoint_rule.evaluate(values)} if self.cap_reads_setpoint else values
-        return self.max_level.evaluate(later)
+        return self.max_level.evaluate(values)
 
     def _under(self, option, cap):
         """Return whether an option is within a cap, as ``staging.cap_ladder`` reads one.
@@ -659,7 +651,7 @@ def inputs_read(document, model_inputs=None):
 
     Shared by the plan and by validation, so what one asks for and what the other checks are
     the same set. The model's input terms, and every input read by the limits, the cost, the
-    gate's rules and the cap - and by the setpoint rule where the cap reads the setpoint - less
+    gate's rules and the cap - less
     the input ``pid.input`` names, which the plan predicts rather than reads.
 
     Args:
@@ -681,11 +673,7 @@ def inputs_read(document, model_inputs=None):
         document.get("enable_when"),
         (document.get("active_period") or {}).get("also_when"),
     ]
-    cap = (document.get("output") or {}).get("max_level")
-    if isinstance(cap, str):
-        texts.append(cap)
-        if SETPOINT_NAME in rule_reads(cap, names + (SETPOINT_NAME,)):
-            texts.append((document.get("pid") or {}).get("setpoint"))
+    texts.append((document.get("output") or {}).get("max_level"))
     for text in texts:
         if isinstance(text, str):
             read |= rule_reads(text, names)

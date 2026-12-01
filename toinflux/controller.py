@@ -163,15 +163,14 @@ class Controller:
         #: the loop can record them without this module knowing anything is recorded.
         self.last_step: "StepTerms | None" = None
         names = rule_names(document)
-        # The slots evaluated after the setpoint may read it - see `CONTROL_RULE_SLOTS`.
-        after_setpoint = names + (SETPOINT_NAME,)
+        # Only the starting output may read the setpoint - see `CONTROL_RULE_SLOTS`.
         tunings = document.get("pid") or {}
         self._setpoint_rule = _rule(tunings.get("setpoint"), names, "pid.setpoint")
         self._input_rule = _rule(tunings.get("input"), names, "pid.input")
         self._starting_rule = _rule(
-            tunings.get("starting_output"), after_setpoint, "pid.starting_output", optional=True
+            tunings.get("starting_output"), names + (SETPOINT_NAME,), "pid.starting_output", optional=True
         )
-        self._max_level_rule = _rule(output.get("max_level"), after_setpoint, "output.max_level", optional=True)
+        self._max_level_rule = _rule(output.get("max_level"), names, "output.max_level", optional=True)
         #: Whether the next step must decide what the integral starts from, because nothing
         #: was carried into it: true for a new controller, and after a hold too long to resume.
         self._start_pending = True
@@ -281,8 +280,8 @@ class Controller:
         else:
             setpoint = _finite(setpoint, "the planned setpoint")
         process_variable = _finite(self._input_rule.evaluate(bindings), "pid.input")
-        # The setpoint as a name, for the slots evaluated after it. Its value rather than its
-        # text, so a rule reading it cannot drift from the setpoint actually in force.
+        # The setpoint as a name, for the starting output. Its value rather than its text, so a
+        # rule reading it cannot drift from the setpoint actually in force.
         later = {**bindings, SETPOINT_NAME: setpoint}
         starting = None
         if self._start_pending and self._starting_rule is not None:
@@ -291,7 +290,7 @@ class Controller:
         ladder = self.ladder
         limits = None
         if self._max_level_rule is not None:
-            cap = self._max_level_rule.evaluate(later)
+            cap = self._max_level_rule.evaluate(bindings)
             ladder = cap_ladder(self.ladder, cap)
             limits = (ladder[0].level, ladder[-1].level)
         # After the cap and deliberately *not* reflected in `limits` above. A cap is a

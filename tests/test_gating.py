@@ -969,7 +969,7 @@ class TestValidatingAlsoWhen:
         "rule, expected",
         [
             ("surplus > 0", "active_period.also_when"),
-            ("setpoint > 18", "only pid.starting_output, output.max_level can read"),
+            ("setpoint > 18", "only pid.starting_output can read"),
             (5, "active_period.also_when: must be a rule expression"),
         ],
         ids=["undeclared-name", "reads-setpoint", "not-text"],
