@@ -969,6 +969,31 @@ class TestReadingTheFile:
         else:
             assert log.loop_state("fp", 10_000) is not None, "losing the device key lost the loop"
 
+    def test_the_planner_s_report_is_kept_when_a_device_changes(self, state_directory):
+        """Every write rewrites the whole file, so one that forgot the section would drop it, and
+        any write carries a report noted since the last."""
+        log = TransitionLog("conservatory", state_directory.settings_file, clock=lambda: 2000.0)
+        log.note_plan({"planning": True, "reason": None})
+        log.record({"heater": True})
+        assert TransitionLog("conservatory", state_directory.settings_file).plan == {
+            "planning": True,
+            "reason": None,
+            "at": 2000.0,
+        }
+
+    @pytest.mark.parametrize("unreadable", [None, [], 5, "x"], ids=["null", "list", "number", "string"])
+    def test_an_unreadable_plan_report_costs_only_itself(self, state_directory, unreadable):
+        log = self._stored(
+            state_directory,
+            {
+                "devices": {"heater": {"state": True, "at": 1000.0}},
+                "pid": {"integral": 3.5, "at": 1000.0},
+                "plan": unreadable,
+            },
+        )
+        assert log.plan == {}
+        assert log.states() == {"heater": True} and log.loop.get("integral") == 3.5
+
     def test_a_stray_key_in_the_loop_is_still_the_loop(self, state_directory):
         """A `state` arriving in the loop section is only an extra key in the loop's memory."""
         log = self._stored(
@@ -1043,7 +1068,7 @@ class TestReadingTheFile:
         log.record_loop({"integral": 4.0}, "abc")
         with open(transition_path("conservatory", state_directory.settings_file), encoding="utf-8") as handle:
             on_disk = json.load(handle)
-        assert set(on_disk) == {"devices", "pid"}, "the write carried an ignored key forward"
+        assert set(on_disk) == {"devices", "pid", "plan"}, "the write carried an ignored key forward"
         assert set(on_disk["devices"]) == {"heater"}, "the good device was written out of existence"
 
     # --- The invariant, asked of every single-point change rather than a few -----------------

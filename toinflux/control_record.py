@@ -158,8 +158,8 @@ class ControlRecord(DataHandler):
         },
         "setpoint": {
             "kind": "gauge",
-            "description": "The setpoint rule as evaluated this cycle, in the same units as input. "
-            "The loop works to bring input to it.",
+            "description": "The setpoint in force this cycle, in the same units as input: the plan's where "
+            "planned is true, otherwise the pid.setpoint rule as evaluated. The loop works to bring input to it.",
         },
         "demand": {
             "kind": "gauge",
@@ -215,6 +215,13 @@ class ControlRecord(DataHandler):
             "description": "The reading the plan expects at the next cycle, in input's units, and the setpoint "
             "the PID chases this cycle.",
         },
+        "rule_setpoint": {
+            "kind": "gauge",
+            "description": "What the pid.setpoint rule gave this cycle, in input's units, written only where "
+            "planned is true and so setpoint is the plan's: compare the two to see where the plan departed "
+            "from the rule. Whether that helped is in input against the plan's limits and in what the "
+            "devices cost.",
+        },
         "prediction_error": {
             "kind": "gauge",
             "description": "How far the model missed: this cycle's input minus what the model expected it to "
@@ -258,9 +265,9 @@ class ControlRecord(DataHandler):
             terms (StepTerms or None): the step's terms, for an active point
             delivered (float or None): the level the window's plan delivers, for an active point
             timestamp (int or None): the cycle's own time, in epoch seconds
-            plan (dict or None): ``planned``, and where there was a plan ``predicted`` and, where
-                the last cycle predicted this one, ``prediction_error``; None for a control
-                without a plan
+            plan (dict or None): ``planned``, and where there was a plan ``predicted`` and
+                ``rule_setpoint`` (where the rule could be evaluated), and where the last cycle
+                predicted this one, ``prediction_error``; None for a control without a plan
         """
         fields = {}
         if terms is not None:

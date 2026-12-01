@@ -42,7 +42,8 @@ class StepTerms:
 
     Attributes:
         input (float): the evaluated input rule
-        setpoint (float): the evaluated setpoint rule
+        setpoint (float): the setpoint in force: the plan's where one set it, otherwise the
+            evaluated setpoint rule
         demand (float): what the PID asked for, on the ladder's level scale
         p (float): the proportional term's contribution to the demand
         i (float): the integral, which is the integral term's contribution
@@ -86,6 +87,22 @@ _LOOP_IRRELEVANT_KEYS = frozenset({"name", "enabled", "timezone", "enable_when",
 #: binding or that value from the digest entirely, which is the opposite of what the exclusion
 #: is for. A control's own names share a namespace with nothing.
 _LOOP_IRRELEVANT_AT = (("inputs", "max_age"), ("inputs", "fallback"), ("devices", "min_transition_seconds"))
+
+
+def document_digest(document):
+    """Return a short digest of a whole control document.
+
+    Unlike :attr:`Controller.fingerprint`, nothing is left out: it answers "is this still the
+    document that was running", for a report a control wrote about itself.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        str: a short digest, stable across processes and Python versions
+    """
+    material = json.dumps(document, sort_keys=True, default=str)
+    return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
 def _loop_material(document):
@@ -203,7 +220,7 @@ class Controller:
 
     @property
     def setpoint_rule(self):
-        """Return the parsed ``pid.setpoint`` rule, for a planner working it out ahead.
+        """Return the parsed ``pid.setpoint`` rule, which a planned cycle records beside its own setpoint.
 
         Returns:
             Rule: the rule
@@ -233,7 +250,7 @@ class Controller:
         Raises:
             RuleEvaluationError: where it could not be evaluated, or is not a finite number
         """
-        return _finite(self._input_rule.evaluate(bindings), "pid.input")
+        return finite(self._input_rule.evaluate(bindings), "pid.input")
 
     def step(self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None, level=None):
         """Run one cycle and return how the window should be spent.
@@ -267,7 +284,7 @@ class Controller:
         # boundary. In production dt is measured from the clock, so an unusable one means the
         # clock moved oddly: this cycle, not this control, is what has failed.
         if dt is not None:
-            _finite(dt, "the interval since the last cycle")
+            finite(dt, "the interval since the last cycle")
             if dt <= 0:
                 raise RuleEvaluationError(f"the interval since the last cycle came out as {dt!r} seconds")
         # Everything else is evaluated and checked before the PID is touched at all, because one
@@ -276,16 +293,16 @@ class Controller:
         # however good the data becomes. A control that fails safe for ever after one bad
         # rule evaluation is worse than one that skips a cycle.
         if setpoint is None:
-            setpoint = _finite(self._setpoint_rule.evaluate(bindings), "pid.setpoint")
+            setpoint = finite(self._setpoint_rule.evaluate(bindings), "pid.setpoint")
         else:
-            setpoint = _finite(setpoint, "the planned setpoint")
-        process_variable = _finite(self._input_rule.evaluate(bindings), "pid.input")
+            setpoint = finite(setpoint, "the planned setpoint")
+        process_variable = finite(self._input_rule.evaluate(bindings), "pid.input")
         # The setpoint as a name, for the starting output. Its value rather than its text, so a
         # rule reading it cannot drift from the setpoint actually in force.
         later = {**bindings, SETPOINT_NAME: setpoint}
         starting = None
         if self._start_pending and self._starting_rule is not None:
-            starting = _finite(self._starting_rule.evaluate(later), "pid.starting_output")
+            starting = finite(self._starting_rule.evaluate(later), "pid.starting_output")
         self.started_now = False
         ladder = self.ladder
         limits = None
@@ -325,7 +342,7 @@ class Controller:
             )
         # A planned level goes through the same window as a demand, so a cap or a device held by
         # its minimum constrains it exactly as it would the PID.
-        commanded = demand if level is None else _finite(level, "the planned level")
+        commanded = demand if level is None else finite(level, "the planned level")
         plan = plan_window(ladder, commanded, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
         # After the plan, so a step that raised leaves the previous terms rather than terms for
         # a demand nothing acted on.
@@ -650,7 +667,7 @@ class Controller:
         return float(integral) if isinstance(integral, (int, float)) and math.isfinite(integral) else None
 
 
-def _finite(value, where):
+def finite(value, where):
     """Return a rule's value, refusing one the PID cannot survive.
 
     The rule language produces non-finite numbers from finite inputs - ``1e400`` is inf and

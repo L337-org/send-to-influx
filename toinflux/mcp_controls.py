@@ -261,17 +261,18 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
         """Report what a running control has worked out: its PID's integral, and what each
         device was last commanded to and when.
 
-        `get_control` gives the document - what it was told to do. This gives what it has
-        since learned. Read it before concluding a
-        demand is misbehaving: an output falling while the input is still far from target is
-        usually the integral, which is invisible from outside.
+        Read it before concluding a demand is misbehaving: an output falling while the input
+        is off target is usually the integral, invisible from outside.
 
-        `matches_document` is false once the control has been edited, when that memory stops
-        meaning anything; `started_from` says what it began from. `held_by_minimum` names devices still inside their
-        `min_transition_seconds`, so they are being commanded what they already have.
+        `matches_document` is false once the control has been edited; `started_from` is what
+        the integral began from. `held_by_minimum` names devices inside their
+        `min_transition_seconds`, so commanded what they already have.
 
-        `history` says where its cycles are recorded: `query_history` with that `source` and
-        `instance` returns the input, setpoint, demand and PID terms over time.
+        `history` names where its cycles are recorded, for `query_history`.
+
+        `plan` (null without one): `planning`, and where false the `reason`, otherwise only in
+        the service log; since when, when it last planned and how far ahead, as epoch seconds.
+        Written each cycle it acts.
 
         Fails where there is no such control, naming it. Reads stored files and changes
         nothing. See `get_control` for the document and `list_controls` for what is running.
@@ -579,8 +580,60 @@ def _control_state_result(name, settings_file=None, supervisor=None):
     )
     driven = parameter_devices(declared)
     entry["held_by_minimum"] = sorted(held_by_minimum(held, driven, log.states()))
+    entry["plan"] = _plan_status(document, log.plan, now, valid=fingerprint is not None)
     entry["history"] = _history_of(name, settings_file)
     return entry
+
+
+#: The longest planner reason passed on. The process writes its own, but the file is
+#: hand-editable and what is read from it reaches a model.
+_MAX_PLAN_REASON = 1000
+
+
+def _plan_status(document, stored, now, valid):
+    """Return what a control's planner last reported, for a control with a plan.
+
+    Each value is passed on only where it has the type the process writes, because the file is
+    hand-editable and the result reaches a model. A reason longer than :data:`_MAX_PLAN_REASON`
+    is cut and says so.
+
+    Args:
+        document (dict): the control document
+        stored (dict): the log's ``plan`` section, as written
+        now (float): epoch seconds now
+        valid (bool): whether the document validates; only then is it digested, since a
+            hand-edited one can hold what the digest cannot serialise, and no process can be
+            running it to have written a matching report
+
+    Returns:
+        dict or None: the report, None for a control without a plan section
+    """
+    from toinflux.controller import document_digest
+    from toinflux.lookahead import PLAN_KEY
+    from toinflux.transitions import usable_number
+
+    if document.get(PLAN_KEY) is None:
+        return None
+
+    def moment(key):
+        value = stored.get(key)
+        return float(value) if usable_number(value) else None
+
+    planning = stored.get("planning")
+    reason = stored.get("reason")
+    if isinstance(reason, str) and len(reason) > _MAX_PLAN_REASON:
+        # Said, so a model does not read the start of a reason as the whole of it.
+        reason = f"{reason[:_MAX_PLAN_REASON]}... (cut short: {len(reason)} characters in all)"
+    return {
+        "planning": planning if isinstance(planning, bool) else None,
+        "reason": reason if isinstance(reason, str) else None,
+        "since": moment("since"),
+        "last_planned_at": moment("last_planned_at"),
+        "reaches": moment("reaches"),
+        "reported_at": moment("at"),
+        "age_seconds": _age(stored.get("at"), now),
+        "matches_document": valid and stored.get("document") == document_digest(document),
+    }
 
 
 def _register_device_summary(server, settings, settings_file):
@@ -723,7 +776,12 @@ def _fit_model_result(name, start, end, fields=None, extra_inputs=None, settings
     result = fit_control_model(
         name, document, settings, settings_file, start_at.timestamp(), end_at.timestamp(), fields, extra_inputs
     )
-    return {"control": name, "start": _rfc3339(start_at), "end": _rfc3339(end_at), **result}
+    result = {"control": name, "start": _rfc3339(start_at), "end": _rfc3339(end_at), **result}
+    if control_writes_enabled(settings):
+        # Named in the result rather than the description, because it is registered only with
+        # controls.mcp_write.
+        result["apply_with"] = "save_control"
+    return result
 
 
 def _control_devices_result(name, start, end, settings_file=None):
@@ -900,17 +958,19 @@ def _history_of(name, settings_file):
 
     Returns:
         dict: ``source`` and ``instance`` where recorded, with the tools that read the loop's
-        history and summarise each device, else ``recorded: false`` and the setting that would
-        turn it on
+        history, summarise each device and fit a model, else ``recorded: false`` and the setting
+        that would turn it on
     """
     if record_destination(load_settings(settings_file)):
-        # The two tools named rather than left to be found: the loop's terms and each device's
-        # share are separate questions, answered by separate tools.
+        # The tools named rather than left to be found: the loop's terms, each device's share and
+        # the plant's model are separate questions, answered by separate tools. Named here rather
+        # than in a description, because each is registered only where the history is recorded.
         return {
             "source": RECORD_SOURCE,
             "instance": name,
             "loop": "query_history",
             "devices": "get_control_devices",
+            "model": "fit_control_model",
         }
     return {"recorded": False, "setting": f"{RECORD_SOURCE}.db"}
 

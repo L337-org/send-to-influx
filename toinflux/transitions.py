@@ -131,8 +131,19 @@ def _usable_identity(value):
     return tuple(pairs)
 
 
-#: The file's only two top-level keys, and all the reader looks at. See `TransitionLog._sections`.
-SECTIONS = ("devices", "pid")
+#: The file's only top-level keys, and all the reader looks at. See `TransitionLog._sections`.
+#: ``plan`` is what the control's planner last reported, for `get_control_state`; nothing the
+#: control does reads it back.
+SECTIONS = ("devices", "pid", "plan")
+
+
+def _empty_sections():
+    """Return the sections of a log with nothing in it.
+
+    Returns:
+        dict: each of :data:`SECTIONS`, empty
+    """
+    return {key: {} for key in SECTIONS}
 
 
 def _usable_entries(devices):
@@ -229,6 +240,7 @@ class TransitionLog:
         sections = self._load()
         self.entries = _usable_entries(sections["devices"])
         self._pid = sections["pid"]
+        self._plan = sections["plan"]
 
     def _load(self):
         """Return both stored sections, from a single read of the file.
@@ -257,7 +269,7 @@ class TransitionLog:
         except FileNotFoundError:
             # Nothing has been commanded yet, which is the ordinary state of a control that
             # has never run. Not worth a line.
-            return {"devices": {}, "pid": {}}
+            return _empty_sections()
         except (OSError, ValueError, RecursionError) as exc:
             # RecursionError because deeply nested JSON raises it rather than a ValueError, and
             # escaping here would stop the control starting and a safe state being applied, for
@@ -269,14 +281,14 @@ class TransitionLog:
                 self.path,
                 exc,
             )
-            return {"devices": {}, "pid": {}}
+            return _empty_sections()
         if not isinstance(stored, dict):
             logging.warning(
                 "Control %r found a transition log at %r that is not a mapping, so it is being ignored",
                 self.name,
                 self.path,
             )
-            return {"devices": {}, "pid": {}}
+            return _empty_sections()
         ignored = [key for key in stored if key not in SECTIONS]
         unreadable = [key for key in SECTIONS if key in stored and not isinstance(stored[key], dict)]
         if ignored or unreadable:
@@ -296,16 +308,16 @@ class TransitionLog:
 
     @staticmethod
     def _sections(stored):
-        """Return a stored document's two sections, reading nothing else.
+        """Return a stored document's sections, reading nothing else.
 
         Args:
             stored (dict): the parsed file, already known to be a mapping
 
         Returns:
-            dict: ``{"devices": mapping, "pid": mapping}``, either possibly empty
+            dict: ``{"devices": mapping, "pid": mapping, "plan": mapping}``, any possibly empty
         """
         # **Each section is read from its own key, and no value decides how another is read.**
-        # The writer emits exactly these two keys. Anything else at the top of the file - a
+        # The writer emits exactly these keys. Anything else at the top of the file - a
         # hand edit, or the flat shape an unreleased build wrote before the sections existed -
         # is ignored rather than guessed at. Earlier versions tried to read that flat shape
         # too, and every one could be fooled by corrupting one value, because a flat log may
@@ -317,11 +329,7 @@ class TransitionLog:
         # section that is not a mapping is empty and costs only itself. Within a section,
         # `_usable_entries` judges each device's entry on its own, and `loop_state` judges the
         # loop's memory. `_load` has already refused a file that is not a mapping at all.
-        devices, loop = (stored.get(key) for key in SECTIONS)
-        return {
-            "devices": devices if isinstance(devices, dict) else {},
-            "pid": loop if isinstance(loop, dict) else {},
-        }
+        return {key: stored[key] if isinstance(stored.get(key), dict) else {} for key in SECTIONS}
 
     @property
     def loop(self):
@@ -418,6 +426,30 @@ class TransitionLog:
             "at": float(self._clock() if now is None else now),
         }
         self._write()
+
+    @property
+    def plan(self):
+        """Return what the control's planner last reported, as written, without judging it.
+
+        Returns:
+            dict: the stored report, empty where there is none
+        """
+        return dict(self._plan)
+
+    def note_plan(self, report, now=None) -> None:
+        """Note what the planner did this cycle, so it can be read from outside the process.
+
+        Nothing in the control reads this back: it is for `get_control_state`, which otherwise
+        could say that planning stopped but not why, the reason reaching only the service log.
+        **Not written here**: the loop's state is written a moment later, and that write carries
+        this, rather than the file being rewritten twice a cycle. A cycle that fails before it
+        gets that far leaves the last report written, which its age shows.
+
+        Args:
+            report (dict): plain values, as `ControlProcess` builds them
+            now (float or None): epoch seconds; read from the clock when None
+        """
+        self._plan = {**report, "at": float(self._clock() if now is None else now)}
 
     def states(self):
         """Return what each device was last commanded to.
@@ -599,7 +631,7 @@ class TransitionLog:
             )
             try:
                 with handle:
-                    json.dump({"devices": self.entries, "pid": self._pid}, handle)
+                    json.dump({"devices": self.entries, "pid": self._pid, "plan": self._plan}, handle)
                 os.chmod(handle.name, stat.S_IRUSR | stat.S_IWUSR)
                 os.replace(handle.name, self.path)
             except BaseException:

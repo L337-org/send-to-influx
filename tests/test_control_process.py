@@ -27,6 +27,8 @@ from tests.harness import faults, invariants
 from tests.harness.installation import conservatory, record_command
 from toinflux.controls import device_identity
 from toinflux.control_process import ControlProcess, command_devices, gather, heartbeat_writer, run_control
+from toinflux.controller import document_digest
+from toinflux.transitions import TransitionLog
 from toinflux.exceptions import ConfigError, SourceConnectionError, ToolParamError
 from toinflux.general import known_sources
 from toinflux.rules import RuleEvaluationError, parse_rule
@@ -2156,6 +2158,76 @@ class TestACycleWithAPlan:
         assert 16.0 < float(fields["predicted"]) < 18.0
         assert "prediction_error" not in fields
 
+    def test_the_rule_s_setpoint_is_recorded_beside_the_plan_s(self, planning, influx):
+        """So the two can be compared: setpoint is the plan's, rule_setpoint what pid.setpoint gave."""
+        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        fields = _fields(_recorded_points(influx)[0])
+        assert float(fields["rule_setpoint"]) == 18.0
+        assert float(fields["setpoint"]) != 18.0
+
+    def test_a_setpoint_rule_that_is_not_finite_is_left_out(self, state_directory, influx, caplog):
+        document = _planning()
+        document["pid"]["setpoint"] = "target * 1e400"
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.WARNING):
+                assert process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        fields = _fields(_recorded_points(influx)[0])
+        assert fields["planned"] == "true" and "rule_setpoint" not in fields
+        assert any("rule_setpoint is not recorded" in record.getMessage() for record in caplog.records)
+
+    def test_a_setpoint_rule_that_fails_is_left_out_and_said_once(self, state_directory, influx, caplog):
+        """The plan has a setpoint, so the cycle runs; the rule is what the control falls back to,
+        so its failing is worth a warning, but only once while it persists, and its mending is
+        said too."""
+        document = _planning()
+        document["pid"]["setpoint"] = "1 / (target - 18)"
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.INFO):
+                for index in range(2):
+                    assert process.cycle(
+                        dt=60, moment=NIGHT + datetime.timedelta(seconds=60 * index), sleep=_never_sleep
+                    )
+                # Mended in place, as an input coming back would mend a rule that reads it.
+                process.controller._setpoint_rule = parse_rule("target", allowed_names=("target",))
+                assert process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=120), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        points = [_fields(point) for point in _recorded_points(influx)]
+        assert [fields["planned"] for fields in points] == ["true"] * 3
+        assert [float(fields["rule_setpoint"]) if "rule_setpoint" in fields else None for fields in points] == [
+            None,
+            None,
+            18.0,
+        ]
+        messages = [record.getMessage() for record in caplog.records]
+        assert sum("rule_setpoint is not recorded" in message for message in messages) == 1
+        assert sum("can evaluate pid.setpoint again" in message for message in messages) == 1
+
+    def test_what_the_planner_did_is_kept_for_get_control_state(self, planning, influx):
+        """Read back through the tool too, so the digest the process wrote is shown to be the one
+        the tool computes from the stored document: were the two ever to differ, every report
+        would read as written under another document."""
+        from toinflux.mcp_controls import _control_state_result
+
+        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        assert _control_state_result("conservatory", planning.settings_file)["plan"]["matches_document"] is True
+        report = TransitionLog("conservatory", planning.settings_file).plan
+        now = NIGHT.timestamp()
+        assert report["planning"] is True and report["reason"] is None
+        assert report["since"] == report["last_planned_at"] == report["at"] == now
+        assert report["reaches"] == now + 2 * 3600
+        assert report["document"] == document_digest(planning.document)
+
     def test_the_next_cycle_records_how_far_the_model_missed(self, state_directory, influx):
         """Against what the model expected from what the heaters were actually told to do, read
         here from the recorded device shares: the model in `_planning` loses toward zero with a
@@ -2304,7 +2376,7 @@ class TestWhenNoPlanCanBeMade:
             assert fields["state"] == '"active"'
             assert fields["planned"] == "false"
             assert float(fields["setpoint"]) == 18.0
-            assert "predicted" not in fields
+            assert "predicted" not in fields and "rule_setpoint" not in fields
         assert _plan_points(influx) == []
 
     def test_parameters_with_no_model(self, state_directory, influx, caplog):
@@ -2427,6 +2499,42 @@ class TestWhenNoPlanCanBeMade:
             self._run(state_directory, _planning(), cycles=3)
         assert [_fields(point)["planned"] for point in _recorded_points(influx)] == ["false", "true", "true"]
         assert sum("planning its setpoint again" in record.getMessage() for record in caplog.records) == 1
+
+    def test_the_report_says_why_and_since_when(self, state_directory, influx, monkeypatch):
+        """Down twice, down for another reason, planning, then down again: `since` moves when the
+        state or the reason changes and not otherwise, and `last_planned_at` survives a failure."""
+        outcomes = iter(
+            [
+                SourceConnectionError("down"),
+                SourceConnectionError("down"),
+                SourceConnectionError("other"),
+                {},
+                SourceConnectionError("down"),
+            ]
+        )
+        reports = []
+
+        def flaky(*args, **kwargs):
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", flaky)
+        original = TransitionLog.note_plan
+
+        def kept(log, report, now=None):
+            reports.append(dict(report))
+            original(log, report, now=now)
+
+        monkeypatch.setattr(TransitionLog, "note_plan", kept)
+        self._run(state_directory, _planning(), cycles=5)
+        at = [NIGHT.timestamp() + 60 * index for index in range(5)]
+        assert [report["planning"] for report in reports] == [False, False, False, True, False]
+        assert [report["reason"] for report in reports] == ["down", "down", "other", None, "down"]
+        assert [report["since"] for report in reports] == [at[0], at[0], at[2], at[3], at[4]]
+        assert [report["last_planned_at"] for report in reports] == [None, None, None, at[3], at[3]]
+        assert [report["reaches"] is None for report in reports] == [True, True, True, False, True]
 
 
 class TestWhatTheModelExpectsNext:

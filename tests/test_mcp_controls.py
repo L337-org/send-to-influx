@@ -1197,6 +1197,7 @@ class TestReportingWhatAControlHasWorkedOut:
             "instance": name,
             "loop": "query_history",
             "devices": "get_control_devices",
+            "model": "fit_control_model",
         }
 
     def test_it_names_the_setting_when_nothing_is_recorded(self, state_directory, bridge):
@@ -1312,6 +1313,84 @@ class TestReportingWhatAControlHasWorkedOut:
         result = _control_state_result(name, state_directory.settings_file)
         assert result["loop"] is not None, "the loop half was dropped entirely"
         assert result["loop"]["age_seconds"] is None, "an unusable moment was given an age"
+
+    def test_a_control_without_a_plan_reports_no_plan(self, state_directory):
+        state_directory.write_control(conservatory())
+        assert _control_state_result("conservatory", state_directory.settings_file)["plan"] is None
+
+    def _planning(self, state_directory):
+        document = conservatory()
+        document["plan"] = {"lower": "target"}
+        for device in document["devices"].values():
+            device["power"] = 1.0
+        state_directory.write_control(document)
+        return document
+
+    def test_what_the_planner_last_reported_is_passed_on(self, state_directory):
+        """The reason a plan is not being made otherwise reaches only the service log."""
+        from toinflux.controller import document_digest
+
+        document = self._planning(state_directory)
+        log = TransitionLog("conservatory", state_directory.settings_file)
+        report = {
+            "planning": False,
+            "reason": "the parameters hold no usable model",
+            "since": 1000.0,
+            "last_planned_at": 900.0,
+            "reaches": None,
+            "document": document_digest(document),
+        }
+        log.note_plan(report, now=1060.0)
+        log.record_loop({}, "fingerprint")
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert {key: plan[key] for key in ("planning", "reason", "since", "last_planned_at", "reaches")} == {
+            key: report[key] for key in ("planning", "reason", "since", "last_planned_at", "reaches")
+        }
+        assert plan["reported_at"] == 1060.0 and plan["age_seconds"] > 0
+        assert plan["matches_document"] is True
+
+        document["plan"]["lower"] = "target + 1"
+        state_directory.write_control(document)
+        assert _control_state_result("conservatory", state_directory.settings_file)["plan"]["matches_document"] is False
+
+    def test_a_planner_that_has_not_reported_yet_says_nothing_it_does_not_know(self, state_directory):
+        self._planning(state_directory)
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert plan["planning"] is None and plan["reason"] is None and plan["reported_at"] is None
+        assert plan["matches_document"] is False
+
+    def test_a_hand_edited_report_passes_on_only_what_has_the_right_type(self, state_directory):
+        self._planning(state_directory)
+        path = transition_path("conservatory", state_directory.settings_file)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        stored = {"planning": "yes", "reason": ["x"], "since": True, "reaches": "later", "at": "now"}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"plan": stored}, handle)
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert all(
+            plan[key] is None for key in ("planning", "reason", "since", "reaches", "reported_at", "age_seconds")
+        )
+
+    def test_a_long_reason_is_cut_short(self, state_directory):
+        from toinflux.mcp_controls import _MAX_PLAN_REASON
+
+        self._planning(state_directory)
+        log = TransitionLog("conservatory", state_directory.settings_file)
+        log.note_plan({"reason": "x" * 5000})
+        log.record_loop({}, "fingerprint")
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert plan["reason"] == "x" * _MAX_PLAN_REASON + "... (cut short: 5000 characters in all)"
+
+    def test_a_document_the_digest_cannot_read_reports_without_failing(self, state_directory):
+        """Mixed key types cannot be sorted to digest; such a document cannot be running, so
+        the report is simply not its own."""
+        document = self._planning(state_directory)
+        path = state_directory.write_control(document)
+        document["devices"][1] = {}
+        with open(path, "w", encoding="utf-8") as handle:
+            yaml.safe_dump(document, handle, sort_keys=False)
+        plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]
+        assert plan["matches_document"] is False
 
     def test_a_control_that_has_never_run_reports_no_loop(self, state_directory):
         state_directory.write_control(conservatory())
@@ -1459,6 +1538,16 @@ class TestFittingAControlsModel:
         name, document, settings, settings_file, start, end, fields, extra = args
         assert (name, document, settings_file) == ("conservatory", conservatory(), state_directory.settings_file)
         assert (start, end, fields, extra) == (1793491200.0, 1793577600.0, ["outside"], None)
+
+    def test_it_names_the_tool_to_apply_it_with_only_where_that_tool_exists(self, state_directory, fitted):
+        """`save_control` is registered only with controls.mcp_write, so a description naming it
+        would name a tool that may not be there; the result names it where it is."""
+        assert "apply_with" not in _fit_model_result(
+            "conservatory", "-1d", "now", settings_file=state_directory.settings_file
+        )
+        state_directory.set_settings("controls", db="controls", enabled=True, mcp_write=True)
+        result = _fit_model_result("conservatory", "-1d", "now", settings_file=state_directory.settings_file)
+        assert result["apply_with"] == "save_control"
 
     def test_nothing_recorded_names_the_setting(self, state_directory):
         state_directory.write_control(conservatory())
