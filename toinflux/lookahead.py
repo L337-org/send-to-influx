@@ -710,9 +710,10 @@ def controlled_input(document):
         document (dict): the control document
 
     Returns:
-        str or None: the input's name
+        str or None: the input's name; None too where ``pid`` is not a mapping, which structural
+        validation reports
     """
-    text = (document.get("pid") or {}).get("input")
+    text = _pid_input(document)
     if isinstance(text, str) and text.strip() in (document.get("inputs") or {}):
         return text.strip()
     return None
@@ -725,13 +726,29 @@ def pid_inputs(document):
         document (dict): the control document
 
     Returns:
-        set: input names
+        set: input names, empty where ``pid`` is not a mapping
     """
-    text = (document.get("pid") or {}).get("input")
+    text = _pid_input(document)
     inputs = document.get("inputs") or {}
     return (
         {name for name in rule_reads(text, rule_names(document)) if name in inputs} if isinstance(text, str) else set()
     )
+
+
+def _pid_input(document):
+    """Return the ``pid.input`` text, or None where it is absent or ``pid`` is not a mapping.
+
+    Validation calls on before the document's shape is known good, and a ``pid`` that is a
+    string must be reported as the wrong shape, not crash the check that reads it.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        object: the slot's value, whatever its type
+    """
+    pid = document.get("pid")
+    return pid.get("input") if isinstance(pid, dict) else None
 
 
 def gate_reads_reading(document):

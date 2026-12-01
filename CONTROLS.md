@@ -281,7 +281,7 @@ These slots hold an expression:
 | `pid.setpoint` | required | no |
 | `pid.input` | required | no |
 | `pid.starting_output` | optional, and may be a plain number | yes |
-| `output.max_level` | optional | yes |
+| `output.max_level` | optional | no |
 | `enable_when` | optional | no |
 | `active_period.also_when` | optional | no |
 | `plan.lower`, `plan.upper`, `plan.cost` | optional | no |

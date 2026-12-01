@@ -1952,6 +1952,13 @@ class TestThePlanSection:
         errors = validate_control_structure("c", document)
         assert any("shorter than two 15-minute steps" in error for error in errors) is refused
 
+    @pytest.mark.parametrize("pid", ["x", ["x"]])
+    def test_a_pid_that_is_not_a_mapping_is_reported_not_a_crash(self, pid):
+        document = a_planning_control()
+        document["pid"] = pid
+        errors = validate_control_structure("c", document)
+        assert any(error.startswith("pid: must be a mapping") for error in errors), errors
+
     def test_a_model_term_for_the_controlled_input(self):
         """The plan predicts that input, so it has no future value for the term to read."""
         document = a_planning_control()

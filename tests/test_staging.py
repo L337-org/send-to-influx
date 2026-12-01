@@ -109,6 +109,22 @@ class TestBracketing:
         assert lower is upper
         assert lower.level == 750.0
 
+    def test_at_the_top_a_shared_level_takes_the_earliest_declared_too(self):
+        """As it does in the middle of the ladder, so the stage a level lands on does not change
+        when a cap removes the rungs above and makes that level the top."""
+        ladder = build_ladder(
+            [
+                {"level": 0, "set": {"far": False, "near": False}},
+                {"level": 1, "set": {"far": True, "near": False}},
+                {"level": 1, "set": {"far": False, "near": True}},
+                {"level": 2, "set": {"far": True, "near": True}},
+            ]
+        )
+        for demand in (1, 5):
+            lower, upper = bracket(cap_ladder(ladder, 1.5), demand)
+            assert lower is upper is ladder[1]
+        assert bracket(ladder, 1)[0] is ladder[1]
+
     def test_landing_on_a_shared_level_takes_the_earliest_declared(self):
         """Which is what the declaration order was preserved for."""
         lower, _ = bracket(self.ladder, 750)

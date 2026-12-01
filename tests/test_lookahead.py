@@ -19,6 +19,7 @@ from toinflux.general import known_sources, source_class
 from toinflux.lookahead import FROM_CLOCK, FROM_FALLBACK, FROM_READING, MAX_FORECAST_POINTS, Lookahead, stored_forecasts
 from toinflux.openmeteo import OpenMeteo
 from toinflux.planner import PlanningError
+from toinflux.staging import bracket, cap_ladder
 
 HOUR = 3600.0
 
@@ -340,8 +341,8 @@ class TestTheGate:
         assert lookahead.level_to_leave(late) is None
 
     def test_of_stages_sharing_a_level_only_the_one_a_level_reaches_can_be_left(self):
-        """Far and near both at level 1: a level of 1 is the top of the ladder, which lands on the
-        last declared, near, so far cannot be commanded and is not offered for the stretch."""
+        """Far and near both at level 1: a level of 1 lands on the earliest declared, far, so near
+        cannot be commanded and is not offered for the stretch."""
         document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
         document["plan"] = {"lower": "floor", "cost": "1"}
         document["output"]["stages"] = [
@@ -352,9 +353,29 @@ class TestTheGate:
         lookahead = Lookahead(document)
         late = lookahead.outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW + 105 * 60, outside_forecast(value=5.0))
         offered = {option.rung for option in late.plan.steps[0].step.options}
-        assert offered == {0.0, 2.0}
-        assert late.plan.steps[0].option.rung == 2.0
+        assert offered == {0.0, 1.0}
+        assert late.plan.steps[0].option.rung == 1.0
         assert lookahead.level_to_leave(late) == 1.0
+
+    def test_the_stage_left_is_the_one_commanded_where_a_cap_makes_its_level_the_top(self):
+        """A cap of 1.5 makes level 1 the top of the capped ladder. The controller commands the
+        level on that ladder, so the stage the plan chose must be the one it lands on there."""
+        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document["plan"] = {"lower": "floor", "cost": "1"}
+        document["output"]["max_level"] = "1.5"
+        document["output"]["stages"] = [
+            {"level": 0, "set": {"far": False, "near": False}},
+            {"level": 1, "set": {"far": True, "near": False}},
+            {"level": 1, "set": {"far": False, "near": True}},
+            {"level": 2, "set": {"far": True, "near": True}},
+        ]
+        lookahead = Lookahead(document)
+        late = lookahead.outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW + 105 * 60, outside_forecast(value=5.0))
+        chosen = lookahead.ladder[int(late.plan.steps[0].option.rung)]
+        level = lookahead.level_to_leave(late)
+        lower, upper = bracket(cap_ladder(lookahead.ladder, 1.5), level)
+        assert lower is upper is chosen
+        assert dict(chosen.states) == {"far": True, "near": False}
 
     def test_a_model_term_for_the_controlled_input_is_no_plan(self):
         document = heating()
@@ -518,9 +539,11 @@ class TestWhenThereIsNoPlan:
             Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
 
     def test_forecasts_reaching_less_than_one_step(self):
+        """With a horizon that reaches further, the message blames the forecasts, not the horizon."""
         forecasts = {"outside": (0, {3: [(NOW - 0.05 * HOUR, 1.0), (NOW + 0.05 * HOUR, 1.0)]})}
-        with pytest.raises(PlanningError, match="not far enough for one whole"):
-            Lookahead(heating()).outlook(READING, BINDINGS, NOW, forecasts)
+        document = heating(plan={"lower": "floor", "horizon_hours": 12})
+        with pytest.raises(PlanningError, match="the stored forecasts reach .* not far enough for one whole"):
+            Lookahead(document).outlook(READING, BINDINGS, NOW, forecasts)
 
     def test_a_rule_that_cannot_be_evaluated_at_a_step(self):
         document = heating()

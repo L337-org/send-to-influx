@@ -1237,7 +1237,7 @@ def _check_no_model_term_for_the_reading(document, errors) -> None:
 
 
 def _check_plan_step(document, plan, errors) -> None:
-    """Refuse a plan step shorter than a cycle, or a horizon shorter than a step.
+    """Refuse a plan step shorter than a cycle, or a horizon shorter than two steps.
 
     Args:
         document (dict): the control document

@@ -614,9 +614,8 @@ are gathered and before the controller steps. This is what must not change and w
 - **The planned setpoint is the reading the plan expects at the next cycle**
   (`Outlook.predicted_at(now + cycle_seconds)`), interpolated between the steps' ends, which the
   PID chases through `Controller.step(setpoint=...)`; only `pid.starting_output` reads that
-  one. `output.max_level` may not read `setpoint` at all (6.4 withdrew it): a cap that moved
-  with the setpoint would be no cap, and a plan choosing the setpoint would be moving its own
-  limit, which the plan, working the cap out from the setpoint rule, also modelled wrongly.
+  one. `output.max_level` may not read `setpoint` at all: a cap that moved with the setpoint
+  would be no cap, and a plan choosing the setpoint would be moving its own limit.
 - **Before a stretch the devices are left unchanged through, the plan's rung is commanded.**
   Where the step after the present one holds, `Lookahead.level_to_leave()` gives the level of the
   rung the present step chose, and `Controller.step(level=...)` builds the window from it in place
