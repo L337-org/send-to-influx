@@ -1904,7 +1904,7 @@ def test_the_rule_slot_table_describes_every_slot_the_runtime_parses():
 
     found = 0
     unreadable = []
-    for relative in ("toinflux/controller.py", "toinflux/gating.py"):
+    for relative in ("toinflux/controller.py", "toinflux/gating.py", "toinflux/lookahead.py"):
         sites, reason = _rule_call_sites(relative)
         found += sites
         if reason:

@@ -125,6 +125,8 @@ Break one of these and the failure is silent or data-destroying.
   live measurement it would be the newest point, and the current-state and data-range reads would
   report it as the present. `FORECAST_HEADER` names a measurement of its own, and
   `tests/integration/test_forecasts_influxdb.py` fails if a forecast reaches the live one.
+  **A control's plan is the same**: `control_plan` is its own measurement, never `control`, and
+  `tests/test_control_process.py::TestACycleWithAPlan` holds which lines each goes to.
 - **A forecast failure is never the source's failure.** `get_forecast()` is separate from
   `get_data()`, which is also the live read for controls and MCP, and `collect_forecast()` logs a
   failure once per outage without backing off or marking the source unhealthy.

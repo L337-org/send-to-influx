@@ -278,6 +278,22 @@ for tuning.
 | `kp` | - | Levels per unit of input error |
 | `ki` | - | Levels per unit of input error per second |
 | `kd` | - | Levels per unit of input change per second |
+| `planned` | - | A control with a plan: whether the setpoint came from it (true) or from `pid.setpoint` (false) |
+| `predicted`, `prediction_error` | - | A control with a plan: the reading expected at the next cycle, and this cycle's `input` minus the last one's `predicted`, in `input`'s units |
+
+A control with a plan also writes its plan to the `control_plan` measurement, tagged `control`, one
+point per step stamped at the step's start, which is in the future. Steps start on fixed boundaries,
+so each cycle overwrites the last cycle's points; a past point holds the last plan made for it.
+
+| Field | Unit | Notes |
+|---|---|---|
+| `reading` | - | The reading the plan expects at the step's start, in `input`'s units |
+| `lower`, `upper` | - | The plan's limits for the step, where it has them, in the same units |
+| `price` | - | `plan.cost` at the step: the author's cost of a unit of power for an hour |
+| `power` | - | What the planned rung or state draws, in the unit the devices' `power` is given in |
+| `acting` | - | Whether the control may act at the step; where it may not, the devices are in their end state |
+| `rung` | - | The planned stage's position in `output.stages`, counting from 0, where `acting` is true |
+| `input_<name>`, `input_<name>_from` | - | Each input the plan read ahead: its value, and where it came from (`reading`, `clock`, `fallback` or `forecast <N>h`) |
 
 Each cycle also writes one point per device to the `control_device` measurement, tagged `control`,
 `device` and, for a driven device, `parameter`:

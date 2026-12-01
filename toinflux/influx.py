@@ -248,6 +248,8 @@ class DataHandler:
         FORECAST_HEADER (str or None): None - the line-protocol header forecast points are
             written under, a measurement of their own.
         FORECAST_UNITS (dict): empty - units for forecast base names that are not live fields.
+        FORECAST_OF (dict): empty - live field to the name its forecast is stored under, where
+            they differ, so a plan reading the live field ahead takes that forecast.
         MCP_FORECAST (bool): False - whether this source holds forecasts stamped at the time
             they are for. True only on the MCP layer's read-only forecast sources.
     """
@@ -380,6 +382,9 @@ class DataHandler:
     # intensity_actual and intensity_forecast. A base name that is a live field takes that
     # field's unit from MCP_FIELD_METADATA instead.
     FORECAST_UNITS: dict = {}
+    # Live field -> the name its forecast is stored under, where they differ. A control input on
+    # the live field takes that forecast at future steps of a plan.
+    FORECAST_OF: dict = {}
     # Whether this source holds forecasts, stamped at the time they are for. True only on the
     # MCP layer's read-only forecast sources: their newest point is in the future, so the
     # current-state read refuses them rather than reporting a forecast as the present.

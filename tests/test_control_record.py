@@ -110,7 +110,8 @@ class TestAPoint:
     def test_every_field_it_writes_is_described_to_readers(self, record, influx):
         """An agent tuning the loop reads the meanings from here; a field written with none
         would reach it as a bare name."""
-        record.write(ACTIVE, TERMS, delivered=750.0, timestamp=1700000000)
+        plan = {"planned": True, "predicted": 9.5, "prediction_error": -0.1}
+        record.write(ACTIVE, TERMS, delivered=750.0, timestamp=1700000000, plan=plan)
         _series, fields, _stamp = _written(influx)[0].rsplit(" ", 2)
         written = {pair.split("=", 1)[0] for pair in fields.split(",")}
         assert written == set(ControlRecord.MCP_FIELD_METADATA)

@@ -385,6 +385,15 @@ this is how it is wired and what must not change.
   `TestTheExitHandlersRunInTheRightOrder` now holds it.
 - **`i` is simple-pid's integral term**, in levels, not the accumulated error. That is what makes
   it usable later as a starting output, and `TestTheTermsOfTheLastStep` holds it.
+- **A control with a plan writes it to `control_plan`**, by `ControlRecord.write_plan()`, one
+  point per step stamped at the step's start, which is in the future. **Its own measurement, never
+  `control`**, for the reason forecasts have theirs: a future-stamped point in `control` would be
+  its newest, and every read of the present would take it for now. Only the steps that start on a
+  boundary are written, so each cycle overwrites the last cycle's points. Each input the plan
+  read ahead is a pair of fields, `input_<name>` and `input_<name>_from`, prefixed so an input
+  named `price` cannot overwrite the step's own; every such name is an identifier, because a rule
+  or the model reads it. The `control` point carries `planned`, `predicted` and
+  `prediction_error`, from the plan fields `ControlProcess._plan()` returns.
 
 ## The plant model (`toinflux/plant_model.py`)
 
@@ -501,29 +510,45 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
 ## The steps ahead (`toinflux/lookahead.py`)
 
 Builds the `Step` list `make_plan()` plans over from a control document, this cycle's bindings
-and the stored forecasts, and records where each future value came from. The contract for a
-caller: build `Lookahead` once per process from the document, read with `stored_forecasts()`
-each cycle, and plan with `outlook()`.
+and the stored forecasts, and records where each future value came from. `ControlProcess` builds
+one `Lookahead` per process from the document, reads with `stored_forecasts()` each cycle, and
+plans with `outlook()`, passing the controlled reading it has already evaluated. The lookahead
+parses only the plan's own three rule slots, which
+`test_the_rule_slot_table_describes_every_slot_the_runtime_parses` counts.
 
 - **Three sources for an input at a future step, and no others.** A collected forecast of the
   input's field, through `planner.forecast_value()`; the clock, exactly, through
   `schedule.clock_reading()`; or the input's `fallback`. The first step is the present and takes
   this cycle's bindings as gathered, so a reactive signal counts only for the step it was seen
   in. An input the plan reads with none of the three is a `PlanningError` naming it.
-- **An input has a forecast only where its source both forecasts its field and has forecasting
-  switched on.** A source reports which fields it would forecast whether or not
-  `forecast_hours` is set, so both of the handler's lists are asked, the lead times first.
-  `TestStoredForecasts` drives the real source classes rather than a stand-in, because that
-  behaviour is the classes' own.
+- **Whether an input has a forecast is `forecast_of()`, one answer shared by the reads and by
+  validation** (`controls._check_plan_inputs()`). Only where its source both forecasts its field
+  and has forecasting switched on: a source reports which fields it would forecast whether or
+  not `forecast_hours` is set, so both lists are asked, the lead times first. A live field may
+  be forecast under another name, which the source declares in `FORECAST_OF`: carbon
+  intensity's measured `intensity_actual` is forecast as `intensity`. `TestStoredForecasts`
+  drives the real source classes rather than a stand-in, because that behaviour is the
+  classes' own.
 - **A `difference` input takes its fallback ahead, never a forecast.** It reads a change
   between two of its points; a forecast series holds levels, and the change between two slots
   is over a slot rather than a cycle.
-- **Only inputs the plan reads are asked for future values**: the model's input terms, and
-  every input read by `plan.lower`, `plan.upper`, `plan.cost`, `enable_when`,
-  `active_period.also_when` and `output.max_level` (and `pid.setpoint`, where the cap reads the
-  setpoint). An input nothing there reads neither shortens the horizon nor needs a fallback.
-  Which names a rule reads is asked of the parser, by `plant_model.rule_reads()`, shared with
-  the fit.
+- **Only inputs the plan reads are asked for future values** (`inputs_read()`, shared with
+  validation): the model's input terms, and every input read by `plan.lower`, `plan.upper`,
+  `plan.cost`, `enable_when` and `active_period.also_when`. An input nothing there reads neither
+  shortens the horizon nor needs a fallback. Which names a rule reads is asked of the parser, by
+  `plant_model.rule_reads()`, shared with the fit.
+- **`output.max_level` is not part of the plan.** It stays a guard on the ladder in the present,
+  enforced by the controller, and every rung is offered at every step where the control may act.
+  **Rejected:** evaluating it ahead, because a cap that reads the controlled reading has no value
+  at a future step but the plan's own prediction, and the rung set would then depend on the
+  reading, which the exact limit check in the planner cannot allow for; and honouring it only
+  where it reads no controlled reading, a distinction the author would have to know to predict
+  what a plan does. Accepted: a cap that binds, on grid carbon say, can leave a plan relying on
+  output it does not get, and the PID corrects what it can.
+- **Steps after the first start on fixed boundaries**, multiples of the step length since the
+  epoch, so each cycle's recorded plan overwrites the last at the same timestamps rather than
+  adding a plan's worth of points every cycle. The first step runs from now to the first
+  boundary.
 - **An input naming a forecast field reads the base field's forecasts that lead time past each
   step**: what it will read when the step arrives. Its series therefore reaches that much less
   far, and the horizon accounts for it.
@@ -539,12 +564,33 @@ each cycle, and plan with `outlook()`.
   since nothing says what the devices do, and is a `PlanningError`.
 - **A rung's draw is the sum of its devices'** `power`, through `planner.draw()`; a driven
   device's value outside its table is a `PlanningError` naming the device.
-- **The cap is applied per step** with `staging.cap_ladder()`, the controller's own, with the
-  setpoint rule evaluated at that step where the cap reads it.
 - **Nothing is fetched.** Forecasts come from `inputs.history_points()`, the read the fit uses,
   one range query per input and collected lead time from three hours before now, bounded at
   `MAX_FORECAST_POINTS` and refused past it rather than truncated.
 - **Nothing from the MCP layer is imported:** `tests/test_lookahead.py::TestTheModuleStandsAlone`.
+
+## A control's plan in its cycle (`toinflux/control_process.py`)
+
+Where a control has a `plan`, `ControlProcess._plan()` runs in `_spend_window()` after the inputs
+are gathered and before the controller steps. This is what must not change and why.
+
+- **No plan never means no control.** A `PlanningError` (no model, forecasts too short or ending
+  before now, the deadline passed) or a `SourceConnectionError` reading the forecasts leaves the
+  setpoint to `pid.setpoint`, exactly as a control without a plan, and records `planned` false.
+  A `RuleEvaluationError` from `pid.input` still fails the cycle, as it would without a plan, and
+  a `ConfigError` still stops the control.
+- **Said through the process's `RepeatingProblem`**, under one key: once when planning stops,
+  again when the reason changes, once when it resumes. Rejected: a text field holding the
+  reason in the record, which would be a log kept in InfluxDB.
+- **The planned setpoint is the reading the plan expects at the next cycle**
+  (`Outlook.predicted_at(now + cycle_seconds)`), interpolated between the steps' ends, which the
+  PID chases through `Controller.step(setpoint=...)`; `max_level`, which may read `setpoint`,
+  reads that one. The prediction is kept, and the next cycle records `prediction_error` against
+  it only where it lands within `PREDICTION_TOLERANCE` of a cycle of the time predicted, so a
+  late cycle is not compared with a prediction for another moment.
+- **Planning has `PLANNING_SHARE` of a cycle**, because it runs before the window's first command
+  and delays it by as long as it takes. Measured on the hardware the service runs on, a day of
+  15-minute steps over four rungs plans in about 2.3s.
 
 ## The control rule language (`toinflux/rules.py`)
 
