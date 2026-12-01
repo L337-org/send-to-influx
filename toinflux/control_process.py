@@ -464,8 +464,9 @@ class ControlProcess:
         self._fallen_back = frozenset()
         # Built once: it parses the plan's rules, so a fault in one stops the control here.
         self.lookahead = Lookahead(self.document) if self.document.get(PLAN_KEY) is not None else None
-        # The last plan's prediction for the next cycle, and when for: (reading, unix seconds).
-        self._predicted = None
+        # What the model expects the reading to be at the next cycle, given what the devices were
+        # actually told to do over this one, and when for: (reading, unix seconds).
+        self._expected = None
         # Whether the last cycle acted only because `active_period.also_when` held.
         self._extended = False
         self.guard = DeviceGuard(
@@ -778,6 +779,7 @@ class ControlProcess:
         # From the plan as commanded, after `_hold`, so a device pinned by its minimum shows
         # as what it was told rather than what the loop wanted.
         terms = self.controller.last_step
+        self._expect_next(terms.input, bindings, moment, demand, before, driven)
         self._record(ACTIVE, moment, terms, delivered_level(demand, terms.curve, driven), plan_fields)
         if self.record is not None and outlook is not None:
             self.record.write_plan(outlook, self.lookahead.reads)
@@ -859,6 +861,40 @@ class ControlProcess:
             return
         self.record.write(state, terms, delivered, timestamp=self._stamp(moment), plan=plan)
 
+    def _expect_next(self, reading, bindings, moment, demand, before, driven) -> None:
+        """Keep what the model expects the reading to be when the next cycle begins.
+
+        **From what the devices were actually told to do over this window**, not from what the
+        plan chose: the PID's demand is not the plan's rung, so an expectation from the plan
+        would make ``prediction_error`` measure the loop not following the plan as well as the
+        model being wrong, and refitting would not remove that part. Stepped from this cycle's
+        reading and inputs over the window's own length, so the error is the model's alone.
+
+        Args:
+            reading (float): this cycle's reading
+            bindings (dict): this cycle's bindings
+            moment (datetime.datetime): when the cycle began
+            demand (tuple): the window's dwells, as commanded
+            before (dict): each device's state before the window
+            driven (dict): device name -> parameter, for the devices set to a value
+        """
+        model = None if self.lookahead is None else self.lookahead.model
+        seconds = sum(dwell.seconds for dwell in demand)
+        if model is None or seconds <= 0:
+            return
+        outputs = {}
+        for name, window in device_windows(demand, before, driven).items():
+            if window.seconds > 0:
+                outputs[name] = window.value if name in driven else window.on_seconds / window.seconds
+        try:
+            expected = model.step(reading, outputs, {name: bindings[name] for name in model.inputs}, seconds)
+        except KeyError:
+            # A device or input the model has a term for and this window did not give: no
+            # expectation rather than a wrong one, and no error recorded next cycle.
+            return
+        if math.isfinite(expected):
+            self._expected = (expected, moment.timestamp() + seconds)
+
     def _plan(self, bindings, moment):
         """Plan this cycle's setpoint, where the control has a plan.
 
@@ -870,7 +906,8 @@ class ControlProcess:
 
         The setpoint planned is the reading the plan expects at the next cycle, which the PID
         then chases; the PID, the ladder and the transition minimums correct what the model gets
-        wrong. That prediction is kept, so the next cycle can record how far it missed.
+        wrong. How far the model is wrong is recorded as ``prediction_error``, against what
+        :meth:`_expect_next` worked out after the last window.
 
         Args:
             bindings (dict): this cycle's bindings
@@ -889,11 +926,11 @@ class ControlProcess:
         now = moment.timestamp()
         reading = self.controller.reading(bindings)
         fields = {}
-        if self._predicted is not None:
-            predicted, due = self._predicted
+        if self._expected is not None:
+            expected, due = self._expected
             if abs(now - due) <= self.cycle_seconds * PREDICTION_TOLERANCE:
-                fields["prediction_error"] = reading - predicted
-        self._predicted = None
+                fields["prediction_error"] = reading - expected
+        self._expected = None
         try:
             forecasts = stored_forecasts(
                 self._session, self.settings, self.lookahead, now, self.enabled, settings_file=self.settings_file
@@ -919,9 +956,7 @@ class ControlProcess:
             fields["planned"] = False
             return None, fields, None
         self._problems.cleared("plan", "Control %r is planning its setpoint again", self.name)
-        due = now + self.cycle_seconds
-        setpoint = outlook.predicted_at(due)
-        self._predicted = (setpoint, due)
+        setpoint = outlook.predicted_at(now + self.cycle_seconds)
         fields.update({"planned": True, "predicted": setpoint})
         return setpoint, fields, outlook
 

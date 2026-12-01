@@ -588,9 +588,15 @@ are gathered and before the controller steps. This is what must not change and w
 - **The planned setpoint is the reading the plan expects at the next cycle**
   (`Outlook.predicted_at(now + cycle_seconds)`), interpolated between the steps' ends, which the
   PID chases through `Controller.step(setpoint=...)`; `max_level`, which may read `setpoint`,
-  reads that one. The prediction is kept, and the next cycle records `prediction_error` against
-  it only where it lands within `PREDICTION_TOLERANCE` of a cycle of the time predicted, so a
-  late cycle is not compared with a prediction for another moment.
+  reads that one.
+- **`prediction_error` is the model's error alone.** After each window `_expect_next()` steps the
+  model from that cycle's reading and inputs with what the devices were actually told to do
+  (`staging.device_windows()`), and the next cycle records its reading minus that, only where it
+  lands within `PREDICTION_TOLERANCE` of a cycle of the time expected, so a late cycle is not
+  compared with an expectation for another moment. **Rejected: measuring against `predicted`**,
+  the plan's own expectation: the PID's demand is not the plan's rung, so that figure also
+  measured the loop not following the plan, was not zero for a perfect model, and refitting
+  would not remove it. Recorded on cycles without a plan too, wherever there is a model.
 - **Planning has `PLANNING_SHARE` of a cycle**, because it runs before the window's first command
   and delays it by as long as it takes. Planning time grows in proportion to the number of steps;
   `tests/test_planner.py::TestTiming` prints the figure for a day of quarter-hours.

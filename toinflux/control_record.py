@@ -207,11 +207,10 @@ class ControlRecord(DataHandler):
         },
         "prediction_error": {
             "kind": "gauge",
-            "description": "This cycle's input minus the previous cycle's predicted. It combines the model's "
-            "error with the loop not following the plan exactly - the PID's demand is not the plan's rung - so "
-            "it is not zero even for a perfect model while the plan is moving the reading. A steady offset "
-            "while the plan holds the reading still points at the model; one that swings with the plan points "
-            "at the loop.",
+            "description": "How far the model missed: this cycle's input minus what the model expected it to "
+            "be, stepped from the last cycle's input and inputs with what the devices were actually told to "
+            "do over the window. The model's error alone, whatever the plan chose. Drifting one way means "
+            "the model needs refitting. Written for a control with a plan and a model, planned or not.",
         },
         "state": {
             "kind": "state",

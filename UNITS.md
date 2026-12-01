@@ -279,7 +279,7 @@ for tuning.
 | `ki` | - | Levels per unit of input error per second |
 | `kd` | - | Levels per unit of input change per second |
 | `planned` | - | A control with a plan: whether the setpoint came from it (true) or from `pid.setpoint` (false) |
-| `predicted`, `prediction_error` | - | A control with a plan: the reading expected at the next cycle, and this cycle's `input` minus the last one's `predicted`, in `input`'s units; the error includes the loop not following the plan |
+| `predicted`, `prediction_error` | - | A control with a plan: the reading the plan expects at the next cycle, and this cycle's `input` minus what the model expected from what the devices were actually told to do, both in `input`'s units |
 
 A control with a plan also writes its plan to the `control_plan` measurement, tagged `control`, one
 point per step stamped at the step's start, which is in the future. Steps start on fixed boundaries,

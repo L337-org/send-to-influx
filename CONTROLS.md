@@ -1028,7 +1028,7 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `delivered` | the level the devices were commanded to over the window |
 | `state` | `active`, or `fail_safe` - see below |
 | `planned` | a control with a plan: whether the setpoint came from it - see [Planning ahead](#planning-ahead) |
-| `predicted`, `prediction_error` | a control with a plan: the reading expected at the next cycle, which is the setpoint chased, and how far the last cycle's expectation missed - see [Judging whether it helps](#judging-whether-it-helps) |
+| `predicted`, `prediction_error` | a control with a plan: the reading the plan expects at the next cycle, which is the setpoint chased, and how far the model missed - see [Judging whether it helps](#judging-whether-it-helps) |
 
 **`delivered` is what was commanded, as a level.** For switched devices it is the rungs used,
 weighted by how long each was held: level 0 for 140s then level 750 for 160s delivers 400. A
@@ -1525,12 +1525,11 @@ it resumes - not every cycle.
 
 ### Judging whether it helps
 
-* **`prediction_error`** on the `control` measurement is how far the plan's expectation one cycle
-  ahead missed. It combines two things: the model's error, and the loop not following the plan
-  exactly, since the PID's demand is not the plan's rung. So it is not zero even for a perfect
-  model while the plan is moving the reading. Judge the model where the plan holds the reading
-  steady: an offset there that stays one way means it needs refitting, which is a
-  `fit_control_model` over a recent period.
+* **`prediction_error`** on the `control` measurement is how far the model missed: the reading
+  minus what the model expected it to be a cycle on, from the last reading and what the devices
+  were actually told to do. It is the model's error alone, not the plan's, because the PID's
+  demand is not the plan's rung. Small and centred on zero means the model describes the plant;
+  drifting one way means it needs refitting, which is a `fit_control_model` over a recent period.
 * **`planned`** says which cycles followed a plan. A control often false is not planning.
 * **`control_plan`** holds the plan, one point per step at the time it is for: the expected
   `reading`, the `lower` and `upper` limits, the `price`, the `rung` and its `power`, whether the

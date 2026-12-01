@@ -2156,12 +2156,50 @@ class TestACycleWithAPlan:
         assert 16.0 < float(fields["predicted"]) < 18.0
         assert "prediction_error" not in fields
 
-    def test_the_next_cycle_records_how_far_the_prediction_missed(self, planning, influx):
-        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
-        predicted = float(_fields(_recorded_points(influx)[0])["predicted"])
-        planning.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)
+    def test_the_next_cycle_records_how_far_the_model_missed(self, state_directory, influx):
+        """Against what the model expected from what the heaters were actually told to do, read
+        here from the recorded device shares: the model in `_planning` loses toward zero with a
+        time constant of an hour and each heater lifts it ten degrees an hour at full. A gain high
+        enough that the heaters run in the first window, so what they did matters."""
+        document = _planning()
+        document["pid"]["kp"] = 100000.0
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            shares = {
+                device: float(fields["on_seconds"]) / float(fields["seconds"])
+                for device, fields in _device_points(influx)
+            }
+            assert sum(shares.values()) > 0, "the heaters must run for this to show anything"
+            reading = float(_fields(_recorded_points(influx)[0])["input"])
+            expected = reading + (-reading + 10.0 * shares["far"] + 10.0 * shares["near"]) * 60 / 3600
+            process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
         second = _fields(_recorded_points(influx)[1])
-        assert float(second["prediction_error"]) == pytest.approx(float(second["input"]) - predicted)
+        assert float(second["prediction_error"]) == pytest.approx(float(second["input"]) - expected)
+
+    def test_the_model_s_error_is_recorded_on_cycles_without_a_plan_too(self, state_directory, influx, monkeypatch):
+        """Whether the model describes the plant does not depend on planning succeeding."""
+
+        def unreachable(*args, **kwargs):
+            raise SourceConnectionError("InfluxDB refused the connection")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(_planning())
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        second = _fields(_recorded_points(influx)[1])
+        assert second["planned"] == "false" and "prediction_error" in second
 
     def test_a_late_cycle_is_not_compared_with_a_prediction_for_another_time(self, planning, influx):
         planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
