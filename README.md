@@ -418,7 +418,8 @@ already writes to, and you'd end up with two independent writers to one file.
 
 The log level defaults to `INFO`. Set an optional `loglevel` key in `settings.yaml` (e.g. `DEBUG`,
 `WARNING`), or pass `-v`/`--verbose` on the command line to force `DEBUG` regardless of what's
-configured:
+configured. `DEBUG` does not include the HTTP library's per-request lines, because a Hue request's
+URL carries the bridge's application key:
 
     loglevel: "INFO"
 

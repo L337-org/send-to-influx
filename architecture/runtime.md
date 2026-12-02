@@ -236,6 +236,12 @@ last line is the message at column zero.
   catch exists to preserve.
 - When testing a formatter, assert on the handlers `configure_logging` installs. A test that
   builds the formatter itself passes against a project that never uses it.
+- **`urllib3` is held at INFO or above, whatever `loglevel` says.** It logs each request's URL at
+  DEBUG, and a Hue URL carries the application key in its path. Every other credential goes in a
+  header or a body, which urllib3 never logs. A source that ever puts a secret in a URL is covered
+  by the same cap; one that puts it in a log message of ours needs its own redaction, as Hue's
+  `_redact()` is. Guarded by
+  `tests/test_general.py::TestNoCredentialReachesALogLine`.
 
 ### Each process's recent log (`toinflux/logs.py`)
 

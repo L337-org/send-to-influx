@@ -174,6 +174,8 @@ keeps these names honest, and each guard's docstring carries the reasoning.
 - `tests/test_lookahead.py::TestTheModuleStandsAlone` - nor does what builds the planner's steps
 - `tests/test_logs.py::TestTheModuleStandsAlone` - nor does the recent log, which every control
   process attaches at startup
+- `tests/test_general.py::TestNoCredentialReachesALogLine` - urllib3 is held at INFO or above,
+  because at DEBUG it logs each request's URL and Hue's carries the application key
 - `tests/test_logs.py::TestOnlyOurOwnRecords` - a library's record never reaches the recent log,
   which an MCP client reads: urllib3 logs Hue's token in a request path at DEBUG
 - `tests/test_rules.py::TestTheLanguageHasNoWayOut` - a rule cannot reach an attribute, a

@@ -1293,6 +1293,81 @@ class TestWhoStampsTheTimestamp:
         assert all("asctime" in h.formatter._fmt for h in installed), [h.formatter._fmt for h in installed]
 
 
+class TestNoCredentialReachesALogLine:
+    """urllib3 logs each request's URL at DEBUG, and Hue's carries the application key in its
+    path. A real request against a local server, so the lines asserted on are the ones the
+    installed urllib3 actually emits rather than a copy of their format."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_urllib3_level(self):
+        logger = logging.getLogger("urllib3")
+        level = logger.level
+        yield
+        logger.setLevel(level)
+
+    @pytest.fixture
+    def bridge(self):
+        """A local HTTP server answering every GET with ``{}``.
+
+        Yields:
+            str: its base URL
+        """
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - http.server's own name
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+        server.shutdown()
+        server.server_close()
+
+    def test_debug_never_logs_a_hue_token_in_a_request_path(self, bridge, tmp_path, capfd):
+        import requests
+
+        token = "s3cr3t-hue-application-key"
+        logfile = tmp_path / "out.log"
+        configure_logging(logfile=str(logfile), loglevel="DEBUG")
+        with requests.Session() as session:
+            session.get(f"{bridge}/api/{token}/sensors", timeout=5)
+        logging.debug("our own debug line still arrives")
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+
+        written = logfile.read_text(encoding="utf-8") + capfd.readouterr().err
+        assert token not in written
+        assert "our own debug line still arrives" in written
+
+    def test_the_request_line_is_what_would_have_carried_it(self, bridge, caplog):
+        """The guard above would pass against a urllib3 that stopped logging URLs, so this
+        shows the installed one does, once the cap is lifted."""
+        import requests
+
+        configure_logging(loglevel="DEBUG")
+        logging.getLogger("urllib3").setLevel(logging.DEBUG)
+        with caplog.at_level(logging.DEBUG, logger="urllib3"), requests.Session() as session:
+            session.get(f"{bridge}/api/visible-token/sensors", timeout=5)
+
+        assert "/api/visible-token/sensors" in caplog.text
+
+    def test_a_quieter_root_is_not_made_noisier(self):
+        """A record is filtered by the level of the logger that made it, not the root's, so a
+        cap set to INFO outright under a WARNING root would let urllib3's INFO lines through."""
+        configure_logging(loglevel="WARNING")
+
+        assert logging.getLogger("urllib3").getEffectiveLevel() == logging.WARNING
+
+
 class TestRepeatingProblem:
     """A fault that does not clear repeats every cycle for as long as the service runs, and
     the identical line each time says nothing after the first."""
