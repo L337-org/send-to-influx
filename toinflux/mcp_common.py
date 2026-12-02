@@ -253,7 +253,9 @@ class ForecastRecord(DataHandler):
             f"Forecasts collected by {parent}, one field per forecast field and lead time: "
             f"<field>_forecast_<N>h is the last forecast made at least N hours before the time it is "
             f"stamped at. Stamped at the time it is for, so it lines up with the actual in "
-            f"{live!r} at the same time, and the newest points are in the future."
+            f"{live!r} at the same time, and the newest points are in the future. A control input "
+            f"names source {parent!r} with the forecast field: {self.source!r} is only how these tools "
+            f"offer them."
         )
         self.MCP_FIELD_METADATA = {}
         for field in parent_class.forecast_fields_for(self.source_settings):

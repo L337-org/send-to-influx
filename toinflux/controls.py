@@ -189,7 +189,10 @@ CONTROL_KEY_HELP = {
         "{lower, upper, cost, step_minutes, horizon_hours}: plan the setpoint ahead from the model "
         "in parameters and stored forecasts. lower and upper are rules on the reading, held at every "
         "step where the plant can; write them with the clock for the hours they matter. cost is a rule "
-        "pricing a unit of power for an hour at each step. Without a usable model or stored "
+        "pricing a unit of power for an hour at each step; without one the plan draws least. "
+        "step_minutes is 15 where absent and no shorter than output.cycle_seconds. Every input the plan "
+        "reads ahead but the one pid.input names, including what the gate and cap read, needs a forecast "
+        "this installation collects, to be the clock, or a fallback. Without a usable model or stored "
         "forecasts the control runs on pid.setpoint. The gate and output.max_level are honoured at every "
         "step; one that reads the input pid.input names is worked out at the reading the plan predicts, "
         "and lower and upper may not read it. Where the devices are left unchanged while the control may "
@@ -1661,9 +1664,15 @@ def _check_plan_inputs(document, settings, errors) -> None:
         if forecast_of(handler, settings.get(spec["source"].lower()), spec) is not None:
             forecast = True
         elif "fallback" not in spec:
+            where = f"inputs[{name!r}]: the plan reads it at future steps"
+            if handler.FORECAST_HEADER is None:
+                # Pointing at forecast_hours for a source that has none sends the author to look
+                # for a setting that does not exist.
+                errors.append(f"{where}, but {spec['source']!r} has no forecasts and it has no fallback; give it one")
+                continue
             why = f"{spec['source']!r} collects no forecast of {spec.get('field')!r} here"
             errors.append(
-                f"inputs[{name!r}]: the plan reads it at future steps, but {why} and it has no fallback; give it a "
+                f"{where}, but {why} and it has no fallback; give it a "
                 f"fallback, or collect its forecast with {spec['source'].lower()}.forecast_hours"
             )
     if not forecast and "horizon_hours" not in plan:
@@ -1695,7 +1704,7 @@ def _check_entry_source(where, entry, must_actuate, settings, errors) -> None:
     try:
         handler = source_class(source)
     except ConfigError:
-        errors.append(f"{where}: source {source!r} is not one this build collects from")
+        errors.append(f"{where}: source {source!r} is not one this build collects from{_forecast_source_hint(source)}")
         return
     if must_actuate and _check_actuation(where, entry, source, handler, errors):
         return
@@ -1704,6 +1713,31 @@ def _check_entry_source(where, entry, must_actuate, settings, errors) -> None:
     )
     if unusable:
         errors.append(f"{where}: {unusable}")
+
+
+def _forecast_source_hint(source):
+    """Return how to read a forecast where a source is named as MCP names forecasts, or nothing.
+
+    The MCP tools offer a source's forecasts as ``<source>_forecast``, so an assistant that has
+    browsed them reaches for that name here, where a forecast is a field of the source itself.
+
+    Args:
+        source (str): the source the entry named
+
+    Returns:
+        str: the hint, starting with its separator, or an empty string
+    """
+    from toinflux.general import source_class
+    from toinflux.mcp_common import FORECAST_SOURCE_SUFFIX
+
+    base = source[: -len(FORECAST_SOURCE_SUFFIX)] if source.lower().endswith(FORECAST_SOURCE_SUFFIX) else None
+    if not base:
+        return ""
+    try:
+        source_class(base)
+    except ConfigError:
+        return ""
+    return f"; its forecasts are fields of {base!r} itself, so name source {base!r} and the forecast field"
 
 
 def _forecast_input_problem(entry, handler, settings):

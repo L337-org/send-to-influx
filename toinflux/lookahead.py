@@ -66,6 +66,10 @@ PLAN_KEY = "plan"
 #: share for each pair of neighbours - small, since planning time grows with them.
 MIX_SHARES = (0.25, 0.5, 0.75)
 
+#: The price of a unit of power at every step where a plan has no ``cost``, so of the plans that
+#: keep the limits it takes the one that draws least.
+NO_COST_PRICE = 1.0
+
 #: The step length where a plan names none: see ``controls.DEFAULT_PLAN_STEP_MINUTES``.
 DEFAULT_STEP_MINUTES = DEFAULT_PLAN_STEP_MINUTES
 
@@ -402,7 +406,13 @@ class Lookahead:
         try:
             lower = None if self.lower is None else self.lower.evaluate(values)
             upper = None if self.upper is None else self.upper.evaluate(values)
-            price = 0.0 if self.cost is None or self.cost_reads_reading else self.cost.evaluate(values)
+            # Without a cost every plan that keeps the limits would tie at zero, and the first
+            # option tried, the lowest whole rung that suffices, would win even where a mix below
+            # it would do: a price of one makes the cheapest plan the one that draws least.
+            if self.cost is None:
+                price = NO_COST_PRICE
+            else:
+                price = 0.0 if self.cost_reads_reading else self.cost.evaluate(values)
             acting = None if self.gate_reads_reading else self.gate.would_act(values, moment)
             static_cap = None if self.cap_reads_reading else self._cap(values)
         except RuleEvaluationError as exc:

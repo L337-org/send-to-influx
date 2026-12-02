@@ -350,6 +350,23 @@ class TestRecoveringKnownValues:
         )
         assert all("within two standard errors" in rung["no_suggestion"] for rung in rungs)
 
+    @pytest.mark.parametrize("seed", [1, 2, 3, 4])
+    def test_rungs_the_fit_cannot_tell_apart_are_named_and_not_out_of_order(self, seed):
+        """Far and near add the same, as two identical heaters do, but the ladder puts them at
+        500 and 750: the history cannot support either order, so each names the other rather
+        than whichever way the noise fell being reported as the ladder being wrong."""
+        rungs = self._fit_far_and_near(
+            {"far": 1.0, "near": 1.0}, [(0, {}), (500, {"far"}), (750, {"near"}), (1000, {"far", "near"})], seed=seed
+        )
+        assert [rung.get("indistinguishable_from") for rung in rungs] == [None, [2], [1], None]
+        assert [rung["order_differs"] for rung in rungs] == [False, False, False, False]
+
+    def test_rungs_that_differ_are_not_named(self):
+        rungs = self._fit_far_and_near(
+            {"far": 2.0, "near": 1.0}, [(0, {}), (500, {"far"}), (750, {"near"}), (1000, {"far", "near"})]
+        )
+        assert not any("indistinguishable_from" in rung for rung in rungs)
+
     def _fit_far_and_near(self, gains, ladder, seed=1):
         truth = PlantModel(constant=0.0, self_rate=-0.2, devices=gains, inputs={})
         samples = simulate(

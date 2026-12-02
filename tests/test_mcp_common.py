@@ -418,6 +418,8 @@ class TestForecastsAreReadable:
             meaning = handler.MCP_FIELD_METADATA["temperature_2m_forecast_3h"]
             assert meaning["unit"] == "\u00b0C" and meaning["kind"] == "gauge"
             assert "at least 3 hours before" in meaning["description"]
+            # Listed as a source of its own, it reads like one a control could name.
+            assert "A control input names source 'openmeteo'" in handler.MCP_DESCRIPTION
         finally:
             for _, handler in handlers:
                 close_session(handler.session)

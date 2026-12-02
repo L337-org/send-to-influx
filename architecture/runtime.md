@@ -434,7 +434,10 @@ plant", has the formula and what each value means; the MCP tool is `fit_control_
   `evidence`, and dividing by the noise between them suggests levels anywhere. Information only;
   nothing applies it. Rejected: leaving the arithmetic to each client, which would each have to
   rediscover the scaling and the evidence rule; and a field in InfluxDB, since a fit is asked for,
-  not run.
+  not run. **Every pair of rungs is tested the same way** (`indistinguishable_from`), with the
+  difference of their outputs as the weights, and a pair it cannot tell apart is exempt from
+  `order_differs`: otherwise two identical heaters at different levels are reported out of order
+  about half the time, whichever way the noise fell.
 - **Least squares by Householder QR in pure Python.** The reading and the constant are nearly
   collinear on a plant held near its setpoint, and the normal equations square the condition
   number that makes them so. No numpy: it is a compiled dependency, and the `.deb` is one

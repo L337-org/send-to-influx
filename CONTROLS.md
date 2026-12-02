@@ -1309,7 +1309,8 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
 * **`rungs`**, one per stage in declared order: its `level`, its devices' combined effect on the
   `rate`, and the level that rate suggests - `suggested_level`, with `order_differs` where the
   stage is declared below another that it measures above, or the other way about - or
-  `no_suggestion` saying why there is none.
+  `no_suggestion` saying why there is none; and `indistinguishable_from`, the positions in
+  `output.stages` of any stage whose rate is within two standard errors of its own.
 * **`samples`**, **`skipped`**, **`inputs`**: how many steps were fitted and held out, why
   others were left out, and what each fitted input read.
 * **`apply_with`**: `save_control`, where `controls.mcp_write` offers it.
@@ -1335,6 +1336,10 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
   has one level, or a device on its lowest or highest stage has no evidence, or the rates of those
   two differ by no more than two standard errors, since a scale that is mostly noise suggests
   levels anywhere. Nothing is changed: edit the ladder if you agree.
+* **Stages listed in each other's `indistinguishable_from`** do the same as far as the history
+  can tell, such as two identical heaters each on alone. Neither is marked `order_differs`
+  against the other, since the fit cannot order them, and different levels for them rest on
+  nothing it measured. Declared at one level, only the earliest of them runs.
 * **Plants change with the seasons.** Fit again from recent history rather than trusting last
   winter's numbers in summer.
 
@@ -1436,13 +1441,13 @@ devices:
 | Key | Required | What it is |
 | --- | --- | --- |
 | `lower`, `upper` | at least one | rules on the reading, worked out at every future step with that step's inputs: the plan keeps the reading at or above `lower` and at or below `upper` wherever the plant can |
-| `cost` | no | a rule worked out at every future step: the cost of drawing one unit of power for an hour. A price, a carbon intensity, a cheap window written with the clock, a negative figure for spare solar, or any mix. Absent is zero |
+| `cost` | no | a rule worked out at every future step: the cost of drawing one unit of power for an hour. A price, a carbon intensity, a cheap window written with the clock, a negative figure for spare solar, or any mix. Absent, every step costs 1, so the plan keeps the limits drawing least |
 | `step_minutes` | no | how long each planned step is; 15 where absent, and no shorter than `output.cycle_seconds` |
 | `horizon_hours` | where nothing is forecast | a cap on how far ahead to plan, at least two steps; required only where the plan reads no input this installation forecasts |
 
-**Each device needs a `power`**, in whatever unit `cost` prices: a number for a switched device,
-its draw when on, and for a driven one a table of the values it is set to and what it draws at
-each, such as `{0: 0, 50: 0.018, 100: 0.04}`, read in a straight line between them. A rung's
+**Each device needs a `power`**, in whatever unit `cost` prices, and without a `cost` what the plan
+keeps to a minimum: a number for a switched device, its draw when on, and for a driven one a table
+of the values it is set to and what it draws at each, such as `{0: 0, 50: 0.018, 100: 0.04}`, read in a straight line between them. A rung's
 draw, and the draw of the state the devices are left in while the control may not act, is the
 sum of its devices'. A value outside a driven device's table is refused rather than guessed.
 
@@ -1521,6 +1526,26 @@ Every input the plan reads at a future step - the model's inputs, and what `lowe
 * **its `fallback`**, for any other input. A signal seen now, such as a car charging, so counts for
   the step it was seen in and no further.
 
+An input the plan reads ahead with none of the three is refused when the control is saved, and
+that includes one only the gate reads. A heater that also runs while a car charges, because the
+tariff is cheap then, plans with the charging signal as seen now and as not charging after it:
+
+```yaml
+inputs:
+  charging:
+    source: zappi
+    field: che
+    difference: true
+    fallback: 0            # needed: there is no forecast of it, and also_when is read ahead
+active_period:
+  from: "23:30"
+  to: "05:30"
+  end_state: unenergised
+  also_when: charging > 0
+plan:
+  lower: if(time >= 30 and time < 390, floor, 0)
+```
+
 An input with `difference: true` whose field is forecast takes the forecast's change over the
 source's collection `interval`, which is how far apart its own points are. The input `pid.input`
 names is neither: the plan predicts it.
@@ -1529,9 +1554,8 @@ A slot the collector missed, from a failed fetch, is taken from a longer lead ti
 it, or where none does, read across between the slots either side, so a missed fetch or two does
 not cost the plan. A longer outage leaves no plan until the forecasts are stored again.
 
-The first step is the present, and takes this cycle's readings. An input read ahead with none of
-the three is refused when the control is saved. Nothing is fetched: a plan is made only from what
-is stored, so everything it was made from is in the history.
+The first step is the present, and takes this cycle's readings. Nothing is fetched: a plan is
+made only from what is stored, so everything it was made from is in the history.
 
 **How far ahead it plans** is as far as those forecasts reach: the soonest end among the forecast
 inputs it reads, from what is stored rather than what is configured. Collect a lead time as long

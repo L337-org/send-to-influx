@@ -647,6 +647,18 @@ class TestTheRungs:
         options = whole(outlook.plan.steps[0].step.options)
         assert [option.power for option in options] == pytest.approx([0.0, 1.02, 1.04])
 
+    def test_without_a_cost_it_keeps_the_limits_drawing_least(self):
+        """Outside at 7, the floor of 8 needs three quarters of the far heater. With every plan
+        that keeps the floor tied at no cost, the first option tried used to win: whole rung 1,
+        drawing more than the mix below it that does the job."""
+        document = heating(plan={"lower": "floor"})
+        outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast(value=7.0))
+        assert outlook.plan.excursion == pytest.approx(0.0, abs=1e-6)
+        assert {planned.option.rung for planned in outlook.plan.steps[2:]} == {0.75}
+        priced = heating(plan={"lower": "floor", "cost": "1"})
+        same = Lookahead(priced).outlook(READING, BINDINGS, NOW, outside_forecast(value=7.0))
+        assert [p.option.rung for p in outlook.plan.steps] == [p.option.rung for p in same.plan.steps]
+
     def test_a_device_with_no_power_is_no_plan(self):
         document = heating()
         del document["devices"]["near"]["power"]
