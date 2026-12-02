@@ -429,6 +429,14 @@ octopus:
   # half-hour, in the octopus_rates measurement, for a control to plan against. A tariff that
   # publishes none gets a warning, and nothing is written.
   # rates_ahead: true
+  # Optional: also record the smart-charging dispatches Octopus plans and completes for your
+  # account's devices (a car on Intelligent Octopus Go, a battery), read with the API key above:
+  # the latest plan in octopus_planned_dispatches, every revision of it in
+  # octopus_planned_dispatch_revisions, and the completed ones in octopus_completed_dispatches.
+  # Octopus revises a plan about every half-hour, so lower interval to between 300 and 900
+  # seconds when this is on; a completed dispatch leaves Octopus's API about 12 hours after it
+  # ends, so a longer gap loses it.
+  # charging_slots: true
 
 # Nuki smart lock settings (lock + door sensor state, via the shared MQTT broker above)
 nuki:

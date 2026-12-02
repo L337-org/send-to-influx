@@ -586,6 +586,16 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   `stored_forecasts()` reads it under the live field's name from the forecast measurement
   (`history_points(..., ahead=True)`), up to `_PUBLISHED_READ_HOURS` ahead. Zero sorts first, so
   it is taken before any forecast, and the step records `published` rather than `forecast 0h`.
+  **A field of a side measurement written ahead** (`SideMeasurement.ahead_hours`, Octopus's
+  current plan of dispatches) is read the same way, from its own measurement: `forecast_of()` and
+  `history_points()` both ask `side_input_of()`.
+- **A side measurement written ahead is read for now at or before now** (`handler_points()`,
+  `build_latest_query(..., before=)`), never as its newest point, which is a day ahead. **Its age is
+  how far its newest point falls short of the horizon** (`_written_ahead_age()`), because each
+  collection writes it to `ahead_hours` ahead and the point for now was written before now: its
+  own timestamp says nothing about when. Overstated by less than one step. Never fetched live, as
+  a forecast is not. `SideMeasurement.max_age` replaces the source's `DEFAULT_MAX_AGE` where the
+  input names none (`input_max_age()`).
 - **A driven device's draw is read off its own table, never extrapolated** (`draw()`): a value
   outside the table is a `PlanningError`, because a guessed draw would be a guessed cost.
 - **With no `plan.cost` every step is priced at `NO_COST_PRICE` rather than 0** (`Lookahead._step()`),

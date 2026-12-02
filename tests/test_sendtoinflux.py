@@ -3062,3 +3062,54 @@ class TestCollectingAForecast:
         assert blobs[1]["source"] == "openmeteo forecast"
         assert blobs[1]["data"] == [{"time": 1795546800, "data": {"temperature_2m_forecast_3h": 8.4}}]
         handler.send_forecast.assert_not_called()
+
+
+class TestCollectingSidePoints:
+    """Side measurements are written after the reading, and a failure of them is never the source's."""
+
+    def _handler(self, points=None, fails=None):
+        handler = MagicMock()
+        handler.worker_label = "octopus"
+        if fails is not None:
+            handler.get_side_points.side_effect = fails
+        else:
+            handler.get_side_points.return_value = points or []
+        return handler
+
+    def test_points_are_handed_to_the_writer(self):
+        points = [("octopus_completed_dispatches,source=octopus_energy ", 1, {"delta_kwh": -1.0})]
+        handler = self._handler(points)
+        sendtoinflux.collect_side_points(SimpleNamespace(print=False), handler)
+        handler.send_side_points.assert_called_once_with(points)
+
+    def test_printed_with_each_point_s_measurement(self, capsys):
+        handler = self._handler([("octopus_completed_dispatches,source=octopus_energy ", 1, {"delta_kwh": -1.0})])
+        sendtoinflux.collect_side_points(SimpleNamespace(print=True), handler)
+        printed = json.loads(capsys.readouterr().out)
+        assert printed["source"] == "octopus side measurements"
+        assert printed["data"] == [
+            {"measurement": "octopus_completed_dispatches", "time": 1, "data": {"delta_kwh": -1.0}}
+        ]
+        handler.send_side_points.assert_not_called()
+
+    def test_a_failure_is_said_once_and_not_raised(self, caplog):
+        from toinflux.exceptions import SourceConnectionError
+
+        handler = self._handler(fails=SourceConnectionError("Octopus is down"))
+        with caplog.at_level(logging.WARNING):
+            sendtoinflux.collect_side_points(SimpleNamespace(print=False), handler)
+            sendtoinflux.collect_side_points(SimpleNamespace(print=False), handler)
+        said = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert said == ["Could not collect the side measurements for 'octopus': Octopus is down"]
+        handler.send_side_points.assert_not_called()
+        sendtoinflux._SIDE_PROBLEMS.cleared("octopus", "reset")
+
+    def test_collecting_a_source_collects_them_after_the_reading(self):
+        handler = self._handler()
+        handler.source_settings = {"interval": 300}
+        order = []
+        handler.send_data.side_effect = lambda *a, **k: order.append("reading")
+        handler.get_side_points.side_effect = lambda: order.append("side") or []
+        handler.get_forecast.return_value = []
+        sendtoinflux.collect_source_data("octopus", SimpleNamespace(print=False), handler)
+        assert order == ["reading", "side"]

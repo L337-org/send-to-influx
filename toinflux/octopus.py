@@ -9,7 +9,7 @@ import math
 import time
 import requests
 from datetime import datetime, timezone
-from toinflux.influx import DataHandler
+from toinflux.influx import DataHandler, SideMeasurement, escape_key_or_tag_value, rfc3339
 from toinflux.exceptions import SourceConnectionError
 from toinflux.general import RepeatingProblem, render_external, render_values
 
@@ -45,6 +45,132 @@ RATE_SLOT_SECONDS = 1800
 #: keeps an open-ended period from being stored without limit.
 RATES_AHEAD_HOURS = 48
 
+#: The settings key that switches collecting the smart-charging dispatches on.
+DISPATCHES_KEY = "charging_slots"
+
+#: How far ahead each collection writes the current plan, in hours. A plan runs to the ready
+#: time, the next morning, so this covers one with room to spare; a slot past it extends that
+#: collection's write to cover it.
+PLAN_AHEAD_HOURS = 24
+
+#: How old a control's reading of the current plan may be, in seconds, where its input says
+#: nothing: Octopus revises the plan about every half-hour, so two missed collections at the
+#: default interval leave it stale, where the source's own default suits consumption a day behind.
+PLAN_MAX_AGE = 7200
+
+#: How long a Kraken token is used where its payload carries no ``exp``, in seconds. The schema
+#: describes the payload only as the token's JWT body, so ``exp`` is used where present and this
+#: otherwise; a token refused before then is dropped and a new one fetched at the next use.
+TOKEN_FALLBACK_SECONDS = 30 * 60
+
+#: Seconds before a token's ``exp`` that it stops being used, so a request is not sent with one
+#: about to expire in flight.
+TOKEN_MARGIN_SECONDS = 300
+
+PLANNED_HEADER = "octopus_planned_dispatches,source=octopus_energy "
+REVISIONS_MEASUREMENT = "octopus_planned_dispatch_revisions"
+COMPLETED_HEADER = "octopus_completed_dispatches,source=octopus_energy "
+
+#: Fields, with Octopus's own names and signs.
+PLANNED_ENERGY_FIELD = "energy_added_kwh"
+PLANNED_COUNT_FIELD = "dispatches"
+COMPLETED_ENERGY_FIELD = "delta_kwh"
+
+_PLANNED_QUERY = "query($d: String!) { flexPlannedDispatches(deviceId: $d) { start end type energyAddedKwh } }"
+_COMPLETED_QUERY = "query($a: String!) { completedDispatches(accountNumber: $a) { start end delta } }"
+_DEVICES_QUERY = "query($a: String!) { devices(accountNumber: $a) { id } }"
+
+#: What a control reads, and what the MCP layer describes. The plan's revisions are not
+#: readable by a control: each is a series of its own, under its ``issued`` tag.
+DISPATCH_MEASUREMENTS = (
+    SideMeasurement(
+        key="planned_dispatches",
+        header=PLANNED_HEADER,
+        setting=DISPATCHES_KEY,
+        description=(
+            "Octopus's latest plan of smart-charging dispatches (car, battery or other device "
+            "Octopus controls), one point per half-hour from the half-hour collected in to "
+            f"{PLAN_AHEAD_HOURS} hours ahead, 0 where nothing is planned. Rewritten on every "
+            "collection, so a past half-hour holds the last plan seen during it, and the newest "
+            "points are in the future. A plan is not a promise: compare with "
+            "octopus_completed_dispatches. A control input names source 'octopus' with the field."
+        ),
+        fields={
+            PLANNED_ENERGY_FIELD: {
+                "unit": "kWh",
+                "kind": "interval",
+                "description": (
+                    "Energy the latest plan has drawn in this half-hour, summed over devices, with "
+                    "Octopus's sign: import is negative, so a planned charge reads below 0. Each "
+                    "dispatch's energyAddedKwh is split equally across the half-hours it touches."
+                ),
+            },
+            PLANNED_COUNT_FIELD: {
+                "kind": "gauge",
+                "description": "Planned dispatches touching this half-hour, over all devices; 0 means none planned.",
+            },
+        },
+        inputs=(PLANNED_ENERGY_FIELD, PLANNED_COUNT_FIELD),
+        ahead_hours=PLAN_AHEAD_HOURS,
+        future=True,
+        max_age=PLAN_MAX_AGE,
+    ),
+    SideMeasurement(
+        key="planned_dispatch_revisions",
+        header=f"{REVISIONS_MEASUREMENT},source=octopus_energy ",
+        setting=DISPATCHES_KEY,
+        description=(
+            "Every revision of each device's plan of smart-charging dispatches, written when a "
+            "collection first sees it, each under an `issued` tag so revisions do not replace "
+            "each other. One point per half-hour a planned dispatch touches, stamped at its start, "
+            "and one at the issue time counting the dispatches. Every point carries issued_at, "
+            "so rows from different revisions of the same half-hour can be told apart."
+        ),
+        fields={
+            PLANNED_ENERGY_FIELD: {
+                "unit": "kWh",
+                "kind": "interval",
+                "description": (
+                    "The dispatch's energyAddedKwh split equally across the half-hours it touches; "
+                    "import is negative, as Octopus gives it."
+                ),
+            },
+            "type": {"kind": "state", "description": "Octopus's type of the dispatch: SMART, BOOST or TEST."},
+            "slots": {
+                "kind": "gauge",
+                "description": "On the point at the issue time: how many dispatches the revision plans; 0 for none.",
+            },
+            "issued_at": {
+                "unit": "s",
+                "kind": "state",
+                "description": "Unix time the revision was first seen, the same as its issued tag.",
+            },
+        },
+        future=True,
+    ),
+    SideMeasurement(
+        key="completed_dispatches",
+        header=COMPLETED_HEADER,
+        setting=DISPATCHES_KEY,
+        description=(
+            "Smart-charging dispatches Octopus completed, as it reports them: one point per "
+            "dispatch, stamped at its start, rewritten while Octopus revises it, so it holds the "
+            "latest value seen. Octopus lists one about an hour after it ends and drops it about "
+            "12 hours later, so a collection gap longer than that loses it. A control input names "
+            "source 'octopus' with the field."
+        ),
+        fields={
+            COMPLETED_ENERGY_FIELD: {
+                "unit": "kWh",
+                "kind": "interval",
+                "description": "Energy over the dispatch, as Octopus's delta: import is negative.",
+            },
+            "duration_s": {"unit": "s", "kind": "gauge", "description": "From the dispatch's start to its end."},
+        },
+        inputs=(COMPLETED_ENERGY_FIELD, "duration_s"),
+    ),
+)
+
 #: The most periods one request may return. Octopus pages its answer; a full 48 hours of
 #: half-hours is 96, so a second page means an answer this does not understand.
 RATES_PAGE_SIZE = 1500
@@ -61,6 +187,8 @@ class Octopus(DataHandler):
         FORECAST_HEADER (str): the rates ahead go to ``octopus_rates``, beside ``octopus``.
         PUBLISHED_FIELDS (tuple): the unit rate, which Octopus publishes ahead.
         PUBLISHED_SETTING (str): ``rates_ahead`` switches collecting it on.
+        SIDE_MEASUREMENTS (tuple): the smart-charging dispatches, switched on by
+            ``charging_slots``: the current plan, its revisions, and the completed dispatches.
         MCP_DESCRIPTION (str): what this source advertises to an MCP client.
         MCP_LIVE_STATE (bool): False - readings arrive up to 24 h late, so a live API call is
             no fresher than InfluxDB and current-state reads the latest recorded point instead.
@@ -92,6 +220,7 @@ class Octopus(DataHandler):
     FORECAST_HEADER = "octopus_rates,source=octopus_energy "
     PUBLISHED_FIELDS = (RATE_FIELD,)
     PUBLISHED_SETTING = RATES_AHEAD_KEY
+    SIDE_MEASUREMENTS = DISPATCH_MEASUREMENTS
 
     MCP_DESCRIPTION = "Octopus Energy smart meter: latest electricity/gas consumption and unit rate."
     # ~24 h delayed, so a live API read is no fresher than InfluxDB - current-state
@@ -130,6 +259,15 @@ class Octopus(DataHandler):
         self._tariff_origin = None
         self._tariff_found_at = None
         self._tariff_problems = RepeatingProblem()
+        self._token = None
+        self._token_until = 0.0
+        self._account = None
+        self._dispatch_problems = RepeatingProblem()
+        # Each device's plan as last written, so an unchanged plan is not written again; and
+        # how far ahead the current plan was last written, so a revision that ends sooner
+        # overwrites the half-hours the previous one planned past its end.
+        self._plans = {}
+        self._plan_written_to = None
 
     def tariff(self):
         """Return the electricity tariff to read rates for, looking it up from the account.
@@ -221,15 +359,12 @@ class Octopus(DataHandler):
             SourceConnectionError: the API could not be reached or refused, or no account holds
                 exactly one active import tariff for the MPAN now
         """
-        token = self._graphql(
-            "mutation($key: String!) { obtainKrakenToken(input: {APIKey: $key}) { token } }",
-            {"key": self.source_settings["api_key"]},
-            "getting a token from the account key",
-        )["obtainKrakenToken"]["token"]
+        token = self._kraken_token()
         viewer = self._graphql("{ viewer { accounts { number } } }", {}, "listing the accounts", token)["viewer"]
         mpan = str(self.source_settings["mpan"])
         now = time.time()
         found = set()
+        holding = set()
         for account in viewer["accounts"]:
             agreements = self._graphql(
                 _AGREEMENTS_QUERY, {"number": account["number"]}, "reading the account's agreements", token
@@ -239,15 +374,46 @@ class Octopus(DataHandler):
                 tariff = agreement.get("tariff") or {}
                 if str(point.get("mpan")) != mpan or point.get("direction") not in (None, "IMPORT"):
                     continue
+                holding.add(account["number"])
                 if not _covers(agreement, now) or not tariff.get("productCode") or not tariff.get("tariffCode"):
                     continue
                 found.add((tariff["productCode"], tariff["tariffCode"]))
+        # The account the dispatches are read from: the one holding the MPAN, or the only one.
+        # Kept apart from the tariff, so a tariff that cannot be settled does not cost them.
+        accounts = holding or {account["number"] for account in viewer["accounts"]}
+        self._account = accounts.pop() if len(accounts) == 1 else None
         if len(found) != 1:
             raise SourceConnectionError(
                 f"the account has {len(found)} active import tariffs for the configured MPAN, not one"
                 + (f": {render_values(sorted(code for _, code in found))}" if found else "")
             )
         return found.pop()
+
+    def _kraken_token(self):
+        """Return a Kraken token for the account key, fetching one where none is held or it is due to expire.
+
+        Neither the key nor the token is ever put in a message.
+
+        Returns:
+            str: the token, for the ``Authorization`` header
+
+        Raises:
+            SourceConnectionError: the token could not be had
+        """
+        if self._token is not None and time.time() < self._token_until:
+            return self._token
+        answer = self._graphql(
+            "mutation($key: String!) { obtainKrakenToken(input: {APIKey: $key}) { token payload } }",
+            {"key": self.source_settings["api_key"]},
+            "getting a token from the account key",
+        )["obtainKrakenToken"]
+        expires = (answer.get("payload") or {}).get("exp") if isinstance(answer.get("payload"), dict) else None
+        if isinstance(expires, (int, float)) and not isinstance(expires, bool) and math.isfinite(expires):
+            until = expires - TOKEN_MARGIN_SECONDS
+        else:
+            until = time.time() + TOKEN_FALLBACK_SECONDS
+        self._token, self._token_until = answer["token"], until
+        return self._token
 
     def _graphql(self, query, variables, doing, token=None):
         """Run one GraphQL query and return its ``data``.
@@ -276,10 +442,15 @@ class Octopus(DataHandler):
             response.raise_for_status()
             answer = response.json()
         except (requests.exceptions.RequestException, ValueError) as e:
+            if token is not None:
+                # A refused token looks like any other failure, so none is trusted after one.
+                self._token = None
             raise SourceConnectionError(f"{doing} failed: {render_external(e)}") from e
         errors = answer.get("errors") if isinstance(answer, dict) else None
         data = answer.get("data") if isinstance(answer, dict) else None
         if errors or not isinstance(data, dict):
+            if token is not None:
+                self._token = None
             described = [_graphql_error(error) for error in errors] if isinstance(errors, list) else errors
             raise SourceConnectionError(f"{doing} failed: Octopus answered {render_external(described or answer)}")
         return data
@@ -515,6 +686,326 @@ class Octopus(DataHandler):
             # Nothing invented in its place: a tariff can have no rates on the public endpoint.
             raise SourceConnectionError(f"Octopus publishes no {asked} from {_utc(start)}")
         return _half_hours(periods, start, end, where)
+
+    def get_side_points(self):
+        """Get the smart-charging dispatches: the plan, its revisions, and the completed ones.
+
+        Read through the account's GraphQL API with the token the tariff lookup uses, from the
+        account the lookup found. The plan and the completed dispatches are separate requests
+        and fail separately: each failure, including Octopus's frequent transient errors, is
+        logged once per outage at WARNING and costs only its own points, so the completed
+        dispatches, which leave the API about 12 hours after they end, are not lost to a
+        failing plan. Knows nothing of any tariff's rules: what Octopus gives is stored.
+
+        Returns:
+            list: ``(header, timestamp, fields)`` triples for whichever succeeded. Empty when
+                ``charging_slots`` is off
+        """
+        if not self.side_measurements_for(self.source_settings):
+            return []
+        now = time.time()
+        points = []
+        for key, what, fetch in (
+            ("plan", "the planned dispatches", self._plan_points),
+            ("completed", "the completed dispatches", self._completed_points),
+        ):
+            try:
+                points += fetch(now)
+            except SourceConnectionError as e:
+                # Tolerated by design - see the docstring - so it is logged rather than raised.
+                self._dispatch_problems.report(
+                    key,
+                    logging.WARNING,
+                    "Could not collect %s for '%s': %s",
+                    what,
+                    self.worker_label,
+                    e,
+                    # The error's text can carry a moving detail; the failing part is the problem.
+                    identity=key,
+                )
+            else:
+                self._dispatch_problems.cleared(key, "Collecting %s for '%s' again", what, self.worker_label)
+        return points
+
+    def _dispatch_account(self):
+        """Return the account the dispatches are read from.
+
+        Returns:
+            str: the account number
+
+        Raises:
+            SourceConnectionError: the account lookup has not found one account for the MPAN
+        """
+        self.tariff()
+        if self._account is None:
+            raise SourceConnectionError(
+                "the account to read dispatches from is not known: looking up the accounts failed, or "
+                "found none or several holding the configured MPAN"
+            )
+        return self._account
+
+    def _plan_points(self, now):
+        """Read every device's planned dispatches, and return the current plan and any revision.
+
+        Every device's plan is read before anything is returned, so a device that fails leaves
+        the current plan unwritten rather than written without it.
+
+        Args:
+            now (float): unix seconds
+
+        Returns:
+            list: ``(header, timestamp, fields)`` triples
+
+        Raises:
+            SourceConnectionError: a request failed, or a dispatch is not one this understands
+        """
+        account = self._dispatch_account()
+        token = self._kraken_token()
+        devices = self._graphql(_DEVICES_QUERY, {"a": account}, "listing the account's devices", token)["devices"]
+        if not isinstance(devices, list):
+            raise SourceConnectionError(f"Octopus answered the devices without a list: {render_external(devices):.200}")
+        plans = {}
+        for device in devices:
+            device_id = device.get("id") if isinstance(device, dict) else None
+            if not isinstance(device_id, str) or not device_id:
+                raise SourceConnectionError(f"Octopus answered a device with no id: {render_external(device):.200}")
+            answer = self._graphql(
+                _PLANNED_QUERY, {"d": device_id}, f"reading the planned dispatches of device {device_id!r}", token
+            )["flexPlannedDispatches"]
+            plans[device_id] = _planned(answer, device_id)
+        points = []
+        issued = int(now)
+        for device_id, plan in plans.items():
+            if self._plans.get(device_id) != plan:
+                points += _revision_points(device_id, plan, issued)
+        current, end = self._current_plan(plans, now)
+        points += current
+        # Only once every point is built, so a failure above leaves both to be tried again.
+        self._plans = plans
+        self._plan_written_to = end
+        return points
+
+    def _current_plan(self, plans, now):
+        """Write every device's plan as one series, from the current half-hour to the horizon.
+
+        Every half-hour is written, 0 where nothing is planned, so a dispatch a revision drops
+        is overwritten rather than left standing; and as far as the last plan was written, so
+        one that ends sooner overwrites the half-hours the previous one planned past its end.
+
+        Args:
+            plans (dict): device -> plan, from :func:`_planned`
+            now (float): unix seconds
+
+        Returns:
+            tuple: ``(points, the last half-hour written)``
+        """
+        start = int(now // RATE_SLOT_SECONDS) * RATE_SLOT_SECONDS
+        end = int((now + PLAN_AHEAD_HOURS * 3600) // RATE_SLOT_SECONDS) * RATE_SLOT_SECONDS
+        dispatches = [dispatch for plan in plans.values() for dispatch in plan]
+        for _, ends, _, _ in dispatches:
+            end = max(end, _slot_after(ends) - RATE_SLOT_SECONDS)
+        if self._plan_written_to is not None:
+            end = max(end, self._plan_written_to)
+        current = {
+            slot: {PLANNED_ENERGY_FIELD: 0.0, PLANNED_COUNT_FIELD: 0}
+            for slot in range(start, end + 1, RATE_SLOT_SECONDS)
+        }
+        for begins, ends, _, energy in dispatches:
+            for slot, share in _shares(begins, ends, energy):
+                if slot in current:
+                    current[slot][PLANNED_COUNT_FIELD] += 1
+                    current[slot][PLANNED_ENERGY_FIELD] += share or 0.0
+        return [(PLANNED_HEADER, slot, fields) for slot, fields in sorted(current.items())], end
+
+    def _completed_points(self, now):
+        """Read the completed dispatches, one point per dispatch at its start.
+
+        Args:
+            now (float): unix seconds, unused: each point is stamped at its dispatch's start
+
+        Returns:
+            list: ``(header, timestamp, fields)`` triples
+
+        Raises:
+            SourceConnectionError: the request failed, or a dispatch is not one this understands
+        """
+        account = self._dispatch_account()
+        answer = self._graphql(
+            _COMPLETED_QUERY, {"a": account}, "reading the completed dispatches", self._kraken_token()
+        )["completedDispatches"]
+        if not isinstance(answer, list):
+            raise SourceConnectionError(
+                f"Octopus answered the completed dispatches without a list: {render_external(answer):.200}"
+            )
+        points = []
+        for dispatch in answer:
+            begins, ends = _dispatch_times(dispatch, "a completed dispatch")
+            fields = {"duration_s": ends - begins}
+            delta = _kwh(dispatch.get("delta"), "a completed dispatch's delta", dispatch)
+            if delta is not None:
+                fields[COMPLETED_ENERGY_FIELD] = delta
+            points.append((COMPLETED_HEADER, begins, fields))
+        return points
+
+
+def _planned(answer, device_id):
+    """Read one device's planned dispatches into a comparable plan.
+
+    Args:
+        answer (object): the answer's ``flexPlannedDispatches``
+        device_id (str): the device, for the message
+
+    Returns:
+        tuple: ``(start, end, type, energy or None)`` per dispatch, sorted, so two answers
+            planning the same dispatches compare equal however Octopus orders them
+
+    Raises:
+        SourceConnectionError: the answer is not a list of dispatches this understands
+    """
+    if not isinstance(answer, list):
+        raise SourceConnectionError(
+            f"Octopus answered the planned dispatches of device {device_id!r} without a list: "
+            f"{render_external(answer):.200}"
+        )
+    plan = []
+    for dispatch in answer:
+        begins, ends = _dispatch_times(dispatch, f"a planned dispatch of device {device_id!r}")
+        kind = dispatch.get("type")
+        if not isinstance(kind, str):
+            raise SourceConnectionError(
+                f"Octopus answered a planned dispatch of device {device_id!r} with no type: "
+                f"{render_external(dispatch):.200}"
+            )
+        energy = _kwh(dispatch.get("energyAddedKwh"), f"a planned dispatch of device {device_id!r}", dispatch)
+        plan.append((begins, ends, kind, energy))
+    return tuple(sorted(plan, key=lambda one: (one[0], one[1], one[2], -1 if one[3] is None else one[3])))
+
+
+def _revision_points(device_id, plan, issued):
+    """Write one revision of a device's plan, under its own ``issued`` tag.
+
+    Args:
+        device_id (str): the device, its ``device`` tag
+        plan (tuple): from :func:`_planned`
+        issued (int): unix seconds the revision was first seen
+
+    Returns:
+        list: ``(header, timestamp, fields)`` triples: one at the issue time counting the
+            dispatches, and one per half-hour a dispatch touches
+    """
+    header = (
+        f"{REVISIONS_MEASUREMENT},source=octopus_energy,device={escape_key_or_tag_value(device_id)},"
+        f"issued={escape_key_or_tag_value(rfc3339(issued))} "
+    )
+    slots = {}
+    for begins, ends, kind, energy in plan:
+        for slot, share in _shares(begins, ends, energy):
+            held = slots.setdefault(slot, {"types": set(), "energy": None})
+            held["types"].add(kind)
+            if share is not None:
+                held["energy"] = (held["energy"] or 0.0) + share
+    points = [(header, issued, {"slots": len(plan), "issued_at": issued})]
+    for slot, held in sorted(slots.items()):
+        # Two dispatches in one half-hour, which Octopus has not been seen to plan, keep both
+        # types rather than one chosen.
+        fields = {"type": ",".join(sorted(held["types"])), "issued_at": issued}
+        if held["energy"] is not None:
+            fields[PLANNED_ENERGY_FIELD] = held["energy"]
+        points.append((header, slot, fields))
+    return points
+
+
+def _slot_after(seconds):
+    """Return the first half-hour boundary at or after a moment.
+
+    Args:
+        seconds (int): unix seconds
+
+    Returns:
+        int: unix seconds
+    """
+    return -(-seconds // RATE_SLOT_SECONDS) * RATE_SLOT_SECONDS
+
+
+def _shares(begins, ends, energy):
+    """Split a dispatch's energy equally across the half-hours it touches.
+
+    Equally rather than by overlap. In five days of recorded plans, every dispatch started on a
+    half-hour, one longer than a half-hour carried -3.889 kWh for each half-hour it covered, and
+    one of a half-hour or less carried its own smaller figure, so an equal split gives each
+    half-hour what Octopus planned for it. A dispatch starting inside a half-hour was never seen.
+
+    Args:
+        begins (int): the dispatch's start, unix seconds
+        ends (int): its end, unix seconds
+        energy (float or None): its energy, or None where Octopus gave none
+
+    Returns:
+        list: ``(half-hour start, share or None)`` pairs
+    """
+    first = begins // RATE_SLOT_SECONDS * RATE_SLOT_SECONDS
+    slots = list(range(first, max(_slot_after(ends), first + RATE_SLOT_SECONDS), RATE_SLOT_SECONDS))
+    return [(slot, None if energy is None else energy / len(slots)) for slot in slots]
+
+
+def _dispatch_times(dispatch, what):
+    """Read a dispatch's start and end.
+
+    Args:
+        dispatch (object): one dispatch from an answer
+        what (str): what it is, for the message
+
+    Returns:
+        tuple: ``(start, end)``, unix seconds, the end after the start
+
+    Raises:
+        SourceConnectionError: it is not an object with ISO-8601 times, the end after the start
+    """
+    if not isinstance(dispatch, dict):
+        raise SourceConnectionError(f"Octopus answered {what} that is not an object: {render_external(dispatch):.200}")
+    try:
+        begins = Octopus._parse_interval_start(dispatch.get("start"))
+        ends = Octopus._parse_interval_start(dispatch.get("end"))
+    except (TypeError, ValueError, AttributeError) as e:
+        raise SourceConnectionError(
+            f"Octopus answered {what} whose times are not ISO-8601: {render_external(dispatch):.200}"
+        ) from e
+    if begins is None or ends is None or ends <= begins:
+        raise SourceConnectionError(
+            f"Octopus answered {what} without a start before its end: {render_external(dispatch):.200}"
+        )
+    return begins, ends
+
+
+def _kwh(value, what, dispatch):
+    """Read an energy Octopus gives as a GraphQL ``Decimal``.
+
+    Args:
+        value (object): the value, a number or a numeric string, or None
+        what (str): what it is, for the message
+        dispatch (dict): the dispatch it came from, for the message
+
+    Returns:
+        float or None: the energy, or None where Octopus gave none
+
+    Raises:
+        SourceConnectionError: it is neither None nor a finite number
+    """
+    if value is None:
+        return None
+    try:
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError(value)
+        energy = float(value)
+    except ValueError as e:
+        raise SourceConnectionError(
+            f"Octopus answered {what} whose energy is not a number: {render_external(dispatch):.200}"
+        ) from e
+    if not math.isfinite(energy):
+        raise SourceConnectionError(
+            f"Octopus answered {what} whose energy is not a number: {render_external(dispatch):.200}"
+        )
+    return energy
 
 
 def _half_hours(periods, start, end, where):

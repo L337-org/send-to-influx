@@ -123,6 +123,7 @@ def collect_source_data(source, args, data_handler):
     else:
         data_handler.send_data()
     collect_forecast(args, data_handler)
+    collect_side_points(args, data_handler)
     return data_handler.source_settings["interval"]
 
 
@@ -158,6 +159,45 @@ def collect_forecast(args, data_handler) -> None:
         print_source_data(f"{label} forecast", [{"time": timestamp, "data": fields} for timestamp, fields in points])
     else:
         data_handler.send_forecast(points)
+
+
+def collect_side_points(args, data_handler) -> None:
+    """Fetch and write a source's side measurements, after its reading and forecast.
+
+    Tolerated as a forecast failure is, and for the same reason: see ``collect_forecast()``. A
+    source whose side measurements fail in parts reports each itself and returns the rest, so a
+    failure reaching here is one that cost everything.
+
+    Args:
+        args (argparse.Namespace): the parsed command line, for the print switch
+        data_handler (DataHandler): the handler whose side measurements to collect
+    """
+    label = data_handler.worker_label
+    try:
+        points = data_handler.get_side_points()
+    except SourceConnectionError as exc:
+        # Tolerated by design - see the docstring - so it is logged rather than raised.
+        _SIDE_PROBLEMS.report(
+            label, logging.WARNING, "Could not collect the side measurements for '%s': %s", label, exc
+        )
+        return
+    _SIDE_PROBLEMS.cleared(label, "Collecting the side measurements for '%s' again", label)
+    if not points:
+        return
+    if args.print:
+        print_source_data(
+            f"{label} side measurements",
+            [
+                {"measurement": header.split(",", 1)[0], "time": timestamp, "data": fields}
+                for header, timestamp, fields in points
+            ],
+        )
+    else:
+        data_handler.send_side_points(points)
+
+
+#: Side-measurement failures that cost everything, said once per outage, as forecast ones are.
+_SIDE_PROBLEMS = RepeatingProblem()
 
 
 def stream_source_data(source, args, data_handler, should_stop, on_activity=None):

@@ -439,6 +439,18 @@ def measurement_for(source):
     return source_class(source).MCP_MEASUREMENT or source.lower()
 
 
+def side_sources():
+    """Return every source's side measurements, with the source each belongs to.
+
+    What the MCP read layer offers as ``<source>_<key>`` and what the controls check names it
+    from, in one place.
+
+    Returns:
+        list: ``(lowercased source name, SideMeasurement)`` pairs
+    """
+    return [(name.lower(), side) for name, cls in _source_classes().items() for side in cls.SIDE_MEASUREMENTS]
+
+
 def known_sources():
     """Return every source name this build knows about, lowercased.
 
@@ -1156,12 +1168,39 @@ def _validate_source_block(source, settings, is_v2):
     errors.extend(_validate_duration(source, source_cfg, MAX_AGE_KEY))
     errors.extend(_validate_forecast_leads(source, source_cfg))
     errors.extend(_validate_published(source, source_cfg))
+    errors.extend(_validate_side_switches(source, source_cfg))
     try:
         errors.extend(source_class(source).settings_problems(source, source_cfg))
     except ConfigError:
         # An unknown source is reported by the sources check; nothing more to say here.
         pass
     return errors
+
+
+def _validate_side_switches(source, source_cfg):
+    """Return errors for the switches that collect a source's side measurements.
+
+    Read with a strict ``is True``, as ``_validate_published()``'s is, and refused here for the
+    same reason: a quoted ``"true"`` would otherwise leave it off without a word.
+
+    Args:
+        source (str): the source name, for the message
+        source_cfg (dict): that source's settings section
+
+    Returns:
+        list: error strings, empty when each switch is absent or a bool
+    """
+    try:
+        sides = source_class(source).SIDE_MEASUREMENTS
+    except ConfigError:
+        # An unknown source is reported by the sources check; nothing more to say here.
+        return []
+    keys = sorted({side.setting for side in sides})
+    return [
+        f"{source}.{key} must be true or false (got {source_cfg[key]!r})"
+        for key in keys
+        if key in source_cfg and not isinstance(source_cfg[key], bool)
+    ]
 
 
 def _validate_published(source, source_cfg):

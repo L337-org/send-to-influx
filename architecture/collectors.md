@@ -268,6 +268,76 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
   account's `applicableRates` gives its prices but no times, and the agreement's
   `timeOfUseScheme` gives the times but no prices, so pairing them would be a tariff rule in code.
 
+## Side measurements and Octopus's dispatches
+
+**A side measurement** (`SideMeasurement` in `influx.py`, listed in a class's `SIDE_MEASUREMENTS`) is
+data a source writes beside its live measurement that is neither its reading nor a forecast of it,
+switched on by a boolean key of its own, validated strictly by `_validate_side_switches()`.
+`get_side_points()` fetches it after the reading and the forecast, `collect_side_points()` in
+`sendtoinflux.py` tolerates its failure as `collect_forecast()` does, and `send_side_points()` writes
+each point under the header it names, the heartbeat's idiom. Adding one to a source: declare it,
+return its points from `get_side_points()`, and document its fields in UNITS.md under a heading
+naming `<source>_<key>`; `tests/test_field_metadata.py` holds the fields to the same standard as a
+source's, and MCP, validation and the control reads follow from the declaration.
+
+Octopus's `charging_slots` collects three, through the GraphQL API with the token the tariff lookup
+uses, now cached (`_kraken_token()`: until the payload's `exp` less `TOKEN_MARGIN_SECONDS`, or
+`TOKEN_FALLBACK_SECONDS` where it carries none, since the schema calls the payload only the JWT's
+body) and dropped after any failed request made with it.
+
+- **The account** is the one holding the MPAN's agreement, or the only one the key sees, found by
+  `_discover_tariff()` and kept apart from the tariff, so a tariff that cannot be settled does not
+  cost the dispatches. Several accounts and none holding the MPAN is refused, never guessed.
+- **The plan and the completed dispatches fail separately** (`_dispatch_problems`), each once per
+  outage, because a completed dispatch leaves the API about 12 hours after it ends and a failing
+  plan must not lose it. Octopus fails a plan request on about 8% of polls (`KT-CT-4340`, observed
+  over five days in November 2026), always clearing by the next. **Every device's plan is read
+  before anything is written**, so a device that fails leaves the current plan unwritten rather
+  than written without it.
+- **The current plan** (`octopus_planned_dispatches`) is summed over devices, one point per
+  half-hour from the current one to `PLAN_AHEAD_HOURS`, **every half-hour written, 0 where none is
+  planned**, so a dispatch a revision drops is overwritten, and as far as the last plan was written
+  (`_plan_written_to`), so a shorter plan overwrites what a longer one planned past its end. A
+  dispatch's energy is split equally over the half-hours it touches: in five days of recorded plans
+  every dispatch started on a half-hour, one longer than a half-hour carried -3.889 kWh for each
+  half-hour it covered, and a shorter one its own smaller figure. **Energies keep Octopus's sign**,
+  import negative, on the plan as on the completed dispatches, and arrive as strings, the
+  `Decimal` scalar's serialisation (both observed in every recorded answer). `dispatches` counts
+  the dispatches, so a dispatch with no energy still reads as planned, and is the field to test.
+- **Revisions** (`octopus_planned_dispatch_revisions`) are written only when a device's plan differs
+  from the last one this process saw, each under `device` and `issued` tags so none replaces
+  another. A restart writes the first plan again, as a revision. An empty plan is a revision too:
+  one point, at the issue time, `slots=0`.
+- **Completed dispatches** (`octopus_completed_dispatches`) are one point per dispatch at its start,
+  not per half-hour: nothing reads them ahead, and a point per dispatch is what keeps one value per
+  dispatch as Octopus revises it.
+- **`Decimal` fields are taken as a number or a numeric string.** The schema does not say which
+  Octopus sends; every recorded answer sent a string.
+
+**Rejected:**
+
+- Keeping only the latest plan: a plan that is revised, or not followed, would leave no trace, and
+  on both nights observed it was not followed even 30 minutes ahead.
+- Teaching the control's reads to pick the latest revision out of the revisions, so the plan is
+  stored once: new query logic in the control loop for one source's data. The current plan is
+  stored a second time instead, and read as a published series is.
+- Writing a revision on every poll rather than when it changes: about 288 series a day each
+  identical to the one before, for nothing a reader could not get from the first.
+- The revisions' `issued` tag as MCP's instance axis: see `architecture/mcp-server.md`.
+- The deprecated `plannedDispatches`, marked for removal on or after 16 January 2026; and
+  `applicableRates` as a source of slots, which answered the account's rates for the window asked,
+  not a half-hourly schedule.
+- Working out in code whether a half-hour was billed cheap: that is a tariff rule Octopus changes,
+  left to a control's rules.
+
+**Accepted limitations:**
+
+- On an account with several devices, two devices revised at the same poll share an `issued` value,
+  so their revisions are told apart by the `device` tag only, which MCP does not group by.
+- A plan reaching past `PLAN_AHEAD_HOURS` is written to its end, and until a later plan overwrites
+  that point its newest point lies past the horizon, so the age a control reads is understated
+  while it does. Plans run to the next morning, well inside a day.
+
 ## Hue
 
 **Build every bridge request URL through `Hue._api_base()`** (`https://<host>/api/<user>`), shared

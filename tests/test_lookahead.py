@@ -907,6 +907,32 @@ class TestStoredForecasts:
         self.found(document)
         assert all("minute" not in field for field, *_ in reads)
 
+    SLOTS = {"product_code": "AGILE-24-10-01", "tariff_code": "E-1R-AGILE-24-10-01-C", "charging_slots": True}
+
+    def slotted(self, field="dispatches"):
+        document = heating()
+        document["inputs"]["slot"] = {"source": "octopus", "field": field, "fallback": 0}
+        document["plan"]["cost"] = "if(slot > 0, 6.6, 30)"
+        return document
+
+    def test_the_current_plan_of_dispatches_is_read_ahead_as_published_values_are(self, reads):
+        reads.sections["octopus"] = (Octopus, dict(self.SLOTS))
+        found = self.found(self.slotted())
+        assert list(found["slot"][1]) == [PUBLISHED_LEAD]
+        assert [(read, ahead) for read, ahead in zip(reads, reads.ahead) if read[0] == "dispatches"] == [
+            (("dispatches", "2026-12-01T17:00:00Z", "2026-12-08T20:00:00Z", MAX_FORECAST_POINTS + 1), True)
+        ]
+
+    def test_a_completed_dispatch_has_nothing_ahead_and_takes_its_fallback(self, reads):
+        reads.sections["octopus"] = (Octopus, dict(self.SLOTS))
+        found = self.found(self.slotted("delta_kwh"))
+        assert "slot" not in found
+        assert "delta_kwh" not in [field for field, *_ in reads]
+
+    def test_with_the_switch_off_the_plan_takes_its_fallback(self, reads):
+        reads.sections["octopus"] = (Octopus, {**self.SLOTS, "charging_slots": False})
+        assert "slot" not in self.found(self.slotted())
+
 
 class TestTheModuleStandsAlone:
     def test_importing_it_loads_nothing_from_the_mcp_layer(self):

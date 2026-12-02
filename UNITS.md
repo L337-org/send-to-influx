@@ -200,6 +200,53 @@ do. They are read over MCP through `octopus_forecast`, offered only where `rates
 control's input names `octopus` and `unit_rate_p_per_kwh` as usual, and a plan reads the rates
 ahead for it; see [CONTROLS.md](CONTROLS.md#where-each-future-steps-inputs-come-from).
 
+With `charging_slots: true` as well, the smart-charging dispatches Octopus plans and completes for
+the account's devices (a car, a battery, anything Octopus controls) are written to three
+measurements of their own, read through the account's GraphQL API with the same key. Use them to
+see from the history how far the plan can be relied on, and in a control's rules; whether a
+half-hour was billed cheap is a tariff rule, which is left to configuration rather than worked out
+here. Octopus revises a plan about every half-hour, so set `interval` to between 300 and 900
+seconds to catch each revision. Octopus drops a completed dispatch about 12 hours after it ends,
+so a collection gap longer than that loses it.
+
+## Octopus planned dispatches (`octopus_planned_dispatches`)
+
+The latest plan, summed over devices, one point per half-hour from the half-hour collected in to
+24 hours ahead, rewritten on every collection. A past half-hour holds the last plan seen during
+it. A control reads the value for now, and a plan reads it ahead; a reading counts as old once the
+plan has not been collected for `max_age`, two hours by default.
+
+| Field | Unit | Notes |
+|---|---|---|
+| `energy_added_kwh` | kWh | Energy the plan draws in the half-hour, with Octopus's sign: import is negative, so a planned charge reads below 0 (-3.889 for a whole half-hour on the nights observed). Each planned dispatch's `energyAddedKwh` is split equally across the half-hours it touches. 0 where nothing is planned |
+| `dispatches` | - | How many planned dispatches touch the half-hour; 0 where none, which is the test to use where a dispatch's energy may be missing |
+
+## Octopus plan revisions (`octopus_planned_dispatch_revisions`)
+
+Every revision of each device's plan, written once, when a collection first sees it. Each revision
+is its own series, tagged `device` (Octopus's device ID) and `issued` (the time it was first seen,
+RFC3339), so a later revision never replaces an earlier one and a half-hour's revisions can be read
+back side by side. A plan that is unchanged is not written again; one that a restart of the service
+interrupts is written again at the first collection after it.
+
+| Field | Unit | Notes |
+|---|---|---|
+| `energy_added_kwh` | kWh | As in the current plan, for this device, negative for import; absent where Octopus gave no energy |
+| `type` | - | Octopus's type of the dispatch: `SMART`, `BOOST` or `TEST` |
+| `slots` | - | On the point stamped at the issue time only: how many dispatches the revision plans, 0 for an empty plan |
+| `issued_at` | s | Unix time the revision was first seen, on every point, so rows from different revisions can be told apart where the tag is not shown |
+
+## Octopus completed dispatches (`octopus_completed_dispatches`)
+
+One point per dispatch Octopus reports as completed, stamped at its start, including charging no
+plan contained. Octopus revises a completed dispatch's energy for several hours, and each revision
+is rewritten at the same time, which replaces it, so each dispatch holds the latest value seen.
+
+| Field | Unit | Notes |
+|---|---|---|
+| `delta_kwh` | kWh | Octopus's `delta` for the dispatch, sign kept: import is negative |
+| `duration_s` | s | From the dispatch's start to its end |
+
 ## Nuki Smart Lock (`nuki`)
 
 Every **Nuki** point carries a `device` tag holding the lock's own name from the Nuki app (give

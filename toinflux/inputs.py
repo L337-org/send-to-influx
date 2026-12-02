@@ -52,6 +52,7 @@ from toinflux.general import (
 )
 from toinflux.influx import (
     InfluxWriteError,
+    rfc3339,
     discover_measurement_keys,
     forecast_field_parts,
     build_latest_query,
@@ -423,7 +424,10 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
     """Return the newest stored points for a field, newest first.
 
     A forecast field is read from the source's forecast measurement, and its age judged
-    against the time it was forecast for: see :func:`forecast_lead_hours`.
+    against the time it was forecast for: see :func:`forecast_lead_hours`. A field of a side
+    measurement written ahead (``SideMeasurement.ahead_hours``) is read at or before now, and
+    its age judged by how far the newest point written falls short of the horizon, since the
+    point for now was written before now and its timestamp does not say when.
 
     Args:
         session (requests.Session): the session to query through
@@ -447,9 +451,14 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
             timestamp column
     """
     _refuse_reserved_field(field)
-    measurement = _measurement(handler, lead_hours)
+    side = handler.side_input_of(field, handler.source_settings)
+    ahead = side is not None and side.ahead_hours is not None
+    measurement = _measurement(handler, lead_hours, field)
+    moment = time.time() if now is None else now
     try:
-        query = build_latest_query(measurement, _read_filters(handler), {field}, limit=limit)
+        query = build_latest_query(
+            measurement, _read_filters(handler), {field}, limit=limit, before=rfc3339(moment) if ahead else None
+        )
     except ToolParamError as exc:
         # Quoted, like every other exception this module reports: the message carries the
         # field name straight from a control document, so a newline in it would otherwise
@@ -464,7 +473,7 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
     db = resolve_db(handler.source_settings, settings["influx"])
     columns, values = single_series(run_query(session, settings["influx"], db, query))
     index = {name: position for position, name in enumerate(columns)}
-    moment = time.time() if now is None else now
+    written = _written_ahead_age(session, settings, handler, db, measurement, field, side, moment) if ahead else None
     # A forecast is stamped at the time it is for. The newest one should be for about now
     # plus its lead time, so that is the moment its age is measured from: one collected two
     # hours ago is for two hours short of the lead, and reads as two hours old. One stamped
@@ -483,6 +492,11 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
         age = _usable_age(float(stamp), target, handler.source, field, future_ok=forecast)
         if age is None:
             continue
+        if ahead:
+            if written is None:
+                # Nothing at all written ahead, which cannot be judged: not a reading.
+                continue
+            age = max(age, written)
         points.append(
             InputReading(
                 value=_as_reading_value(value, handler.source, field),
@@ -492,6 +506,38 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
             )
         )
     return points
+
+
+def _written_ahead_age(session, settings, handler, db, measurement, field, side, moment):
+    """Return how long ago a side measurement written ahead was last written, or None.
+
+    Each collection writes it to ``side.ahead_hours`` ahead, so the newest point falls that far
+    short of the horizon by about the time since. Overstated by less than one step, the gap
+    between the horizon and the last point written at or before it.
+
+    Args:
+        session (requests.Session): the session to query through
+        settings (dict): the whole parsed settings document
+        handler (DataHandler): the source's handler
+        db (str): the database
+        measurement (str): the side measurement
+        field (str): the field the input names
+        side (SideMeasurement): the side measurement's declaration
+        moment (float): now, unix seconds
+
+    Returns:
+        float or None: seconds, never negative, or None where it holds no usable point at all
+
+    Raises:
+        SourceConnectionError: on a transport or parse failure
+    """
+    query = build_latest_query(measurement, _read_filters(handler), {field})
+    columns, values = single_series(run_query(session, settings["influx"], db, query))
+    index = {name: position for position, name in enumerate(columns)}
+    stamp = _cell(values[0], index, TIME_COLUMN) if values else None
+    if stamp is None:
+        return None
+    return _usable_age(float(stamp), moment + side.ahead_hours * 3600, handler.source, field, future_ok=True)
 
 
 def history_points(session, settings, handler, field, start, end, limit, ahead=False):
@@ -511,7 +557,8 @@ def history_points(session, settings, handler, field, start, end, limit, ahead=F
         end (str): the last time to include, RFC3339
         limit (int): the most points to return
         ahead (bool): read a live field's published values ahead, from the forecast measurement,
-            rather than its history from the live one
+            rather than its history from the live one. A side measurement's field is read from
+            that measurement either way
 
     Returns:
         list: ``(unix seconds, value)`` tuples, oldest first. A row with no time or no value is
@@ -524,11 +571,11 @@ def history_points(session, settings, handler, field, start, end, limit, ahead=F
     """
     _refuse_reserved_field(field)
     forecast = forecast_field_parts(handler, field)
-    if ahead:
+    if ahead and handler.side_input_of(field, handler.source_settings) is None:
         # Published values are stored under the live field's name, beside the forecasts.
         measurement = handler.FORECAST_HEADER.split(",", 1)[0]
     else:
-        measurement = _measurement(handler, None if forecast is None else forecast[1])
+        measurement = _measurement(handler, None if forecast is None else forecast[1], field)
     try:
         query = build_range_query(measurement, _read_filters(handler), {field}, start, end, limit)
     except ToolParamError as exc:
@@ -546,16 +593,20 @@ def history_points(session, settings, handler, field, start, end, limit, ahead=F
     return points
 
 
-def _measurement(handler, lead_hours):
+def _measurement(handler, lead_hours, field=None):
     """Return the measurement an input's field is read from.
 
     Args:
         handler (DataHandler): the source's handler
         lead_hours (int or None): a forecast field's lead time, or None for a live one
+        field (str or None): the field, which a side measurement switched on may hold
 
     Returns:
         str: the measurement name
     """
+    side = handler.side_input_of(field, handler.source_settings)
+    if side is not None:
+        return side.measurement
     if lead_hours is None:
         return handler.MCP_MEASUREMENT or handler.source
     # The forecast measurement, never the live one: see DataHandler.FORECAST_HEADER.
@@ -591,7 +642,7 @@ def _refuse_never_written(session, settings, handler, field, lead_hours, failure
         re-raises ``failure`` - why the read itself had no value - rather than the lookup's
         error, and the input is treated as unreadable, as it would have been without this.
     """
-    measurement = _measurement(handler, lead_hours)
+    measurement = _measurement(handler, lead_hours, field)
     db = resolve_db(handler.source_settings, settings["influx"])
     if (db, measurement, field) in _WRITTEN_FIELDS:
         return
@@ -937,6 +988,12 @@ def input_max_age(spec, settings):
     # had no need of.
     declared = spec.get("max_age")
     if declared is None:
+        # A side measurement can say how old its readings stay usable where its source's
+        # default does not fit it: Octopus's suits consumption a day behind, not a plan
+        # revised every half-hour.
+        side = source_class(source).side_input_of(field, settings.get(source.lower()))
+        declared = side.max_age if side is not None and side.max_age is not None else None
+    if declared is None:
         declared = resolve_max_age(source, settings)
     return _as_seconds(declared, f"max_age for input {field!r}")
 
@@ -999,14 +1056,16 @@ def read_input(session, settings, spec, settings_file=None, now=None):
         forecast = forecast_field_parts(handler, field)
         lead = None if forecast is None else forecast[1]
         seen = handler_points(session, settings, handler, field, now, depth, lead)
+        side = handler.side_input_of(field, handler.source_settings)
         try:
-            if lead is None:
+            if lead is None and side is None:
                 reading = _current_reading(session, settings, handler, spec, seen, trigger, settings_file, now, depth)
             else:
                 # **Never fetched live.** A control acts only on what the installation
                 # collects, so everything it acted on is in the history and can be read back;
                 # a stale forecast is the caller's to judge from its age, like any other.
-                reading = _require(seen[0] if seen else None, source, field, "InfluxDB holds no forecast point for it")
+                what = "forecast point" if side is None else f"point in {side.measurement!r}"
+                reading = _require(seen[0] if seen else None, source, field, f"InfluxDB holds no {what} for it")
         except SourceConnectionError as exc:
             if not seen:
                 # No point at all: a source that is down, or a field that does not exist.
