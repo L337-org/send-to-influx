@@ -22,7 +22,7 @@ mypy~=2.4.1
 # For the SPDX licence-list check in tests/test_repo_hygiene.py. pytest already pulls
 # packaging in, but only at >=22, and packaging.licenses arrived in 24.2 - so a floor
 # that actually has the module is declared here rather than inherited by luck.
-packaging~=26.3.0
+packaging~=26.4.0
 # The process harness serves its stub Hue bridge over TLS, because a real bridge is HTTPS
 # with a self-signed certificate and pointing the collector's own handler at plain HTTP
 # would exercise a path that does not exist. The certificate is generated per run rather
