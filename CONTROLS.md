@@ -108,16 +108,15 @@ actually looks like.
 How old an input may be
 -----------------------
 
-Each input reads the newest stored point of its field (and the one before it, for a
-`difference`). Where that point is older than the
-larger of the input's `max_age` and the source's `minimum_interval`, the control asks the
-source live, and a reading still older than `max_age` is not acted on: the cycle is
-`fail_safe` and the devices go to their `safe_state` - unless the input has a `fallback`,
-below. An input with no `max_age` takes the
-source section's `max_age` where the settings set one, and otherwise the source's own
-default: for a field of Octopus's current plan of dispatches, two hours (see "Reading
-Octopus's smart-charging dispatches"), and for every other field its class's `DEFAULT_MAX_AGE`, which the commented `max_age` line in each source's
-section of `example_settings.yaml` also shows.
+Each input reads the newest stored point of its field (and the one before it, for a `difference`).
+Where that point is older than the larger of the input's `max_age` and the source's
+`minimum_interval`, the control asks the source live, and a reading still older than `max_age` is
+not acted on: the cycle is `fail_safe` and the devices go to their `safe_state` - unless the input
+has a `fallback`, below. An input with no `max_age` takes the source section's `max_age` where the
+settings set one, and otherwise the source's own default: for a field of Octopus's current plan of
+dispatches, two hours (see "Reading Octopus's smart-charging dispatches"), and for every other field
+its class's `DEFAULT_MAX_AGE`, which the commented `max_age` line in each source's section of
+`example_settings.yaml` also shows.
 
 So an input's `max_age` answers one question: how old can this reading be and still be
 better than stopping? The answer differs by input:

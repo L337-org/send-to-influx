@@ -336,10 +336,9 @@ body) and dropped after any failed request made with it.
 
 - **Each revision adds a series and an `issued` tag value, without bound.** InfluxDB 1.x refuses
   writes to a tag past `max-values-per-tag`, 100,000 by default, so an install revising its plan
-  48 times a day would reach it after about five and a half years, as rejected revision writes;
-  the current plan and the completed dispatches are unaffected. A retention policy on the
-  database, or deleting old revisions, keeps it below.
-
+  48 times a day would reach it after nearly six years, as rejected revision writes; the current
+  plan and the completed dispatches are unaffected. A retention policy on the database, or
+  deleting old revisions, keeps it below.
 - On an account with several devices, two devices revised at the same poll share an `issued` value,
   so their revisions are told apart by the `device` tag only, which MCP does not group by.
 - A plan reaching past `PLAN_AHEAD_HOURS` is written to its end, and until a later plan overwrites
