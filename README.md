@@ -232,6 +232,13 @@ half-hour, in its own `octopus_rates` measurement: as far ahead as Octopus has p
 48 hours. A control can plan against them; see [UNITS.md](UNITS.md#octopus-energy-octopus). A
 tariff that publishes no rates gets a warning, once, and nothing is written.
 
+Set `charging_slots: true` to also record the smart-charging dispatches Octopus plans and completes
+for your account's devices, such as a car on Intelligent Octopus Go: the latest plan, every
+revision of it, and the dispatches it completed, each in a measurement of its own. They show from
+the history how far the plan can be relied on, and a control can read them as inputs; see
+[UNITS.md](UNITS.md#octopus-energy-octopus). Lower `interval` to between 300 and 900 seconds with
+it on, because Octopus revises a plan about every half-hour.
+
 Note: smart meter readings are typically delayed by up to 24 hours, so consumption data always
 represents a recent-past reading rather than real-time usage.
 

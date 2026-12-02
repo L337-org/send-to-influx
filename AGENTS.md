@@ -126,7 +126,9 @@ Break one of these and the failure is silent or data-destroying.
   report it as the present. `FORECAST_HEADER` names a measurement of its own, and
   `tests/integration/test_forecasts_influxdb.py` fails if a forecast reaches the live one.
   **A control's plan is the same**: `control_plan` is its own measurement, never `control`, and
-  `tests/test_control_process.py::TestACycleWithAPlan` holds which lines each goes to.
+  `tests/test_control_process.py::TestACycleWithAPlan` holds which lines each goes to. **So is a
+  side measurement** (`SIDE_MEASUREMENTS`, Octopus's dispatches): its own measurement, and a field
+  of one written ahead is read for now at or before now, never as its newest point.
 - **A forecast failure is never the source's failure.** `get_forecast()` is separate from
   `get_data()`, which is also the live read for controls and MCP, and `collect_forecast()` logs a
   failure once per outage without backing off or marking the source unhealthy.
@@ -225,6 +227,7 @@ disabled capability is not registered at all rather than registered-and-refusing
   source's switch for values it publishes ahead (Octopus's `rates_ahead`), is set, and refused by
   the current-state read (`MCP_FORECAST`), whose newest point would be in the future.
   **So are the controls' plans**, through `controls_plan` and a `PlanRecord`, offered with the history.
+  **And side measurements**, through `<source>_<key>` and a `SideRecord`, offered where switched on.
 - **`read_logs` reads files, not the journal.** Each long-running process keeps its own recent log
   under `<state directory>/logs/`, named as its spool is, because the service user cannot read the
   journal or the packaged rsyslog file. It keeps this project's own records only, never a

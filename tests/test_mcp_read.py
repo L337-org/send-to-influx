@@ -1036,6 +1036,18 @@ class TestBuildLatestQuery:
         q = build_latest_query("myenergi", {"device": "zappi"}, {"grd", "gen"})
         assert q == 'SELECT "gen", "grd" FROM "myenergi" WHERE "device" = \'zappi\' ORDER BY time DESC LIMIT 1'
 
+    def test_latest_at_or_before_a_time(self):
+        """For a series written ahead of the present: the point for now, not the furthest ahead."""
+        q = build_latest_query("octopus_planned_dispatches", {}, {"dispatches"}, before="2026-11-27T22:10:00Z")
+        assert q == (
+            'SELECT "dispatches" FROM "octopus_planned_dispatches" WHERE time <= \'2026-11-27T22:10:00Z\' '
+            "ORDER BY time DESC LIMIT 1"
+        )
+
+    def test_a_bound_is_quoted_as_a_string_literal(self):
+        q = build_latest_query("m", {}, {"f"}, before="x' OR 1=1 --")
+        assert "time <= 'x\\' OR 1=1 --'" in q
+
     def test_no_tags(self):
         q = build_latest_query("speedtest", {}, {"ping"})
         assert q == 'SELECT "ping" FROM "speedtest" ORDER BY time DESC LIMIT 1'

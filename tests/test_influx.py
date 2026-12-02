@@ -527,6 +527,62 @@ class TestSendingAForecast:
         assert toinflux_writer.current().pending() == 0
 
 
+class TestSendingSidePoints:
+    """Each side point goes under the header it names, and the reading's header survives."""
+
+    def _octopus(self, sample_settings):
+        from toinflux.octopus import Octopus
+
+        sample_settings["octopus"] = {
+            "db": "energy",
+            "interval": 300,
+            "api_key": "k",
+            "mpan": "0",
+            "meter_serial": "0",
+            "charging_slots": True,
+        }
+        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+            handler = Octopus(source="octopus")
+        handler.influx_header = "octopus,source=octopus_energy "
+        return handler
+
+    def test_points_are_spooled_under_their_own_headers(self, sample_settings, influx_posts):
+        handler = self._octopus(sample_settings)
+        influx_posts.side_effect = requests.exceptions.ConnectionError("down")
+        handler.send_side_points(
+            [
+                ("octopus_planned_dispatches,source=octopus_energy ", 1795546800, {"dispatches": 1}),
+                ("octopus_completed_dispatches,source=octopus_energy ", 1795543200, {"delta_kwh": -1.75}),
+            ]
+        )
+        writer = toinflux_writer.current()
+        with writer._lock:
+            lines = [entry.line for entry in writer._read_spool()]
+        assert lines == [
+            "octopus_planned_dispatches,source=octopus_energy dispatches=1 1795546800",
+            "octopus_completed_dispatches,source=octopus_energy delta_kwh=-1.75 1795543200",
+        ]
+        assert handler.influx_header == "octopus,source=octopus_energy "
+
+    def test_the_header_is_restored_when_a_point_cannot_be_written(self, sample_settings):
+        from toinflux.influx import InfluxWriteError
+
+        handler = self._octopus(sample_settings)
+        with pytest.raises(InfluxWriteError):
+            handler.send_side_points([("octopus_completed_dispatches,source=octopus_energy ", 1, {"bad\nfield": 1})])
+        assert handler.influx_header == "octopus,source=octopus_energy "
+
+    def test_a_string_field_is_written_as_one(self, sample_settings, influx_posts):
+        handler = self._octopus(sample_settings)
+        influx_posts.side_effect = requests.exceptions.ConnectionError("down")
+        handler.send_side_points([("octopus_planned_dispatch_revisions,device=d,issued=t ", 1, {"type": "SMART"})])
+        writer = toinflux_writer.current()
+        with writer._lock:
+            assert [entry.line for entry in writer._read_spool()] == [
+                'octopus_planned_dispatch_revisions,device=d,issued=t type="SMART" 1'
+            ]
+
+
 class TestBuildRangeQuery:
     """A stretch of history, oldest first, bounded, with the same quoting as the point reads."""
 

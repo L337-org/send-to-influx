@@ -963,7 +963,9 @@ def forecast_of(handler, section, spec):
     is switched on. A live field may be forecast under another name, as carbon intensity's
     measured ``intensity_actual`` is as ``intensity``: the source's ``FORECAST_OF`` says so.
     A live field whose values ahead the source publishes, and this installation collects, is
-    read from those instead, as the one series :data:`PUBLISHED_LEAD`.
+    read from those instead, as the one series :data:`PUBLISHED_LEAD`. So is a field of a side
+    measurement written ahead (``SideMeasurement.ahead_hours``) and switched on; one of a side
+    measurement that is not written ahead has no values ahead.
 
     Args:
         handler (DataHandler or type): the source's handler, or its class
@@ -981,6 +983,10 @@ def forecast_of(handler, section, spec):
     parts = forecast_field_parts(handler, field)
     if parts is None and field in handler.published_fields_for(section):
         return field, 0, [PUBLISHED_LEAD]
+    side = handler.side_input_of(field, section)
+    if side is not None:
+        # Written ahead and overwritten, as published values are, so read the same way.
+        return (field, 0, [PUBLISHED_LEAD]) if side.ahead_hours is not None else None
     base, offset = (handler.FORECAST_OF.get(field, field), 0) if parts is None else parts
     leads = handler.forecast_lead_hours_for(section)
     if not leads or base not in handler.forecast_fields_for(section):

@@ -29,6 +29,7 @@ from toinflux.general import (
     listed_sources,
     render_external,
     render_values,
+    side_sources,
     source_class,
 )
 from toinflux.influx import DataHandler, forecast_field_name
@@ -178,10 +179,89 @@ def readable_sources(settings):
     sources = configured_sources(settings)
     if record_destination(settings):
         sources += [name for name in (RECORD_SOURCE, PLAN_SOURCE) if name not in sources]
-    for name in forecast_sources(settings):
+    for name in forecast_sources(settings) + side_source_names(settings):
         if name not in sources:
             sources.append(name)
     return sources
+
+
+def side_source_names(settings):
+    """Return the read-only source names side measurements are read through, where switched on.
+
+    ``<source>_<key>`` for each side measurement of a configured source whose switch is on.
+    Read like the forecasts and for the same reason: a collector writes them under measurements
+    of their own, so there is nothing to collect under these names.
+
+    Args:
+        settings (dict): parsed settings dict
+
+    Returns:
+        list: lowercased source names
+    """
+    names = []
+    for source in configured_sources(settings):
+        try:
+            cls = source_class(source)
+        except ConfigError:
+            continue
+        names += [f"{source}_{side.key}" for side in cls.side_measurements_for(settings.get(source))]
+    return names
+
+
+class SideRecord(DataHandler):
+    """Reads one side measurement of a source, as a source of its own.
+
+    Never built directly: :func:`side_record_class` makes one subclass per side measurement,
+    so the class attributes the read layer consults without building a handler - whether the
+    source has a present, above all - answer for that measurement.
+
+    Attributes:
+        PARENT (str or None): the source that writes it
+        SIDE (SideMeasurement or None): its declaration
+        MCP_LIVE_STATE (bool): False - it has no live read; it is what was stored.
+        MCP_FORECAST_KIND (str): what it holds, for the refusal of its current state where its
+            newest points are in the future.
+    """
+
+    PARENT: "str | None" = None
+    SIDE = None
+    MCP_LIVE_STATE = False
+    MCP_FORECAST_KIND = "values stamped at the time they apply"
+
+    def __init__(self, settings_file=None):
+        """Build the reader on its source's own settings section, so it reads that database.
+
+        Args:
+            settings_file (str or None): settings path, threaded to the handler's own load
+
+        Raises:
+            ConfigError: the source has no usable section
+        """
+        super().__init__(self.PARENT, settings_file=settings_file)
+        self.source = f"{self.PARENT}_{self.SIDE.key}"
+        self.MCP_MEASUREMENT = self.SIDE.measurement
+        self.MCP_DESCRIPTION = self.SIDE.description
+        self.MCP_FIELD_METADATA = dict(self.SIDE.fields)
+
+
+@functools.lru_cache(maxsize=None)
+def side_record_class(name):
+    """Return the reader class for a side measurement's source name, or None.
+
+    Args:
+        name (str): the source name, lowercased
+
+    Returns:
+        type or None: a ``SideRecord`` subclass, the same one for every call with the name
+    """
+    for parent, side in side_sources():
+        if name == f"{parent}_{side.key}":
+            return type(
+                "SideRecord",
+                (SideRecord,),
+                {"PARENT": parent, "SIDE": side, "MCP_FORECAST": side.future, "MCP_FORECAST_BESIDE": repr(parent)},
+            )
+    return None
 
 
 def forecast_sources(settings):
@@ -311,7 +391,7 @@ def handler_class(source):
         return PlanRecord
     if name.endswith(FORECAST_SOURCE_SUFFIX):
         return ForecastRecord
-    return source_class(name)
+    return side_record_class(name) or source_class(name)
 
 
 def _construct(source, settings_file, instance=None):
@@ -336,6 +416,9 @@ def _construct(source, settings_file, instance=None):
     if source.lower().endswith(FORECAST_SOURCE_SUFFIX):
         # Likewise: a forecast is read under its own name, from its collector's section.
         return ForecastRecord(source.lower()[: -len(FORECAST_SOURCE_SUFFIX)], settings_file)
+    side = side_record_class(source.lower())
+    if side is not None:
+        return side(settings_file)
     return get_class(source, settings_file, instance=instance)
 
 
@@ -388,7 +471,9 @@ def resolve_handlers(source, settings, settings_file):
     """
     _require_available(source, settings)
     # The record is one handler reading every control, and expand_sources knows only collectors.
-    if source.lower() in (RECORD_SOURCE, PLAN_SOURCE) or source.lower() in forecast_sources(settings):
+    if source.lower() in (RECORD_SOURCE, PLAN_SOURCE) or source.lower() in forecast_sources(
+        settings
+    ) + side_source_names(settings):
         units = [(source.lower(), None)]
     else:
         units = expand_sources([source.lower()], settings)

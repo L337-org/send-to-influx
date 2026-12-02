@@ -474,3 +474,61 @@ class TestForecastsAreReadable:
     def test_unswitched_it_is_an_unknown_source(self, installation):
         with pytest.raises(ToolParamError, match="unknown source 'openmeteo_forecast'"):
             resolve_handler("openmeteo_forecast", installation.settings, installation.settings_file)
+
+
+class TestSideMeasurementsAreReadable:
+    """Octopus's dispatches are read through a source each, offered once ``charging_slots`` is on."""
+
+    def _slots(self, installation, **section):
+        installation.set_sources("hue", "octopus")
+        installation.set_settings(
+            "octopus", db="energy", interval=300, api_key="placeholder", mpan="0", meter_serial="0", **section
+        )
+
+    NAMES = ["octopus_planned_dispatches", "octopus_planned_dispatch_revisions", "octopus_completed_dispatches"]
+
+    def test_offered_once_switched_on_and_not_before(self, installation):
+        from toinflux.mcp_common import readable_sources
+
+        self._slots(installation)
+        assert not set(self.NAMES) & set(readable_sources(installation.settings))
+        self._slots(installation, charging_slots=True)
+        assert readable_sources(installation.settings)[-3:] == self.NAMES
+        assert configured_sources(installation.settings) == ["hue", "octopus"], "none is collectable"
+
+    def test_each_is_read_from_its_own_measurement_in_the_source_s_database(self, installation):
+        self._slots(installation, charging_slots=True)
+        for name in self.NAMES:
+            handler = resolve_handler(name, installation.settings, installation.settings_file)
+            try:
+                assert handler.source == name
+                assert handler.MCP_MEASUREMENT == name
+                assert handler.source_settings["db"] == "energy"
+                assert handler.MCP_LIVE_STATE is False
+            finally:
+                close_session(handler.session)
+
+    def test_only_those_written_ahead_have_no_present(self):
+        from toinflux.mcp_common import handler_class
+
+        assert handler_class("octopus_planned_dispatches").MCP_FORECAST is True
+        assert handler_class("octopus_planned_dispatch_revisions").MCP_FORECAST is True
+        assert handler_class("octopus_completed_dispatches").MCP_FORECAST is False
+
+    def test_the_current_state_of_the_plan_is_refused_naming_what_to_do(self, installation):
+        from toinflux.mcp_read import current_state_result
+
+        self._slots(installation, charging_slots=True)
+        with pytest.raises(
+            ToolParamError, match="holds values stamped at the time they apply, so it has no current state"
+        ):
+            current_state_result("octopus_planned_dispatches", installation.settings, installation.settings_file)
+
+    def test_describes_how_a_control_names_it(self, installation):
+        self._slots(installation, charging_slots=True)
+        handler = resolve_handler("octopus_planned_dispatches", installation.settings, installation.settings_file)
+        try:
+            assert "A control input names source 'octopus' with the field" in handler.MCP_DESCRIPTION
+            assert handler.MCP_FIELD_METADATA["dispatches"]["kind"] == "gauge"
+        finally:
+            close_session(handler.session)

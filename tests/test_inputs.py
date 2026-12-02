@@ -43,6 +43,8 @@ from toinflux.inputs import (
     handler_points,
     handler_reading,
     read_input,
+    history_points,
+    input_max_age,
     resolve_max_age,
     resolve_minimum_interval,
     source_handler,
@@ -250,7 +252,7 @@ class TestAStoredReadIsScopedToItsInstance:
         producing."""
         seen = {}
 
-        def fake_build(measurement, filters, fields, limit=1):
+        def fake_build(measurement, filters, fields, limit=1, before=None):
             seen.update(filters=dict(filters))
             return "SELECT 1"
 
@@ -645,6 +647,7 @@ def _reading_handler(source, settings_file=None, instance=None):
     handler.MCP_INSTANCE_TAG = None
     handler.instance = instance
     handler.mcp_tag_filters.return_value = {}
+    handler.side_input_of.return_value = None
     handler.source_settings = {"db": "x"}
     return handler
 
@@ -685,6 +688,7 @@ def _handler(live=True, timeout=5, data=None, fails=None, timestamp=None, instan
     handler.MCP_INSTANCE_TAG = instance_tag
     handler.MCP_LIVE_STATE_COVERS_ALL_INSTANCES = covers_all
     handler.FORECAST_HEADER = None
+    handler.side_input_of.return_value = None
     handler.source_settings = {"timeout": timeout}
     handler.timestamp = timestamp
     if fails is not None:
@@ -1476,7 +1480,7 @@ class TestReadingSeveralStoredPoints:
     def _rows(self, monkeypatch, rows):
         seen = {}
 
-        def fake_build(measurement, filters, fields, limit=1):
+        def fake_build(measurement, filters, fields, limit=1, before=None):
             seen["limit"] = limit
             return "SELECT 1"
 
@@ -1514,7 +1518,7 @@ class TestAForecastInput:
     def _stored(self, monkeypatch, stamp, now=100_000.0):
         seen = {}
 
-        def fake_build(measurement, filters, fields, limit=1):
+        def fake_build(measurement, filters, fields, limit=1, before=None):
             seen["measurement"] = measurement
             return "SELECT 1"
 
@@ -1704,3 +1708,118 @@ class TestHistoryPoints:
     def test_a_field_named_time_is_refused_before_any_query(self, monkeypatch):
         with pytest.raises(ConfigError, match="named 'time'"):
             self._read(monkeypatch, [], field="time")
+
+
+class TestASideMeasurementInput:
+    """A field of a side measurement is read from that measurement; one written ahead, for now."""
+
+    NOW = 1_796_000_000.0
+
+    def _handler(self, section=None):
+        from toinflux.octopus import Octopus
+
+        handler = _handler()
+        handler.source = "octopus"
+        handler.MCP_MEASUREMENT = "octopus"
+        handler.mcp_tag_filters.return_value = {}
+        handler.source_settings = {"db": "x", "charging_slots": True} if section is None else section
+        handler.side_input_of.side_effect = Octopus.side_input_of
+        return handler
+
+    def _read(self, monkeypatch, handler, field, newest, at_now):
+        """Answer the latest-point queries: ``at_now`` for one bounded at now, ``newest`` otherwise."""
+        asked = []
+
+        def build(measurement, filters, fields, limit=1, before=None):
+            asked.append((measurement, before))
+            return "now" if before else "newest"
+
+        monkeypatch.setattr("toinflux.inputs.build_latest_query", build)
+        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("toinflux.inputs.run_query", lambda session, influx, db, query: query)
+        monkeypatch.setattr(
+            "toinflux.inputs.single_series",
+            lambda which: (
+                ["time", field],
+                [] if (at_now if which == "now" else newest) is None else [[at_now if which == "now" else newest, 1.0]],
+            ),
+        )
+        points = handler_points(None, SETTINGS, handler, field, now=self.NOW)
+        return points, asked
+
+    def test_the_plan_is_read_for_now_and_dated_by_how_far_short_of_its_horizon_it_was_written(self, monkeypatch):
+        """The point for now was written up to a day before; its own timestamp says nothing of when."""
+        newest = self.NOW + 24 * 3600 - 600
+        (point,), asked = self._read(monkeypatch, self._handler(), "dispatches", newest, self.NOW - 100)
+        assert asked == [
+            ("octopus_planned_dispatches", "2026-11-30T00:53:20Z"),
+            ("octopus_planned_dispatches", None),
+        ]
+        assert point.timestamp == self.NOW - 100
+        assert point.age == 600
+
+    def test_a_plan_no_longer_collected_reads_as_old_as_the_gap(self, monkeypatch):
+        newest = self.NOW + 24 * 3600 - 3 * 3600
+        (point,), _ = self._read(monkeypatch, self._handler(), "dispatches", newest, self.NOW - 100)
+        assert point.age == 3 * 3600
+
+    def test_a_plan_with_nothing_for_now_is_no_reading(self, monkeypatch):
+        points, _ = self._read(monkeypatch, self._handler(), "dispatches", self.NOW + 3600, None)
+        assert points == []
+
+    def test_a_completed_dispatch_is_read_from_its_own_measurement_with_no_bound(self, monkeypatch):
+        (point,), asked = self._read(monkeypatch, self._handler(), "delta_kwh", self.NOW - 7200, None)
+        assert asked == [("octopus_completed_dispatches", None)]
+        assert point.age == 7200
+
+    def test_with_the_switch_off_the_field_is_looked_for_in_the_live_measurement(self, monkeypatch):
+        """Where validation refuses it, so a control never reaches this; nothing is invented either way."""
+        _, asked = self._read(monkeypatch, self._handler({"db": "x"}), "dispatches", None, None)
+        assert asked == [("octopus", None)]
+
+    def test_the_plan_s_max_age_is_two_hours_unless_the_input_says_otherwise(self):
+        settings = {"octopus": {"charging_slots": True}}
+        assert input_max_age({"source": "octopus", "field": "dispatches"}, settings) == 7200
+        assert input_max_age({"source": "octopus", "field": "dispatches", "max_age": 60}, settings) == 60
+        assert input_max_age({"source": "octopus", "field": "delta_kwh"}, settings) == 172800
+        assert input_max_age({"source": "octopus", "field": "consumption_kwh"}, settings) == 172800
+
+    def test_the_operator_s_section_max_age_still_comes_before_the_plan_s_own(self):
+        """It knows the estate, as resolve_max_age says; the plan's default replaces only the class's."""
+        settings = {"octopus": {"charging_slots": True, "max_age": 21600}}
+        assert input_max_age({"source": "octopus", "field": "dispatches"}, settings) == 21600
+        assert input_max_age({"source": "octopus", "field": "dispatches", "max_age": 60}, settings) == 60
+
+    def test_the_plan_ahead_is_read_from_its_own_measurement(self, monkeypatch):
+        seen = {}
+
+        def build(measurement, filters, fields, start, end, limit, group_by_tags=()):
+            seen["measurement"] = measurement
+            return "SELECT 1"
+
+        handler = self._handler()
+        handler.FORECAST_HEADER = "octopus_rates,source=octopus_energy "
+        monkeypatch.setattr("toinflux.inputs.build_range_query", build)
+        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: (["time", "dispatches"], []))
+        history_points(None, SETTINGS, handler, "dispatches", "A", "B", 7, ahead=True)
+        assert seen["measurement"] == "octopus_planned_dispatches", "not the rates beside it"
+
+    def test_it_is_never_fetched_live(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+        handler = self._handler()
+        handler.MCP_LIVE_STATE = True
+        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: [])
+        monkeypatch.setattr("toinflux.inputs._refuse_never_written", lambda *a, **k: None)
+        settings = {
+            **SETTINGS,
+            "sources": [*SETTINGS["sources"], "octopus"],
+            "octopus": {"interval": 300, "db": "x", "charging_slots": True},
+        }
+        with pytest.raises(
+            SourceConnectionError, match="InfluxDB holds no point in 'octopus_planned_dispatches' for it"
+        ):
+            read_input(None, settings, {"source": "octopus", "field": "dispatches"})
+        handler.get_data.assert_not_called()

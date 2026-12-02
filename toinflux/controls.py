@@ -1687,7 +1687,12 @@ def _no_forecast_ahead(name, spec, handler):
 
     where = f"inputs[{name!r}]: the plan reads it at future steps"
     source = spec["source"]
-    if handler.PUBLISHED_SETTING is not None and spec.get("field") in handler.PUBLISHED_FIELDS:
+    side = handler.side_input_of(spec.get("field"))
+    if side is not None and side.ahead_hours is None:
+        return f"{where}, but {side.measurement!r} holds nothing ahead and it has no fallback; give it one"
+    if side is not None:
+        switch = f"collect it ahead with {source.lower()}.{side.setting}"
+    elif handler.PUBLISHED_SETTING is not None and spec.get("field") in handler.PUBLISHED_FIELDS:
         switch = f"collect its published values ahead with {source.lower()}.{handler.PUBLISHED_SETTING}"
     elif handler.FORECAST_MAX_LEAD_HOURS is not None:
         switch = f"collect its forecast with {source.lower()}.{FORECAST_LEADS_KEY}"
@@ -1725,18 +1730,50 @@ def _check_entry_source(where, entry, must_actuate, settings, errors) -> None:
         return
     if must_actuate and _check_actuation(where, entry, source, handler, errors):
         return
-    unusable = (_installation_problem(source, settings) if settings is not None else None) or (
-        None if must_actuate else _forecast_input_problem(entry, handler, settings)
+    unusable = (
+        (_installation_problem(source, settings) if settings is not None else None)
+        or (None if must_actuate else _forecast_input_problem(entry, handler, settings))
+        or (None if must_actuate else _side_input_problem(entry, handler, settings))
     )
     if unusable:
         errors.append(f"{where}: {unusable}")
 
 
-def _forecast_source_hint(source):
-    """Return how to read a forecast where a source is named as MCP names forecasts, or nothing.
+def _side_input_problem(entry, handler, settings):
+    """Return why an input naming a field of a side measurement cannot be read, or None.
 
-    The MCP tools offer a source's forecasts as ``<source>_forecast``, so an assistant that has
-    browsed them reaches for that name here, where a forecast is a field of the source itself.
+    A side measurement is collected only with its own switch on, so an input naming one of its
+    fields with the switch off would never have a reading, and the control would sit unable to
+    act with nothing in the document to say why. Said here, naming the switch.
+
+    Args:
+        entry (dict): the input's entry in the document
+        handler (type): the source's class
+        settings (dict or None): the parsed settings; None checks only the build
+
+    Returns:
+        str or None: the problem, or None where the field is not a side measurement's or is
+            collected
+    """
+    side = handler.side_input_of(entry.get("field"))
+    if side is None or settings is None:
+        return None
+    section = settings.get(entry["source"].lower())
+    if not isinstance(section, dict) or handler.side_input_of(entry.get("field"), section) is not None:
+        # A missing section is the installation check's to report, in its own words.
+        return None
+    return (
+        f"field {entry['field']!r} is collected into {side.measurement!r} only with "
+        f"{entry['source'].lower()}.{side.setting}: true, which this installation does not set"
+    )
+
+
+def _forecast_source_hint(source):
+    """Return how to read a forecast or side measurement where a source is named as MCP names it, or nothing.
+
+    The MCP tools offer a source's forecasts as ``<source>_forecast``, and each side measurement
+    as ``<source>_<key>``, so an assistant that has browsed them reaches for that name here,
+    where either is a field of the source itself.
 
     Args:
         source (str): the source the entry named
@@ -1744,8 +1781,14 @@ def _forecast_source_hint(source):
     Returns:
         str: the hint, starting with its separator, or an empty string
     """
-    from toinflux.general import FORECAST_SOURCE_SUFFIX, source_class
+    from toinflux.general import FORECAST_SOURCE_SUFFIX, side_sources, source_class
 
+    for parent, side in side_sources():
+        if source.lower() == f"{parent}_{side.key}" and side.inputs:
+            return (
+                f"; {side.measurement!r} is read through source {parent!r} itself, so name source {parent!r} "
+                f"and the field: {render_values(side.inputs)}"
+            )
     base = source[: -len(FORECAST_SOURCE_SUFFIX)] if source.lower().endswith(FORECAST_SOURCE_SUFFIX) else None
     if not base:
         return ""

@@ -108,15 +108,15 @@ actually looks like.
 How old an input may be
 -----------------------
 
-Each input reads the newest stored point of its field (and the one before it, for a
-`difference`). Where that point is older than the
-larger of the input's `max_age` and the source's `minimum_interval`, the control asks the
-source live, and a reading still older than `max_age` is not acted on: the cycle is
-`fail_safe` and the devices go to their `safe_state` - unless the input has a `fallback`,
-below. An input with no `max_age` takes the
-source section's `max_age` where the settings set one, and otherwise the source's own
-default, its class's `DEFAULT_MAX_AGE`, which the commented `max_age` line in each source's
-section of `example_settings.yaml` also shows.
+Each input reads the newest stored point of its field (and the one before it, for a `difference`).
+Where that point is older than the larger of the input's `max_age` and the source's
+`minimum_interval`, the control asks the source live, and a reading still older than `max_age` is
+not acted on: the cycle is `fail_safe` and the devices go to their `safe_state` - unless the input
+has a `fallback`, below. An input with no `max_age` takes the source section's `max_age` where the
+settings set one, and otherwise the source's own default: for a field of Octopus's current plan of
+dispatches, two hours (see "Reading Octopus's smart-charging dispatches"), and for every other field
+its class's `DEFAULT_MAX_AGE`, which the commented `max_age` line in each source's section of
+`example_settings.yaml` also shows.
 
 So an input's `max_age` answers one question: how old can this reading be and still be
 better than stopping? The answer differs by input:
@@ -207,6 +207,35 @@ stamped. The newest four-hour forecast collected just now is for about four hour
 and reads as fresh. One whose newest point is for only one hour from now was collected about
 three hours ago, reads as three hours old, and past its `max_age` is not acted on, like any
 other stale reading. A forecast is never fetched live, however old it is.
+
+Reading Octopus's smart-charging dispatches
+-------------------------------------------
+
+With `octopus.charging_slots: true` (see [UNITS.md](UNITS.md#octopus-energy-octopus)), an input on
+source `octopus` can name a field of the latest plan, `dispatches` or `energy_added_kwh`, or of the
+completed dispatches, `delta_kwh` or `duration_s`. With it off, a control naming one is refused,
+with a message naming the setting.
+
+```yaml
+inputs:
+  car_slot:
+    source: octopus
+    field: dispatches   # above zero where Octopus plans to charge in this half-hour
+    fallback: 0         # an old plan, or none, is no planned charging
+```
+
+* **The plan is read for now**: the half-hour now, not its furthest point ahead, and a plan reads it
+  ahead at each step as it reads a published rate.
+* **How old it is** is how long since the plan was last collected, because each collection writes
+  it a day ahead and the point for now was written before now. Its `max_age` is two hours unless
+  the input, or the `octopus` section, says otherwise; Octopus's class default suits consumption
+  a day behind.
+* **A plan is not a promise.** A car can charge in half-hours the last plan before them did not
+  contain, and not in some it did. Use it where planned charging should only ever lower a cost,
+  never as the only reason something runs.
+* **Completed dispatches arrive about an hour after they end**, so they say what was charged, not
+  what is charging now; a plan reads them ahead only through a `fallback`. For charging now, the
+  zappi's `che` with `difference: true` (below) is the signal.
 
 Reporting a change
 ------------------
@@ -1526,7 +1555,9 @@ Every input the plan reads at a future step - the model's inputs, and what `lowe
   names a forecast field itself takes the forecast that far past each step;
 * **a published value of its field**, where its source publishes values ahead and the
   installation collects them: an input on octopus's `unit_rate_p_per_kwh` takes the rate stored
-  for each step's half-hour with `octopus.rates_ahead` on. Recorded as `published`;
+  for each step's half-hour with `octopus.rates_ahead` on, and one on `dispatches` or
+  `energy_added_kwh` the latest plan's value for it with `octopus.charging_slots` on. Recorded as
+  `published`;
 * **the clock**, exactly;
 * **its `fallback`**, for any other input. A signal seen now, such as a car charging, so counts for
   the step it was seen in and no further.

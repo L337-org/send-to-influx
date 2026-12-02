@@ -1,6 +1,9 @@
 """Unit tests for toinflux.octopus (Octopus)."""
 
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
+import time
+
 import pytest
 import requests
 from toinflux.octopus import Octopus
@@ -616,13 +619,21 @@ class TestTariffDiscovery:
             VIEWER,
             _agreements(_agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L")),
         )
-        with patch.object(handler.session, "post", post), patch("toinflux.octopus.time.monotonic", return_value=1000.0):
+        # Six hours on by both clocks: the refresh is due, and the token, which the recorded
+        # answer gives no expiry for, has outlived TOKEN_FALLBACK_SECONDS, so a new one is asked for.
+        now = time.time()
+        with (
+            patch.object(handler.session, "post", post),
+            patch("toinflux.octopus.time.monotonic", return_value=1000.0),
+            patch("toinflux.octopus.time.time", return_value=now),
+        ):
             handler.tariff()
             assert handler.tariff() == IOG
         assert len(calls) == 3
         with (
             patch.object(handler.session, "post", post),
             patch("toinflux.octopus.time.monotonic", return_value=1000.0 + 6 * 3600),
+            patch("toinflux.octopus.time.time", return_value=now + 6 * 3600),
         ):
             assert handler.tariff() == ("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L"), "a switch of tariff is seen"
 
@@ -789,3 +800,379 @@ def test_a_failed_rate_request_costs_the_rate_not_the_consumption(sample_setting
         "Could not fetch the current unit rate for tariff 'E-1R-IOG-SMB-VAR-24-10-29-L' of product "
         "'IOG-SMB-VAR-24-10-29', so 'octopus' collects none: 500 Server Error: Internal Server Error"
     ]
+
+
+# Smart-charging dispatches, from the answers a logger recorded every 5 minutes from 25 to 30
+# November 2026 on a real account (1,428 polls, two charging nights), with the device ID
+# replaced. Every energy arrived as a string, the GraphQL Decimal's serialisation, and negative:
+# import, on the plan as on the completed dispatches. A plan's dispatch started on a half-hour,
+# and one longer than a half-hour carried -3.889 kWh per half-hour (-15.556 over two hours).
+# The shapes agree with the schema's introspection on 2 December 2026. The errors are the
+# recorded answers, which every one cleared by the next poll.
+DEVICE = "00000000-0000-4000-8000-000000000001"
+DEVICES = {"data": {"devices": [{"id": DEVICE}]}}
+NIGHT = int(datetime(2026, 11, 27, 22, 10, tzinfo=timezone.utc).timestamp())
+HALF = int(datetime(2026, 11, 27, 22, 0, tzinfo=timezone.utc).timestamp())
+
+
+def _at(hour, minute=0, day=27):
+    return int(datetime(2026, 11, day, hour, minute, tzinfo=timezone.utc).timestamp())
+
+
+def _planned(*dispatches):
+    return {"data": {"flexPlannedDispatches": list(dispatches)}}
+
+
+def _dispatch(start, end, energy="-3.889", kind="SMART"):
+    return {"start": start, "end": end, "type": kind, "energyAddedKwh": energy}
+
+
+def _completed(*dispatches):
+    return {"data": {"completedDispatches": list(dispatches)}}
+
+
+PLANNED_ERROR = {
+    "errors": [
+        {
+            "message": "Unable to fetch planned dispatches.",
+            "locations": [{"line": 1, "column": 19}],
+            "path": ["flexPlannedDispatches"],
+            "extensions": {
+                "errorType": "APPLICATION",
+                "errorCode": "KT-CT-4340",
+                "errorDescription": "Unable to fetch planned dispatches.",
+            },
+        }
+    ],
+    "data": {"flexPlannedDispatches": None},
+}
+
+
+def _kraken(planned, completed, token=None):
+    """Return a stand-in for session.post answering by query, and its calls.
+
+    ``planned`` and ``completed`` are the answers to successive plan and completed requests.
+    """
+    calls = []
+    plans, done = list(planned), list(completed)
+
+    def post(url, json=None, headers=None, timeout=None):
+        calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+        query = json["query"]
+        if "obtainKrakenToken" in query:
+            answer = token or TOKEN
+        elif "viewer" in query:
+            answer = VIEWER
+        elif "electricityAgreements" in query:
+            answer = _agreements(_agreement(*IOG))
+        elif "devices" in query:
+            answer = DEVICES
+        elif "flexPlannedDispatches" in query:
+            answer = plans.pop(0)
+        else:
+            answer = done.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        response = MagicMock()
+        response.json.return_value = answer
+        return response
+
+    return post, calls
+
+
+def _dispatch_handler(sample_settings, **section):
+    return _handler(sample_settings, charging_slots=True, **section)
+
+
+def _collect(handler, post, now=NIGHT):
+    with patch.object(handler.session, "post", post), patch("toinflux.octopus.time.time", return_value=now):
+        return handler.get_side_points()
+
+
+def _measurement(points, name):
+    return [(header, stamp, fields) for header, stamp, fields in points if header.split(",", 1)[0] == name]
+
+
+def _current(points):
+    return {stamp: fields for _, stamp, fields in _measurement(points, "octopus_planned_dispatches")}
+
+
+class TestDispatchesOff:
+    def test_nothing_is_asked_or_written(self, sample_settings):
+        handler = _handler(sample_settings)
+        post, calls = _kraken([], [])
+        assert _collect(handler, post) == []
+        assert calls == []
+
+    def test_a_quoted_true_leaves_it_off(self, sample_settings):
+        handler = _handler(sample_settings, charging_slots="true")
+        post, calls = _kraken([], [])
+        assert _collect(handler, post) == []
+        assert calls == []
+
+
+class TestThePlan:
+    def test_every_half_hour_to_the_horizon_is_written_with_0_where_none_is_planned(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        post, _ = _kraken(
+            [_planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:30:00+00:00", "-7.778"))], [_completed()]
+        )
+        current = _current(_collect(handler, post))
+        assert min(current) == HALF, "from the half-hour collected in"
+        assert max(current) == HALF + 24 * 3600, "to the horizon"
+        assert len(current) == 49
+        assert current[_at(23, 30)] == {"energy_added_kwh": -3.889, "dispatches": 1}
+        assert current[_at(0, 0, day=28)] == {"energy_added_kwh": -3.889, "dispatches": 1}
+        assert current[_at(23, 0)] == {"energy_added_kwh": 0.0, "dispatches": 0}
+
+    def test_a_recorded_two_hour_dispatch_is_minus_3_889_in_each_half_hour(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        post, _ = _kraken(
+            [_planned(_dispatch("2026-11-28T03:30:00+00:00", "2026-11-28T05:30:00+00:00", "-15.556"))], [_completed()]
+        )
+        current = _current(_collect(handler, post))
+        assert [current[_at(hour, minute, day=28)] for hour, minute in ((3, 30), (4, 0), (4, 30), (5, 0))] == [
+            {"energy_added_kwh": -3.889, "dispatches": 1}
+        ] * 4
+        assert current[_at(5, 30, day=28)] == {"energy_added_kwh": 0.0, "dispatches": 0}
+
+    def test_a_dispatch_part_of_a_half_hour_counts_the_whole_half_hour(self, sample_settings):
+        """Never seen in a recorded plan, which always started on a half-hour; split equally all the same."""
+        handler = _dispatch_handler(sample_settings)
+        post, _ = _kraken(
+            [_planned(_dispatch("2026-11-28T01:15:00+00:00", "2026-11-28T02:00:00+00:00", -7.778))], [_completed()]
+        )
+        current = _current(_collect(handler, post))
+        assert current[_at(1, 0, day=28)] == {"energy_added_kwh": -3.889, "dispatches": 1}
+        assert current[_at(1, 30, day=28)] == {"energy_added_kwh": -3.889, "dispatches": 1}
+
+    def test_each_revision_is_written_once_under_its_own_issued_tag(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        first = _planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00"))
+        moved = _planned(_dispatch("2026-11-28T01:00:00+00:00", "2026-11-28T01:30:00+00:00"))
+        post, _ = _kraken([first, first, moved], [_completed()] * 3)
+        one = _measurement(_collect(handler, post, NIGHT), "octopus_planned_dispatch_revisions")
+        same = _measurement(_collect(handler, post, NIGHT + 300), "octopus_planned_dispatch_revisions")
+        two = _measurement(_collect(handler, post, NIGHT + 600), "octopus_planned_dispatch_revisions")
+        header = (
+            f"octopus_planned_dispatch_revisions,source=octopus_energy,device={DEVICE},issued=2026-11-27T22:10:00Z "
+        )
+        assert one == [
+            (header, NIGHT, {"slots": 1, "issued_at": NIGHT}),
+            (header, _at(23, 30), {"type": "SMART", "issued_at": NIGHT, "energy_added_kwh": -3.889}),
+        ]
+        assert same == [], "an unchanged plan is not written again"
+        assert {h for h, _, _ in two} == {header.replace("22:10:00Z", "22:20:00Z")}, "a revision gets its own series"
+        assert [stamp for _, stamp, _ in two] == [NIGHT + 600, _at(1, 0, day=28)]
+
+    def test_a_revision_that_drops_a_dispatch_overwrites_it_with_0(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        first = _planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00"))
+        post, _ = _kraken([first, _planned()], [_completed()] * 2)
+        _collect(handler, post, NIGHT)
+        points = _collect(handler, post, NIGHT + 300)
+        assert _current(points)[_at(23, 30)] == {"energy_added_kwh": 0.0, "dispatches": 0}
+        revisions = _measurement(points, "octopus_planned_dispatch_revisions")
+        assert [fields for _, _, fields in revisions] == [
+            {"slots": 0, "issued_at": NIGHT + 300}
+        ], "an empty plan is a revision"
+
+    def test_a_plan_past_the_horizon_is_written_to_its_end_and_overwritten_there_later(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        far = _planned(_dispatch("2026-11-28T23:00:00+00:00", "2026-11-28T23:30:00+00:00"))
+        post, _ = _kraken([far, _planned()], [_completed()] * 2)
+        assert max(_current(_collect(handler, post, NIGHT))) == _at(23, 0, day=28)
+        later = _current(_collect(handler, post, NIGHT + 300))
+        assert later[_at(23, 0, day=28)] == {"energy_added_kwh": 0.0, "dispatches": 0}
+
+    def test_an_energy_given_as_a_number_is_taken_too(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        post, _ = _kraken(
+            [_planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00", -3.889))], [_completed()]
+        )
+        assert _current(_collect(handler, post))[_at(23, 30)]["energy_added_kwh"] == -3.889
+
+    def test_a_dispatch_with_no_energy_still_counts(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        post, _ = _kraken(
+            [_planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00", None))], [_completed()]
+        )
+        points = _collect(handler, post)
+        assert _current(points)[_at(23, 30)] == {"energy_added_kwh": 0.0, "dispatches": 1}
+        revision = _measurement(points, "octopus_planned_dispatch_revisions")[1]
+        assert revision[2] == {"type": "SMART", "issued_at": NIGHT}
+
+    def test_the_token_is_kept_between_collections(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        expiring = {
+            "data": {"obtainKrakenToken": {"token": "eyJ-recorded-token-replaced", "payload": {"exp": NIGHT + 3600}}}
+        }
+        post, calls = _kraken([_planned()] * 2, [_completed()] * 2, token=expiring)
+        _collect(handler, post, NIGHT)
+        _collect(handler, post, NIGHT + 1800)
+        assert sum("obtainKrakenToken" in call["json"]["query"] for call in calls) == 1
+        # Inside TOKEN_MARGIN_SECONDS of its exp, so a new one is asked for, and kept.
+        renewed = {"data": {"obtainKrakenToken": {"token": "eyJ-renewed", "payload": {"exp": NIGHT + 7200}}}}
+        post, calls = _kraken([_planned()], [_completed()], token=renewed)
+        _collect(handler, post, NIGHT + 3600 - 299)
+        assert sum("obtainKrakenToken" in call["json"]["query"] for call in calls) == 1
+
+
+class TestCompletedDispatches:
+    def test_each_is_written_at_its_start_with_the_latest_delta_seen(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        one = {"start": "2026-11-28T04:30:00+00:00", "end": "2026-11-28T05:00:00+00:00", "delta": "-0.26"}
+        revised = {**one, "delta": "-1.75"}
+        post, _ = _kraken([_planned()] * 2, [_completed(one), _completed(revised)])
+        first = _measurement(_collect(handler, post), "octopus_completed_dispatches")
+        later = _measurement(_collect(handler, post, NIGHT + 7 * 3600), "octopus_completed_dispatches")
+        header = "octopus_completed_dispatches,source=octopus_energy "
+        assert first == [(header, _at(4, 30, day=28), {"duration_s": 1800, "delta_kwh": -0.26})]
+        assert later == [
+            (header, _at(4, 30, day=28), {"duration_s": 1800, "delta_kwh": -1.75})
+        ], "same point, so it replaces"
+
+
+class TestAFailedPoll:
+    def test_a_failed_plan_keeps_the_completed_dispatches_and_is_said_once(self, sample_settings, caplog):
+        import logging
+
+        handler = _dispatch_handler(sample_settings)
+        done = {"start": "2026-11-28T04:30:00+00:00", "end": "2026-11-28T05:00:00+00:00", "delta": "-1.75"}
+        post, _ = _kraken([PLANNED_ERROR, PLANNED_ERROR, _planned()], [_completed(done)] * 3)
+        with caplog.at_level(logging.INFO):
+            first = _collect(handler, post, NIGHT)
+            _collect(handler, post, NIGHT + 300)
+            recovered = _collect(handler, post, NIGHT + 600)
+        assert [h.split(",")[0] for h, _, _ in first] == ["octopus_completed_dispatches"]
+        said = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert said == [
+            f"Could not collect the planned dispatches for 'octopus': reading the planned dispatches of device "
+            f"{DEVICE!r} failed: Octopus answered ['KT-CT-4340: Unable to fetch planned dispatches. "
+            "(Unable to fetch planned dispatches.)']"
+        ]
+        assert "Collecting the planned dispatches for 'octopus' again (after 2 failure(s))" in caplog.text
+        assert _current(recovered), "and the plan is written again once it answers"
+
+    def test_a_failed_plan_writes_no_revision_and_the_next_answer_is_one(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        plan = _planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00"))
+        post, _ = _kraken([plan, PLANNED_ERROR, plan], [_completed()] * 3)
+        _collect(handler, post, NIGHT)
+        assert _collect(handler, post, NIGHT + 300) == []
+        assert _measurement(_collect(handler, post, NIGHT + 600), "octopus_planned_dispatch_revisions") == []
+
+    def test_a_refused_token_is_not_used_again(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        post, calls = _kraken([PLANNED_ERROR, _planned()], [_completed()] * 2)
+        _collect(handler, post, NIGHT)
+        _collect(handler, post, NIGHT + 300)
+        assert sum("obtainKrakenToken" in call["json"]["query"] for call in calls) == 2
+
+    def test_an_unreadable_energy_is_refused_naming_the_dispatch(self, sample_settings, caplog):
+        import logging
+
+        handler = _dispatch_handler(sample_settings)
+        post, _ = _kraken(
+            [_planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00", "lots"))], [_completed()]
+        )
+        with caplog.at_level(logging.WARNING):
+            assert _collect(handler, post) == []
+        assert "whose energy is not a number" in caplog.text and "'lots'" in caplog.text
+
+    def test_a_dispatch_ending_before_it_starts_is_refused(self, sample_settings, caplog):
+        import logging
+
+        handler = _dispatch_handler(sample_settings)
+        backwards = {"start": "2026-11-28T05:00:00+00:00", "end": "2026-11-28T04:30:00+00:00", "delta": "-1"}
+        post, _ = _kraken([_planned()], [_completed(backwards)])
+        with caplog.at_level(logging.WARNING):
+            points = _collect(handler, post)
+        assert _measurement(points, "octopus_completed_dispatches") == []
+        assert "without a start before its end" in caplog.text
+
+    def test_no_account_is_said_rather_than_guessed(self, sample_settings, caplog):
+        import logging
+
+        handler = _dispatch_handler(sample_settings)
+        two = {"data": {"viewer": {"accounts": [{"number": "A-00000000"}, {"number": "A-11111111"}]}}}
+        post, calls = _account(TOKEN, two, _agreements(), _agreements())
+        with caplog.at_level(logging.WARNING), patch.object(handler.session, "post", post):
+            assert handler.get_side_points() == []
+        assert len(calls) == 4, "one lookup for both parts, not one each"
+        said = [r.getMessage() for r in caplog.records if "dispatches for" in r.getMessage()]
+        assert said == [
+            "Could not collect the dispatches for 'octopus': the account to read dispatches from is not known: "
+            "looking up the accounts failed, or found none or several holding the configured MPAN"
+        ]
+
+
+class TestTheAccount:
+    """The dispatches are read from the account holding the MPAN, found once and kept."""
+
+    TWO = {"data": {"viewer": {"accounts": [{"number": "A-00000000"}, {"number": "A-11111111"}]}}}
+
+    def _router(self, agreements):
+        """Answer by query: the agreements by account number, everything else as _kraken does."""
+        calls = []
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls.append(json)
+            query = json["query"]
+            if "obtainKrakenToken" in query:
+                answer = TOKEN
+            elif "viewer" in query:
+                answer = self.TWO
+            elif "electricityAgreements" in query:
+                answer = agreements[json["variables"]["number"]]
+            elif "devices" in query:
+                answer = DEVICES
+            elif "flexPlannedDispatches" in query:
+                answer = _planned()
+            else:
+                answer = _completed()
+            response = MagicMock()
+            response.json.return_value = answer
+            return response
+
+        return post, calls
+
+    def _sent_to(self, calls):
+        return {call["variables"].get("a") for call in calls if "a" in call["variables"]}
+
+    def test_of_several_accounts_the_one_holding_the_mpan_is_read(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        post, calls = self._router(
+            {
+                "A-00000000": _agreements(_agreement(*IOG, mpan="9999999999999")),
+                "A-11111111": _agreements(_agreement(*IOG)),
+            }
+        )
+        _collect(handler, post)
+        assert self._sent_to(calls) == {"A-11111111"}, "both the devices and the completed dispatches"
+
+    def test_a_tariff_that_cannot_be_settled_does_not_cost_the_dispatches(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        both = _agreements(_agreement(*IOG), _agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L"))
+        post, calls = self._router({"A-00000000": _agreements(), "A-11111111": both})
+        points = _collect(handler, post)
+        assert _current(points), "the plan is written"
+        assert self._sent_to(calls) == {"A-11111111"}
+
+    def test_once_found_the_account_is_not_looked_up_again_while_the_tariff_fails(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        both = _agreements(_agreement(*IOG), _agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L"))
+        post, calls = self._router({"A-00000000": _agreements(), "A-11111111": both})
+        _collect(handler, post, NIGHT)
+        _collect(handler, post, NIGHT + 300)
+        assert sum("viewer" in call["query"] for call in calls) == 1
+
+    def test_the_key_and_the_token_never_reach_a_message(self, sample_settings, caplog):
+        import logging
+
+        handler = _dispatch_handler(sample_settings)
+        post, _ = _kraken([PLANNED_ERROR], [requests.exceptions.ConnectionError("refused")])
+        with caplog.at_level(logging.DEBUG):
+            _collect(handler, post)
+        assert "sk_live_distinctive_key_value" not in caplog.text
+        assert "eyJ-recorded-token-replaced" not in caplog.text

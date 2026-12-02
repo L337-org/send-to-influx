@@ -44,7 +44,7 @@ import re
 import pytest
 
 from toinflux.control_record import PLAN_SOURCE, RECORD_SOURCE, ControlRecord, PlanRecord
-from toinflux.general import known_sources, source_class
+from toinflux.general import known_sources, side_sources, source_class
 from toinflux.mcp_read import FIELD_KINDS
 from toinflux.philipshue import (
     HUE_DEFAULT_TEMPERATURE_UNIT,
@@ -175,6 +175,11 @@ def _declared():
     for source, cls in classes:
         for field, meta in sorted(cls.MCP_FIELD_METADATA.items()):
             out.append((source, field, meta))
+    # Side measurements are read as sources of their own, under their own names, so each is
+    # held to the same standard as one.
+    for source, side in side_sources():
+        for field, meta in sorted(side.fields.items()):
+            out.append((f"{source}_{side.key}", field, meta))
     return out
 
 
@@ -214,7 +219,7 @@ class TestEveryEntrySaysSomething:
         # A ratchet, not a target. Deleting entries to make the checks above pass is the
         # one way to satisfy them while making the answer worse, and it would otherwise
         # leave no trace.
-        assert len(DECLARED) >= 57, f"only {len(DECLARED)} field metadata entries declared, down from 57"
+        assert len(DECLARED) >= 65, f"only {len(DECLARED)} field metadata entries declared, down from 65"
 
 
 class TestDescriptionsEarnTheirBytes:

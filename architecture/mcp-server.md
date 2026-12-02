@@ -466,6 +466,21 @@ relative ranges only look back. A control does not name `<source>_forecast`, whi
 `toinflux/inputs.py` reads it from the forecast measurement, where `validate_control_sources()`
 has checked it is collected. See `CONTROLS.md`, "Reading a forecast".
 
+### So are side measurements
+
+A class's `SIDE_MEASUREMENTS` (Octopus's dispatches) are offered as `<source>_<key>` by
+`side_source_names()`, where the switch each names is on. `side_record_class()` makes one
+`SideRecord` subclass per side measurement, because `handler_class()` callers read class
+attributes without building a handler, and `MCP_FORECAST` differs between them: True for the
+current plan and its revisions, whose newest points are in the future, False for the completed
+dispatches. A control names the field on the source itself, and `validate_control_sources()`
+names the source to use where one is named as MCP names it (`_forecast_source_hint()`).
+
+**The revisions are not an instance axis.** Each revision is its own series under an `issued`
+tag, and `MCP_INSTANCE_TAG` would list every issue time as an instance in the schema, growing
+without bound. Every revision point carries `issued_at` as a field instead, so rows of different
+revisions read back by `query_history` can be told apart.
+
 ### A tag is either a constant to pin or an axis to enumerate
 
 They are different attributes and confusing them gives wrong answers.

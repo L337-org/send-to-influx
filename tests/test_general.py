@@ -1665,3 +1665,37 @@ class TestASourceCanRefuseItsOwnSettings:
 
         assert DataHandler.settings_problems("hue", sample_settings["hue"]) == []
         validate_settings(sample_settings)
+
+
+class TestSideMeasurementSwitches:
+    """The switch for Octopus's dispatches, ``charging_slots``, read with a strict ``is True``."""
+
+    def _with(self, sample_settings, **section):
+        sample_settings["sources"] = [*sample_settings.get("sources", []), "octopus"]
+        sample_settings["octopus"] = {
+            "db": "energy",
+            "interval": 300,
+            "api_key": "k",
+            "mpan": "0",
+            "meter_serial": "0",
+            **section,
+        }
+        return sample_settings
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_a_bool_is_accepted(self, sample_settings, value):
+        validate_settings(self._with(sample_settings, charging_slots=value))
+
+    @pytest.mark.parametrize("value", ["true", 1, None])
+    def test_anything_else_is_refused_rather_than_read_as_off(self, sample_settings, value):
+        with pytest.raises(ConfigError, match=f"octopus.charging_slots must be true or false \\(got {value!r}\\)"):
+            validate_settings(self._with(sample_settings, charging_slots=value))
+
+    def test_every_side_measurement_is_listed_with_its_source(self):
+        from toinflux.general import side_sources
+
+        assert [(source, side.key) for source, side in side_sources()] == [
+            ("octopus", "planned_dispatches"),
+            ("octopus", "planned_dispatch_revisions"),
+            ("octopus", "completed_dispatches"),
+        ]

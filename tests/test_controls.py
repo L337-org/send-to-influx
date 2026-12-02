@@ -2269,3 +2269,66 @@ class TestValidatingLoadsNoMcp:
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "[]"
+
+
+class TestASideMeasurementInput:
+    """A field of a side measurement is usable only with its switch on, and named on the source."""
+
+    SLOTS = {"product_code": "P", "tariff_code": "T", "charging_slots": True}
+
+    def _settings(self, **octopus):
+        return {
+            **FORECASTING,
+            "sources": ["openmeteo", "carbonintensity", "hue", "octopus"],
+            "octopus": {**self.SLOTS, **octopus},
+        }
+
+    def _document(self, field="dispatches", source="octopus", fallback=None):
+        document = a_planning_control()
+        document["inputs"]["slot"] = {"source": source, "field": field}
+        if fallback is not None:
+            document["inputs"]["slot"]["fallback"] = fallback
+        document["plan"]["cost"] = "if(slot > 0, 6.6, 30)"
+        return document
+
+    def test_switched_on_it_needs_nothing_more(self):
+        errors = validate_control_sources(self._document(), self._settings())
+        assert not any("inputs['slot']" in error for error in errors)
+
+    def test_switched_off_it_is_refused_naming_the_switch(self):
+        settings = self._settings(charging_slots=False)
+        errors = [e for e in validate_control_sources(self._document(fallback=0), settings) if "inputs['slot']" in e]
+        assert errors == [
+            "inputs['slot']: field 'dispatches' is collected into 'octopus_planned_dispatches' only with "
+            "octopus.charging_slots: true, which this installation does not set"
+        ]
+
+    def test_a_plan_reading_it_with_the_switch_off_is_sent_to_the_switch(self):
+        settings = self._settings(charging_slots=False)
+        (error,) = [e for e in validate_control_sources(self._document(), settings) if "the plan reads it" in e]
+        assert "collect it ahead with octopus.charging_slots" in error
+
+    def test_a_plan_reading_a_completed_dispatch_needs_a_fallback(self):
+        settings = self._settings()
+        (error,) = [
+            e for e in validate_control_sources(self._document("delta_kwh"), settings) if "the plan reads it" in e
+        ]
+        assert "'octopus_completed_dispatches' holds nothing ahead and it has no fallback; give it one" in error
+
+    def test_named_as_mcp_names_it_the_source_to_use_is_said(self):
+        errors = validate_control_sources(self._document(source="octopus_planned_dispatches", fallback=0), FORECASTING)
+        assert any(
+            "source 'octopus_planned_dispatches' is not one this build collects from; "
+            "'octopus_planned_dispatches' is read through source 'octopus' itself, so name source 'octopus' and "
+            "the field: 'dispatches', 'energy_added_kwh'" in error
+            for error in errors
+        ), errors
+
+    def test_the_revisions_get_no_such_hint_because_a_control_cannot_read_them(self):
+        errors = validate_control_sources(
+            self._document(source="octopus_planned_dispatch_revisions", fallback=0), FORECASTING
+        )
+        assert any(
+            e.endswith("source 'octopus_planned_dispatch_revisions' is not one this build collects from")
+            for e in errors
+        ), errors

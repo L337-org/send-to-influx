@@ -23,6 +23,7 @@ import warnings
 import urllib3
 import requests
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from toinflux.exceptions import ConfigError, SourceConnectionError, ToInfluxError, ToolParamError
 from toinflux.general import FORECAST_LEADS_KEY, load_settings, render_external
 
@@ -119,6 +120,18 @@ def forecast_field_name(field, lead_hours):
     return f"{field}_forecast_{lead_hours}h"
 
 
+def rfc3339(seconds):
+    """Format unix seconds as the RFC3339 UTC time InfluxQL takes as a string literal.
+
+    Args:
+        seconds (float): unix seconds
+
+    Returns:
+        str: such as ``2026-12-02T11:00:00Z``, to the whole second
+    """
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def forecast_field_parts(handler, field):
     """Return what a forecast field is a forecast of, and how far ahead, or None.
 
@@ -169,6 +182,55 @@ def forecast_slots(slot_times, now, lead_hours):
         if slot is not None:
             chosen[lead] = slot
     return chosen
+
+
+@dataclass(frozen=True)
+class SideMeasurement:
+    """A measurement a source writes beside its live one that is neither its reading nor a forecast.
+
+    Declared by a source class in ``SIDE_MEASUREMENTS``, switched on by a boolean key of its own in
+    the source's section, and written by ``get_side_points()``. Each is read over MCP as a
+    read-only source, ``<source>_<key>``, and the fields in ``inputs`` can be named by a control
+    input as fields of the source itself.
+
+    Attributes:
+        key (str): its short name; MCP offers it as ``<source>_<key>``
+        header (str): the line-protocol header its points are written under
+        setting (str): the boolean key in the source's section that switches it on
+        description (str): what it holds, for an MCP client
+        fields (dict): field key -> metadata, as ``MCP_FIELD_METADATA``
+        inputs (tuple): the fields a control input may name. Empty where its series cannot be
+            read as one, as a measurement keeping every revision under a tag cannot
+        ahead_hours (int or None): set where values are stamped at the time they apply and every
+            collection writes them from the current half-hour to this many hours ahead. A
+            control reads the value for now as the newest point at or before now, and judges its
+            age by how far the newest point falls short of this horizon, because the point for
+            now was written ahead and its own timestamp says nothing about when. A plan reads it
+            ahead as it reads published values
+        future (bool): whether its newest points can be in the future, so the MCP current-state
+            read refuses it
+        max_age (int or None): how old, in seconds, an input's reading of it may be where the
+            input names none, in place of the source's ``DEFAULT_MAX_AGE``
+    """
+
+    key: str
+    header: str
+    setting: str
+    description: str
+    fields: dict
+    inputs: tuple = ()
+    ahead_hours: "int | None" = None
+    future: bool = False
+    max_age: "int | None" = None
+
+    @property
+    def measurement(self):
+        """Return the measurement its points are written to.
+
+        Returns:
+            str: the header's measurement name
+        """
+        return self.header.split(",", 1)[0]
 
 
 def worker_label(source, instance=None):
@@ -257,6 +319,8 @@ class DataHandler:
             measurement. Needs ``FORECAST_HEADER``.
         PUBLISHED_SETTING (str or None): None - the boolean key in the source's section that
             switches collecting ``PUBLISHED_FIELDS`` on.
+        SIDE_MEASUREMENTS (tuple): empty - the ``SideMeasurement`` s this source can write beside
+            its live measurement, each switched on by a setting of its own.
         MCP_FORECAST (bool): False - whether this source holds forecasts stamped at the time
             they are for. True only on the MCP layer's read-only forecast sources.
         MCP_FORECAST_KIND (str): "forecasts, stamped at the time they are for" - what such a
@@ -403,6 +467,9 @@ class DataHandler:
     PUBLISHED_FIELDS: tuple = ()
     # The boolean key in the source's section that switches PUBLISHED_FIELDS on. Off when absent.
     PUBLISHED_SETTING: "str | None" = None
+    # Measurements written beside the live one that are neither the reading nor a forecast of
+    # it, each switched on by its own key: Octopus's dispatches. See SideMeasurement.
+    SIDE_MEASUREMENTS: tuple = ()
     # Whether this source holds forecasts, stamped at the time they are for. True only on the
     # MCP layer's read-only forecast sources: their newest point is in the future, so the
     # current-state read refuses them rather than reporting a forecast as the present.
@@ -478,6 +545,43 @@ class DataHandler:
         return list(cls.PUBLISHED_FIELDS) if source_settings.get(cls.PUBLISHED_SETTING) is True else []
 
     @classmethod
+    def side_measurements_for(cls, source_settings):
+        """Return the side measurements this installation collects for this source.
+
+        Each one whose setting is ``True`` in the section, tested with ``is True`` as
+        ``published_fields_for()`` tests its own.
+
+        Args:
+            source_settings (dict): the source's settings section
+
+        Returns:
+            list: ``SideMeasurement`` s, in the order the class declares them
+        """
+        if not isinstance(source_settings, dict):
+            return []
+        return [side for side in cls.SIDE_MEASUREMENTS if source_settings.get(side.setting) is True]
+
+    @classmethod
+    def side_input_of(cls, field, source_settings=None):
+        """Return the side measurement a control input's field is read from, or None.
+
+        The one answer to "which side measurement holds this input", shared by the reads, the
+        planner and validation so they cannot disagree.
+
+        Args:
+            field (object): the field name from the control document
+            source_settings (dict or None): the source's settings section, to find only one that
+                is switched on; None to find it whether or not it is
+
+        Returns:
+            SideMeasurement or None: the one whose ``inputs`` name the field
+        """
+        if not isinstance(field, str):
+            return None
+        sides = cls.SIDE_MEASUREMENTS if source_settings is None else cls.side_measurements_for(source_settings)
+        return next((side for side in sides if field in side.inputs), None)
+
+    @classmethod
     def collects_ahead_for(cls, source_settings):
         """Return whether this installation stores anything ahead for this source.
 
@@ -528,6 +632,25 @@ class DataHandler:
 
         Raises:
             SourceConnectionError: the forecast could not be fetched or was not understood
+        """
+        return []
+
+    def get_side_points(self):
+        """Fetch the points this source writes to its side measurements that are switched on.
+
+        Separate from ``get_data()`` and ``get_forecast()`` for the same reasons the forecast
+        is: the live reads must not pay for it, and its failure must not cost the reading. A
+        source whose side measurements come from separate requests reports a failed one itself,
+        once per outage, and returns what the others gave, so one failing cannot lose another's
+        points. The base has none and returns an empty list.
+
+        Returns:
+            list: ``(header, timestamp, {field: value})`` triples, each header one of
+                ``SIDE_MEASUREMENTS``. Empty when none is switched on.
+
+        Raises:
+            SourceConnectionError: nothing could be fetched at all, for the collection loop to
+                report once per outage
         """
         return []
 
@@ -727,13 +850,29 @@ class DataHandler:
         Raises:
             InfluxWriteError: a point cannot be written at all - see ``send_data()``
         """
-        header = self.FORECAST_HEADER
-        if header is None or not points:
+        if self.FORECAST_HEADER is None:
+            return
+        self.send_side_points([(self.FORECAST_HEADER, timestamp, fields) for timestamp, fields in points])
+
+    def send_side_points(self, points) -> None:
+        """Hand points to the writer, each under the header it names.
+
+        The idiom of ``send_forecast()``, which uses it: ``send_data()`` with the header swapped
+        in and put back however the write ends, so a failure cannot leave the next reading under
+        another measurement.
+
+        Args:
+            points (list): ``(header, timestamp, {field: value})`` triples
+
+        Raises:
+            InfluxWriteError: a point cannot be written at all - see ``send_data()``
+        """
+        if not points:
             return
         original_header = self.influx_header
         try:
-            self.influx_header = header
-            for timestamp, fields in points:
+            for header, timestamp, fields in points:
+                self.influx_header = header
                 self.send_data(data=fields, timestamp=timestamp)
         finally:
             self.influx_header = original_header
@@ -873,7 +1012,7 @@ def _quote_string_literal(value):
     return f"'{escaped}'"
 
 
-def _build_single_point_query(measurement, tag_filters, fields, order, group_by_tag=None, limit=1):
+def _build_single_point_query(measurement, tag_filters, fields, order, group_by_tag=None, limit=1, before=None):
     """Build an InfluxQL SELECT for one point at either end of a measurement, or a few.
 
     Shared by :func:`build_latest_query` and :func:`build_edge_time_query` - kept as one
@@ -898,6 +1037,8 @@ def _build_single_point_query(measurement, tag_filters, fields, order, group_by_
             single point across the whole measurement
         limit (int): how many points to return, per series once grouped; one unless the
             caller needs the points before the newest too
+        before (str or None): an RFC3339 time to read at or before, or None for no bound; a
+            quoted string literal like the tag values
 
     Returns:
         str: the InfluxQL query
@@ -924,6 +1065,8 @@ def _build_single_point_query(measurement, tag_filters, fields, order, group_by_
     for tag_key, tag_value in sorted(tag_filters.items()):
         _validate_identifier(tag_key, "tag")
         conditions.append(f"{_quote_identifier(tag_key)} = {_quote_string_literal(tag_value)}")
+    if before is not None:
+        conditions.append(f"time <= {_quote_string_literal(before)}")
     if conditions:
         query += f" WHERE {' AND '.join(conditions)}"
     if group_by_tag:
@@ -935,7 +1078,7 @@ def _build_single_point_query(measurement, tag_filters, fields, order, group_by_
     return query + f" ORDER BY time {order} LIMIT {limit}"
 
 
-def build_latest_query(measurement, tag_filters, fields, group_by_tag=None, limit=1):
+def build_latest_query(measurement, tag_filters, fields, group_by_tag=None, limit=1, before=None):
     """Build an InfluxQL SELECT for the most recent point of a measurement, newest first.
 
     The current-state read for a non-live source (see MCP_LIVE_STATE), and a control input's
@@ -948,11 +1091,13 @@ def build_latest_query(measurement, tag_filters, fields, group_by_tag=None, limi
         group_by_tag (str or None): a tag key to return one point per value of, or None for a
             single point across the whole measurement
         limit (int): how many of the newest points to return
+        before (str or None): an RFC3339 time; the newest points at or before it rather than
+            the newest of all, for a series written ahead of the present
 
     Returns:
         str: the InfluxQL query
     """
-    return _build_single_point_query(measurement, tag_filters, fields, "DESC", group_by_tag, limit)
+    return _build_single_point_query(measurement, tag_filters, fields, "DESC", group_by_tag, limit, before)
 
 
 def build_range_query(measurement, tag_filters, fields, start, end, limit, group_by_tags=()):
