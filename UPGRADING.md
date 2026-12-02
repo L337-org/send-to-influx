@@ -4,7 +4,7 @@ Version-specific steps needed when moving between releases. Anything not listed 
 with no action: `settings.yaml` is never rewritten by an upgrade, and new configuration is
 optional with a safe default.
 
-## 6.3 to 6.4
+## 6.3 to 7.0
 
 ### `output.max_level` can no longer read `setpoint`
 
@@ -13,7 +13,7 @@ If none does, skip this section.
 
 From 6.2 a cap could read `setpoint`. A cap that moves with the setpoint is no cap, because the
 setpoint can rise to any value, and a control that plans ahead chooses its own setpoint, so it
-would be moving its own limit. From 6.4 only `pid.starting_output` can read `setpoint`.
+would be moving its own limit. From 7.0 only `pid.starting_output` can read `setpoint`.
 
 **What happens if you do nothing:** `--check-config` reports the control as invalid
 (`output.max_level: reads 'setpoint', which only pid.starting_output can read ...`), and the
@@ -30,7 +30,7 @@ level, skip this section.
 
 Of stages sharing a level, the earliest declared is the one a demand at that level runs, so you
 can choose which does the steady work - except that at the very top of the ladder 6.3 ran the
-last declared instead. From 6.4 the top follows the same rule as everywhere else, so where a cap
+last declared instead. From 7.0 the top follows the same rule as everywhere else, so where a cap
 or the ladder's end puts the demand at a shared top level, the first declared of those stages
 runs where the last did before.
 
@@ -48,7 +48,7 @@ those stages rather than the last. Nothing fails.
 `setpoint`. If none is, skip this section.
 
 From 6.2 a rule in `pid.starting_output` or `output.max_level` can read `setpoint`, which is
-the value `pid.setpoint` produced that cycle (6.4 withdrew it from `output.max_level`; see
+the value `pid.setpoint` produced that cycle (7.0 withdrew it from `output.max_level`; see
 above). A declared name spelt the same would make the
 one word mean two things, so it is refused.
 
