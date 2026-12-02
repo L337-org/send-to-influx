@@ -446,10 +446,13 @@ real servers in `tests/integration/test_control_plan_influxdb.py`.
 ### Forecasts are read the same way
 
 `forecast_sources()` names `<source>_forecast` for each configured source whose class has a
-`FORECAST_HEADER` and whose section sets `forecast_hours`, and `readable_sources()` adds them.
+`FORECAST_HEADER` and whose section switches something ahead on (`collects_ahead_for()`: lead
+times with `forecast_hours`, or published values with the class's `PUBLISHED_SETTING`, Octopus's
+`rates_ahead`), and `readable_sources()` adds them.
 `_construct()` builds a `ForecastRecord` on the collector's own section, so it reads the database
 the collector wrote to; its measurement comes from the header, and its field metadata is built
-from the configured fields and lead times, with each base field's unit from the collector's
+from the configured fields and lead times, or from the published fields under their own names,
+with each base field's unit from the collector's
 `MCP_FIELD_METADATA` or `FORECAST_UNITS`. Being instance attributes, they reach
 `get_documentation` too, which reads `MCP_FIELD_METADATA` without a round trip.
 

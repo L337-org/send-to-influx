@@ -416,6 +416,9 @@ octopus:
   # Useful for time-of-use tariffs such as Agile Octopus
   # product_code: "AGILE-FLEX-22-11-25"
   # tariff_code: "E-1R-AGILE-FLEX-22-11-25-C"
+  # Optional: also record every unit rate published ahead, one point per half-hour, in the
+  # octopus_rates measurement, for a control to plan against. Needs product_code and tariff_code.
+  # rates_ahead: true
 
 # Nuki smart lock settings (lock + door sensor state, via the shared MQTT broker above)
 nuki:

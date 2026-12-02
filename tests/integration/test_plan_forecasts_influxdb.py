@@ -18,6 +18,7 @@ import requests
 from tests.harness.installation import Installation
 from toinflux.general import enabled_sources, load_settings
 from toinflux.lookahead import Lookahead, stored_forecasts
+from toinflux.octopus import Octopus
 from toinflux.openmeteo import OpenMeteo
 
 pytestmark = pytest.mark.integration
@@ -106,3 +107,54 @@ def test_a_plan_reads_each_lead_time_back_and_takes_the_shortest_that_reaches_ea
     assert by_start[hour + 2 * HOUR] == (12.0, "forecast 3h")
     assert by_start[hour + 3 * HOUR] == (23.0, "forecast 8h"), "past the 3-hour series' reach, the 8-hour one"
     assert by_start[hour + 7 * HOUR] == (27.0, "forecast 8h")
+
+
+def test_a_plan_reads_published_rates_back_as_one_series(tmp_path, influx_server, influx_database):
+    """Octopus's writer stores each half-hour's rate under the live field's name in octopus_rates;
+    the control's read has to find it there, not in the live octopus measurement."""
+    installation = Installation(tmp_path, sources=["octopus", "openmeteo"])
+    installation.set_settings("influx", **influx_server.settings)
+    installation.set_settings("openmeteo", db=influx_database, fields=["temperature_2m"])
+    installation.set_settings(
+        "octopus",
+        db=influx_database,
+        interval=1800,
+        api_key="placeholder",
+        mpan="0",
+        meter_serial="0",
+        product_code="AGILE-24-10-01",
+        tariff_code="E-1R-AGILE-24-10-01-C",
+        rates_ahead=True,
+    )
+    now = int(time.time())
+    slot = now - now % 1800
+    handler = Octopus("octopus", settings_file=installation.settings_file)
+    try:
+        # A live point at a different price, so a read of the wrong measurement shows.
+        handler.influx_header = "octopus,source=octopus_energy "
+        handler.send_data(data={"unit_rate_p_per_kwh": 99.0}, timestamp=slot)
+        handler.send_forecast([(slot + index * 1800, {"unit_rate_p_per_kwh": 10.0 + index}) for index in range(-1, 12)])
+    finally:
+        handler.session.close()
+    document = _heating()
+    document["inputs"]["outside"]["fallback"] = 5.0
+    document["inputs"]["price"] = {"source": "octopus", "field": "unit_rate_p_per_kwh"}
+    document["plan"].update({"cost": "price", "step_minutes": 30})
+    settings = load_settings(installation.settings_file)
+    lookahead = Lookahead(document)
+    with requests.Session() as session:
+        forecasts = stored_forecasts(
+            session, settings, lookahead, slot, enabled_sources(settings), installation.settings_file
+        )
+
+    offset, series = forecasts["price"]
+    assert offset == 0 and list(series) == [0]
+    assert [value for _, value in series[0]] == [10.0 + index for index in range(-1, 12)]
+    outlook = lookahead.outlook(9.0, {"floor": 8.0, "inside": 9.0, "outside": 5.0, "price": 99.0}, slot, forecasts)
+    assert outlook.horizon == slot + 12 * 1800, "as far as the published rates reach"
+    by_start = {
+        planned.step.start: (values["price"], source["price"])
+        for planned, values, source in zip(outlook.plan.steps, outlook.values, outlook.sources)
+    }
+    assert by_start[slot + 1800] == (11.0, "published")
+    assert by_start[slot + 11 * 1800] == (21.0, "published")

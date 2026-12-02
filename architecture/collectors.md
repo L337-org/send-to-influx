@@ -219,6 +219,21 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
   old field set and the new field set, where any ties go to the new field set". So a slot rewritten
   by a later fetch holds the later value. The union also means a field the API stops returning
   keeps its last stored value at that slot rather than disappearing.
+- **Published values ahead are not forecasts** (`PUBLISHED_FIELDS`, `PUBLISHED_SETTING`,
+  `published_fields_for()`). Octopus's `rates_ahead` stores each published unit rate under the live
+  field's own name in `octopus_rates`, with no lead time: a published price is the same however far
+  ahead it was read, so one field per lead would store it several times. A class with a
+  `FORECAST_HEADER` but no `FORECAST_MAX_LEAD_HOURS` is a published-only source, and
+  `forecast_field_parts()` treats no field there as a lead-time forecast. **Every published period
+  is written as the half-hours it covers**: the planner takes a series' slot width from its
+  smallest gap (`forecast_spacing()`), so Intelligent Octopus Go's six- and eighteen-hour periods
+  stamped only at their starts would read as six-hourly slots that leave most of the long period
+  uncovered. Rejected: a point per period with the planner taught each period's end, which keeps
+  the data closer to the API but changes the control loop for one source's shape. Two prices for
+  one half-hour (Octopus's per-payment-method answers) are refused rather than one chosen, and so
+  is a second page, rather than storing the first as if it were all. The request is sent without
+  the account key, because the rates are public and a wrong key would have them refused (401,
+  observed).
 - **Open-Meteo is asked with `timeformat=unixtime`**, so slot times are UTC epoch seconds and need
   no offset applied, and with the API's own `forecast_hours` parameter (not our setting of the same
   name) at the longest lead plus two, because the series starts at

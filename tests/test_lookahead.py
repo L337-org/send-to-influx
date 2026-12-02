@@ -16,7 +16,17 @@ from toinflux import lookahead
 from toinflux.carbonintensity import CarbonIntensity
 from toinflux.exceptions import ConfigError
 from toinflux.general import known_sources, source_class
-from toinflux.lookahead import FROM_CLOCK, FROM_FALLBACK, FROM_READING, MAX_FORECAST_POINTS, Lookahead, stored_forecasts
+from toinflux.lookahead import (
+    FROM_CLOCK,
+    FROM_FALLBACK,
+    FROM_PUBLISHED,
+    FROM_READING,
+    MAX_FORECAST_POINTS,
+    PUBLISHED_LEAD,
+    Lookahead,
+    stored_forecasts,
+)
+from toinflux.octopus import Octopus
 from toinflux.openmeteo import OpenMeteo
 from toinflux.planner import PlanningError
 from toinflux.staging import bracket, cap_ladder
@@ -728,6 +738,7 @@ class TestStoredForecasts:
     @pytest.fixture
     def reads(self, monkeypatch):
         asked = self.Asked()
+        asked.ahead = []
         sections = dict(self.SECTIONS)
 
         @contextlib.contextmanager
@@ -735,8 +746,9 @@ class TestStoredForecasts:
             source_class, section = sections[source]
             yield real_handler(source_class, section)
 
-        def history(session, settings, handler, field, start, end, limit):
+        def history(session, settings, handler, field, start, end, limit, ahead=False):
             asked.append((field, start, end, limit))
+            asked.ahead.append(ahead)
             return hourly(NOW - HOUR, NOW + 3 * HOUR, 1.0)
 
         monkeypatch.setattr(lookahead, "source_handler", handler)
@@ -784,7 +796,7 @@ class TestStoredForecasts:
         monkeypatch.setattr(
             lookahead,
             "history_points",
-            lambda *args: hourly(NOW - HOUR, NOW + 24 * HOUR, lambda moment: (moment - NOW) / HOUR),
+            lambda *args, **kwargs: hourly(NOW - HOUR, NOW + 24 * HOUR, lambda moment: (moment - NOW) / HOUR),
         )
         document = heating()
         document["inputs"]["rising"] = {"source": "openmeteo", "field": "temperature_2m", "difference": True}
@@ -796,6 +808,47 @@ class TestStoredForecasts:
         assert outlook.values[1]["rising"] == pytest.approx(0.25)
         assert outlook.sources[1]["rising"] == "forecast 24h"
         assert outlook.plan.steps[1].step.price == 6.6
+
+    RATES = {"product_code": "AGILE-24-10-01", "tariff_code": "E-1R-AGILE-24-10-01-C", "rates_ahead": True}
+
+    def priced(self):
+        document = heating()
+        document["inputs"]["price"] = {"source": "octopus", "field": "unit_rate_p_per_kwh"}
+        document["plan"]["cost"] = "price"
+        return document
+
+    def test_a_published_field_is_read_once_from_the_forecast_measurement(self, reads):
+        """Under the live field's own name, with no lead time, and far enough ahead to reach
+        whatever the source stored: a published price is the same however far ahead it was read."""
+        reads.sections["octopus"] = (Octopus, dict(self.RATES))
+        found = self.found(self.priced())
+        assert list(found["price"][1]) == [PUBLISHED_LEAD]
+        assert found["price"][0] == 0
+        published = [(read, ahead) for read, ahead in zip(reads, reads.ahead) if read[0] == "unit_rate_p_per_kwh"]
+        assert [(field, start, end) for (field, start, end, _), _ in published] == [
+            ("unit_rate_p_per_kwh", "2026-12-01T17:00:00Z", "2026-12-08T20:00:00Z")
+        ]
+        assert [ahead for _, ahead in published] == [True]
+        assert not any(ahead for read, ahead in zip(reads, reads.ahead) if read[0] != "unit_rate_p_per_kwh")
+
+    def test_a_plan_takes_a_published_value_ahead_and_says_so(self, reads, monkeypatch):
+        reads.sections["octopus"] = (Octopus, dict(self.RATES))
+        found = self.found(self.priced())
+        found["price"] = (
+            0,
+            {PUBLISHED_LEAD: hourly(NOW - HOUR, NOW + 3 * HOUR, lambda moment: 10.0 + (moment - NOW) / HOUR)},
+        )
+        outlook = Lookahead(self.priced()).outlook(READING, {**BINDINGS, "price": 99.0}, NOW, found)
+        assert outlook.sources[1]["price"] == FROM_PUBLISHED
+        assert outlook.values[1]["price"] == pytest.approx(10.0 + (outlook.plan.steps[1].step.start - NOW) // HOUR)
+
+    def test_with_published_values_switched_off_a_priced_input_takes_its_fallback(self, reads):
+        reads.sections["octopus"] = (Octopus, {**self.RATES, "rates_ahead": False})
+        document = self.priced()
+        document["inputs"]["price"]["fallback"] = 30.0
+        found = self.found(document)
+        assert "price" not in found
+        assert "unit_rate_p_per_kwh" not in [field for field, *_ in reads]
 
     def test_an_input_naming_a_forecast_field_reads_the_base_fields_forecasts(self, reads):
         document = heating()
@@ -822,7 +875,9 @@ class TestStoredForecasts:
 
     def test_a_series_too_long_to_be_one_plans_is_refused_rather_than_buffered(self, reads, monkeypatch):
         monkeypatch.setattr(
-            lookahead, "history_points", lambda *args: [(NOW + index, 1.0) for index in range(MAX_FORECAST_POINTS + 1)]
+            lookahead,
+            "history_points",
+            lambda *args, **kwargs: [(NOW + index, 1.0) for index in range(MAX_FORECAST_POINTS + 1)],
         )
         with pytest.raises(PlanningError, match="more than"):
             self.found(heating())

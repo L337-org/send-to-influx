@@ -1148,12 +1148,36 @@ def _validate_source_block(source, settings, is_v2):
     errors.extend(_validate_duration(source, source_cfg, MINIMUM_INTERVAL_KEY))
     errors.extend(_validate_duration(source, source_cfg, MAX_AGE_KEY))
     errors.extend(_validate_forecast_leads(source, source_cfg))
+    errors.extend(_validate_published(source, source_cfg))
     try:
         errors.extend(source_class(source).settings_problems(source, source_cfg))
     except ConfigError:
         # An unknown source is reported by the sources check; nothing more to say here.
         pass
     return errors
+
+
+def _validate_published(source, source_cfg):
+    """Return errors for the switch that collects a source's published values ahead.
+
+    Read with a strict ``is True``, so a quoted ``"true"`` would leave it off without a word;
+    refused here instead, as ``mcp_read_write`` is.
+
+    Args:
+        source (str): the source name, for the message
+        source_cfg (dict): that source's settings section
+
+    Returns:
+        list: error strings, empty when the key is absent, not this source's, or a bool
+    """
+    try:
+        key = source_class(source).PUBLISHED_SETTING
+    except ConfigError:
+        # An unknown source is reported by the sources check; nothing more to say here.
+        return []
+    if key is None or key not in source_cfg or isinstance(source_cfg[key], bool):
+        return []
+    return [f"{source}.{key} must be true or false (got {source_cfg[key]!r})"]
 
 
 def _validate_forecast_leads(source, source_cfg):

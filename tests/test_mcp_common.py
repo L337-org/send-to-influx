@@ -433,6 +433,44 @@ class TestForecastsAreReadable:
         finally:
             close_session(handler.session)
 
+    def _rates(self, installation, **section):
+        installation.set_sources("hue", "openmeteo", "carbonintensity", "octopus")
+        installation.set_settings(
+            "octopus",
+            db="energy",
+            interval=1800,
+            api_key="placeholder",
+            mpan="0",
+            meter_serial="0",
+            product_code="AGILE-24-10-01",
+            tariff_code="E-1R-AGILE-24-10-01-C",
+            **section,
+        )
+
+    def test_published_rates_are_offered_once_switched_on(self, installation):
+        from toinflux.mcp_common import readable_sources
+
+        self._rates(installation)
+        assert "octopus_forecast" not in readable_sources(installation.settings)
+        self._rates(installation, rates_ahead=True)
+        assert "octopus_forecast" in readable_sources(installation.settings)
+
+    def test_published_rates_are_read_under_the_live_field_name(self, installation):
+        self._rates(installation, rates_ahead=True)
+        handler = resolve_handler("octopus_forecast", installation.settings, installation.settings_file)
+        try:
+            assert handler.MCP_MEASUREMENT == "octopus_rates"
+            assert handler.source_settings["db"] == "energy"
+            assert handler.MCP_FORECAST is True
+            assert list(handler.MCP_FIELD_METADATA) == ["unit_rate_p_per_kwh"]
+            meaning = handler.MCP_FIELD_METADATA["unit_rate_p_per_kwh"]
+            assert meaning["unit"] == "pence/kWh (inc. VAT)" and meaning["kind"] == "gauge"
+            assert "_forecast_<N>h" not in handler.MCP_DESCRIPTION, "published values have no lead time"
+            assert "Values octopus publishes ahead" in handler.MCP_DESCRIPTION
+            assert "A control input names source 'octopus' with the field" in handler.MCP_DESCRIPTION
+        finally:
+            close_session(handler.session)
+
     def test_unswitched_it_is_an_unknown_source(self, installation):
         with pytest.raises(ToolParamError, match="unknown source 'openmeteo_forecast'"):
             resolve_handler("openmeteo_forecast", installation.settings, installation.settings_file)

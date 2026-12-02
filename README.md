@@ -223,6 +223,11 @@ If you also configure `gas_mprn` and `gas_meter_serial`, gas consumption is coll
 If you are on a time-of-use tariff (e.g. Agile Octopus), you can also configure `product_code` and
 `tariff_code` to collect the current electricity unit rate alongside consumption.
 
+Set `rates_ahead: true` as well to record every unit rate Octopus has published ahead, one point
+per half-hour, in its own `octopus_rates` measurement. That is up to the end of tomorrow on Agile,
+and the fixed periods to the next morning on Go, Cosy, Flux and Intelligent Octopus Go. A control
+can plan against them; see [UNITS.md](UNITS.md#octopus-energy-octopus).
+
 Note: smart meter readings are typically delayed by up to 24 hours, so consumption data always
 represents a recent-past reading rather than real-time usage.
 

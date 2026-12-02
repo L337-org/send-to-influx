@@ -1524,11 +1524,14 @@ Every input the plan reads at a future step - the model's inputs, and what `lowe
   the step. An input on `temperature_2m` takes the stored `temperature_2m_forecast_<N>h` series;
   one on carbonintensity's `intensity_actual` takes `intensity_forecast_<N>h`. An input that
   names a forecast field itself takes the forecast that far past each step;
+* **a published value of its field**, where its source publishes values ahead and the
+  installation collects them: an input on octopus's `unit_rate_p_per_kwh` takes the rate stored
+  for each step's half-hour with `octopus.rates_ahead` on. Recorded as `published`;
 * **the clock**, exactly;
 * **its `fallback`**, for any other input. A signal seen now, such as a car charging, so counts for
   the step it was seen in and no further.
 
-An input the plan reads ahead with none of the three is refused when the control is saved, and
+An input the plan reads ahead with none of these is refused when the control is saved, and
 that includes one only the gate reads. A heater that also runs while a car charges, because the
 tariff is cheap then, plans with the charging signal as seen now and as not charging after it:
 
@@ -1563,8 +1566,10 @@ made only from what is stored, so everything it was made from is in the history.
 inputs it reads, from what is stored rather than what is configured. Collect a lead time as long
 as the horizon you want - `forecast_hours: [3, 8, 24]` plans a day ahead - and shorter ones as
 well, because each step takes the shortest lead that reaches it, which is the freshest forecast
-for that step. A collector that has stopped shortens the horizon, and one stopped long enough
-leaves no plan at all.
+for that step. Published values reach only as far as they are published: Octopus's Agile rates
+for tomorrow appear in the afternoon, so a plan reading them looks between about 8 and 32 hours
+ahead, whatever the weather forecast reaches. A collector that has stopped shortens the horizon,
+and one stopped long enough leaves no plan at all.
 
 **Choosing a step.** The limits are held at each step's end and the devices choose once per step,
 so a step should be short enough that the reading cannot leave the limits and come back within
