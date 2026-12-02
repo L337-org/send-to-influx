@@ -219,10 +219,54 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
   old field set and the new field set, where any ties go to the new field set". So a slot rewritten
   by a later fetch holds the later value. The union also means a field the API stops returning
   keeps its last stored value at that slot rather than disappearing.
+- **Published values ahead are not forecasts** (`PUBLISHED_FIELDS`, `PUBLISHED_SETTING`,
+  `published_fields_for()`). Octopus's `rates_ahead` stores each published unit rate under the live
+  field's own name in `octopus_rates`, with no lead time: a published price is the same however far
+  ahead it was read, so one field per lead would store it several times. A class with a
+  `FORECAST_HEADER` but no `FORECAST_MAX_LEAD_HOURS` is a published-only source, and
+  `forecast_field_parts()` treats no field there as a lead-time forecast. **Every published period
+  is written as the half-hours it covers**: the planner takes a series' slot width from its
+  smallest gap (`forecast_spacing()`), so Intelligent Octopus Go's six- and eighteen-hour periods
+  stamped only at their starts would read as six-hourly slots that leave most of the long period
+  uncovered. Rejected: a point per period with the planner taught each period's end, which keeps
+  the data closer to the API but changes the control loop for one source's shape. Two prices for
+  one half-hour (Octopus's per-payment-method answers) are refused rather than one chosen, and so
+  is a second page, rather than storing the first as if it were all. The request is sent without
+  the account key, because the rates are public and a wrong key would have them refused (401,
+  observed).
 - **Open-Meteo is asked with `timeformat=unixtime`**, so slot times are UTC epoch seconds and need
   no offset applied, and with the API's own `forecast_hours` parameter (not our setting of the same
   name) at the longest lead plus two, because the series starts at
   the current hour.
+
+## Octopus
+
+- **The API is `api.oegb-kraken.energy`** (`OCTOPUS_BASE_URL`). Octopus moved it from
+  `api.octopus.energy`, which answers some requests with "This API address has changed" naming
+  this host, GraphQL with a 410 and REST with a 200 whose body is only errors.
+- **The tariff is looked up from the account** (`tariff()`, `_discover_tariff()`): a token from
+  the account key (`obtainKrakenToken`), the accounts it can see (`viewer`), then each account's
+  active electricity agreements, taking the one import tariff in force now for the configured
+  `mpan`. `tariff` is a union whose every member carries `productCode` and `tariffCode`; the
+  schema's introspection says whether that still holds. Looked up on every collection that is due
+  a refresh, `TARIFF_REFRESH_SECONDS`, because a tariff switch happens while the service runs; a
+  failed lookup is not cached, so the next collection asks again. **A tariff found from the
+  account outlives a failed refresh**: the settings may be stale, and their prices written over
+  the account's would be wrong data rather than missing data. **`product_code` and `tariff_code`
+  are only a fallback** until the account has answered once, and a warning names both where they
+  differ from the account's. They matter only where the REST API accepts the key and the lookup
+  fails: a key REST refuses fails the consumption read first, so nothing is collected at all.
+- **Only one tariff is collected.** A second, to compare what another tariff would cost, would
+  need a tag on the rate's series, which changes the series identity of every existing install.
+- **GraphQL failures arrive as HTTP 200** with an `errors` list, so `_graphql()` raises on that
+  list as well as on the status, describing each by its `KT-CT-` code, message and description.
+  The variables are never put in a message, because one holds the account key.
+- **The rate is optional; the consumption is not.** A failed current-rate request, or a tariff
+  with no published rate, costs the rate alone, said once while it lasts: the consumption already
+  read is still written. With `rates_ahead` on, nothing is written ahead for such a tariff.
+- **Nothing is made up.** A tariff can publish no rates on the public endpoint at all. The
+  account's `applicableRates` gives its prices but no times, and the agreement's
+  `timeOfUseScheme` gives the times but no prices, so pairing them would be a tariff rule in code.
 
 ## Hue
 

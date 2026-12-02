@@ -537,6 +537,11 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   every lead time, which no later fetch fills, and otherwise a gap near the longest reach leaves
   no lead at all. A longer gap is an outage, left to no plan rather than filled with a straight
   line recorded as a forecast.
+- **A published series is lead `PUBLISHED_LEAD` (0)** among an input's series: `forecast_of()`
+  returns it for a live field the source publishes ahead and the installation collects, and
+  `stored_forecasts()` reads it under the live field's name from the forecast measurement
+  (`history_points(..., ahead=True)`), up to `_PUBLISHED_READ_HOURS` ahead. Zero sorts first, so
+  it is taken before any forecast, and the step records `published` rather than `forecast 0h`.
 - **A driven device's draw is read off its own table, never extrapolated** (`draw()`): a value
   outside the table is a `PlanningError`, because a guessed draw would be a guessed cost.
 - **With no `plan.cost` every step is priced at `NO_COST_PRICE` rather than 0** (`Lookahead._step()`),

@@ -21,7 +21,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 from toinflux.control_record import PLAN_SOURCE, RECORD_SOURCE, ControlRecord, PlanRecord, record_destination
 from toinflux.exceptions import ConfigError, ToInfluxError, ToolParamError
 from toinflux.general import (
-    FORECAST_LEADS_KEY,
     FORECAST_SOURCE_SUFFIX,
     INSTANCED_SOURCES,
     close_session,
@@ -189,7 +188,8 @@ def forecast_sources(settings):
     """Return the read-only source names forecasts are read through, one per forecasting source.
 
     ``<source>_forecast`` for each configured source whose class has a forecast and whose
-    section switches it on with ``forecast_hours``. Read like the controls' history and
+    section switches it on, with ``forecast_hours`` or the source's switch for the values it
+    publishes ahead. Read like the controls' history and
     for the same reason: the points are written by a collector under a measurement of their
     own, so there is nothing to collect under this name and it must not be in ``sources:``.
     Not offered where forecasting is off, so a name that would answer with nothing is never
@@ -208,7 +208,7 @@ def forecast_sources(settings):
         except ConfigError:
             continue
         section = settings.get(source)
-        if cls.FORECAST_HEADER and isinstance(section, dict) and section.get(FORECAST_LEADS_KEY):
+        if cls.collects_ahead_for(section):
             names.append(source + FORECAST_SOURCE_SUFFIX)
     return names
 
@@ -247,15 +247,36 @@ class ForecastRecord(DataHandler):
         self.source = parent + FORECAST_SOURCE_SUFFIX
         live = parent_class.MCP_MEASUREMENT or parent
         self.MCP_MEASUREMENT = parent_class.FORECAST_HEADER.split(",", 1)[0]
+        published = parent_class.published_fields_for(self.source_settings)
+        if parent_class.FORECAST_MAX_LEAD_HOURS is None:
+            held = (
+                f"Values {parent} publishes ahead, under their own field names: the value that will "
+                f"apply from the time each point is stamped at, as published when last collected"
+            )
+            names = "the field"
+        else:
+            held = (
+                f"Forecasts collected by {parent}, one field per forecast field and lead time: "
+                f"<field>_forecast_<N>h is the last forecast made at least N hours before the time it is "
+                f"stamped at"
+            )
+            names = "the forecast field"
         self.MCP_DESCRIPTION = (
-            f"Forecasts collected by {parent}, one field per forecast field and lead time: "
-            f"<field>_forecast_<N>h is the last forecast made at least N hours before the time it is "
-            f"stamped at. Stamped at the time it is for, so it lines up with the actual in "
+            f"{held}. Stamped at the time it is for, so it lines up with the actual in "
             f"{live!r} at the same time, and the newest points are in the future. A control input "
-            f"names source {parent!r} with the forecast field: {self.source!r} is only how these tools "
+            f"names source {parent!r} with {names}: {self.source!r} is only how these tools "
             f"offer them."
         )
         self.MCP_FIELD_METADATA = {}
+        for field in published:
+            meaning = {
+                "kind": "gauge",
+                "description": f"{field} as published ahead, for the time it is stamped at.",
+            }
+            unit = parent_class.MCP_FIELD_METADATA.get(field, {}).get("unit")
+            if unit:
+                meaning["unit"] = unit
+            self.MCP_FIELD_METADATA[field] = meaning
         for field in parent_class.forecast_fields_for(self.source_settings):
             unit = parent_class.MCP_FIELD_METADATA.get(field, {}).get("unit") or parent_class.FORECAST_UNITS.get(field)
             for lead in parent_class.forecast_lead_hours_for(self.source_settings):

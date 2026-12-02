@@ -1664,22 +1664,39 @@ def _check_plan_inputs(document, settings, errors) -> None:
         if forecast_of(handler, settings.get(spec["source"].lower()), spec) is not None:
             forecast = True
         elif "fallback" not in spec:
-            where = f"inputs[{name!r}]: the plan reads it at future steps"
-            if handler.FORECAST_HEADER is None:
-                # Pointing at forecast_hours for a source that has none sends the author to look
-                # for a setting that does not exist.
-                errors.append(f"{where}, but {spec['source']!r} has no forecasts and it has no fallback; give it one")
-                continue
-            why = f"{spec['source']!r} collects no forecast of {spec.get('field')!r} here"
-            errors.append(
-                f"{where}, but {why} and it has no fallback; give it a "
-                f"fallback, or collect its forecast with {spec['source'].lower()}.forecast_hours"
-            )
+            errors.append(_no_forecast_ahead(name, spec, handler))
     if not forecast and "horizon_hours" not in plan:
         errors.append(
             "plan.horizon_hours: is required, because the plan reads no input this installation forecasts, so "
             "nothing else says how far ahead to plan"
         )
+
+
+def _no_forecast_ahead(name, spec, handler):
+    """Say that a plan reads an input ahead with nothing to read it from, and what would fix it.
+
+    Args:
+        name (str): the input's name
+        spec (dict): its declaration
+        handler (type): its source's class
+
+    Returns:
+        str: the problem, naming the setting that would collect values ahead where there is one
+    """
+    from toinflux.general import FORECAST_LEADS_KEY
+
+    where = f"inputs[{name!r}]: the plan reads it at future steps"
+    source = spec["source"]
+    if handler.PUBLISHED_SETTING is not None and spec.get("field") in handler.PUBLISHED_FIELDS:
+        switch = f"collect its published values ahead with {source.lower()}.{handler.PUBLISHED_SETTING}"
+    elif handler.FORECAST_MAX_LEAD_HOURS is not None:
+        switch = f"collect its forecast with {source.lower()}.{FORECAST_LEADS_KEY}"
+    else:
+        # Pointing at a setting for a source that has none sends the author to look for
+        # something that does not exist.
+        return f"{where}, but {source!r} has no forecasts and it has no fallback; give it one"
+    why = f"{source!r} collects no forecast of {spec.get('field')!r} here"
+    return f"{where}, but {why} and it has no fallback; give it a fallback, or {switch}"
 
 
 def _check_entry_source(where, entry, must_actuate, settings, errors) -> None:

@@ -494,7 +494,7 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
     return points
 
 
-def history_points(session, settings, handler, field, start, end, limit):
+def history_points(session, settings, handler, field, start, end, limit, ahead=False):
     """Return every stored point of an input's field between two times, oldest first.
 
     Read from the same measurement and with the same producer filters as a control's own read
@@ -510,6 +510,8 @@ def history_points(session, settings, handler, field, start, end, limit):
         start (str): the first time to include, RFC3339
         end (str): the last time to include, RFC3339
         limit (int): the most points to return
+        ahead (bool): read a live field's published values ahead, from the forecast measurement,
+            rather than its history from the live one
 
     Returns:
         list: ``(unix seconds, value)`` tuples, oldest first. A row with no time or no value is
@@ -522,7 +524,11 @@ def history_points(session, settings, handler, field, start, end, limit):
     """
     _refuse_reserved_field(field)
     forecast = forecast_field_parts(handler, field)
-    measurement = _measurement(handler, None if forecast is None else forecast[1])
+    if ahead:
+        # Published values are stored under the live field's name, beside the forecasts.
+        measurement = handler.FORECAST_HEADER.split(",", 1)[0]
+    else:
+        measurement = _measurement(handler, None if forecast is None else forecast[1])
     try:
         query = build_range_query(measurement, _read_filters(handler), {field}, start, end, limit)
     except ToolParamError as exc:

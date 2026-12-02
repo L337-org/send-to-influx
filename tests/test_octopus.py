@@ -32,6 +32,19 @@ def _mock_get(responses):
     return side_effect
 
 
+@pytest.fixture(autouse=True)
+def no_account(monkeypatch):
+    """Answer every GraphQL request as unreachable, unless a test answers it itself.
+
+    The tariff is looked up from the account on every collection, so without this each test
+    would try to reach Octopus. Patched on the class, so a test patching its handler's own
+    session answers instead.
+    """
+    monkeypatch.setattr(
+        requests.Session, "post", MagicMock(side_effect=requests.exceptions.ConnectionError("no account in this test"))
+    )
+
+
 class TestOctopus:
     """Tests for Octopus class."""
 
@@ -190,3 +203,589 @@ class TestOctopus:
                 handler.get_data()
                 auth_used = mock_get.call_args[1]["auth"]
                 assert auth_used == ("test_api_key", "")
+
+
+# Recorded from the live API on 2 December 2026, region C. Agile
+# (AGILE-24-10-01/E-1R-AGILE-24-10-01-C, period 21:00Z-23:00Z): half-hour periods, newest first.
+AGILE_RATES = {
+    "count": 4,
+    "next": None,
+    "previous": None,
+    "results": [
+        {
+            "value_exc_vat": 34.8,
+            "value_inc_vat": 34.8,
+            "valid_from": "2026-12-02T22:30:00Z",
+            "valid_to": "2026-12-02T23:00:00Z",
+            "payment_method": None,
+        },
+        {
+            "value_exc_vat": 37.72,
+            "value_inc_vat": 37.72,
+            "valid_from": "2026-12-02T22:00:00Z",
+            "valid_to": "2026-12-02T22:30:00Z",
+            "payment_method": None,
+        },
+        {
+            "value_exc_vat": 38.72,
+            "value_inc_vat": 38.72,
+            "valid_from": "2026-12-02T21:30:00Z",
+            "valid_to": "2026-12-02T22:00:00Z",
+            "payment_method": None,
+        },
+        {
+            "value_exc_vat": 41.87,
+            "value_inc_vat": 41.87,
+            "valid_from": "2026-12-02T21:00:00Z",
+            "valid_to": "2026-12-02T21:30:00Z",
+            "payment_method": None,
+        },
+    ],
+}
+
+# Intelligent Octopus Go (INTELLI-VAR-24-10-29/E-1R-INTELLI-VAR-24-10-29-C), the same day: two
+# fixed periods a day, six and eighteen hours long.
+IOG_RATES = {
+    "count": 3,
+    "next": None,
+    "previous": None,
+    "results": [
+        {
+            "value_exc_vat": 6.6,
+            "value_inc_vat": 6.6,
+            "valid_from": "2026-12-02T23:30:00Z",
+            "valid_to": "2026-12-03T05:30:00Z",
+            "payment_method": None,
+        },
+        {
+            "value_exc_vat": 36.12,
+            "value_inc_vat": 36.12,
+            "valid_from": "2026-12-02T05:30:00Z",
+            "valid_to": "2026-12-02T23:30:00Z",
+            "payment_method": None,
+        },
+        {
+            "value_exc_vat": 6.6,
+            "value_inc_vat": 6.6,
+            "valid_from": "2026-12-01T23:30:00Z",
+            "valid_to": "2026-12-02T05:30:00Z",
+            "payment_method": None,
+        },
+    ],
+}
+
+# VAR-22-11-01 the same day: a 200 whose body is only errors. Trimmed to one message.
+MOVED = {
+    "errors": [
+        {
+            "message": "This API address has changed. Please use https://api.oegb-kraken.energy/v1/products/...",
+            "extensions": {"errorType": "DOMAIN_MIGRATED"},
+        }
+    ]
+}
+
+#: 21:10Z on 2 December 2026, inside the 21:00Z half-hour.
+NOW = 1796245200 + 600
+#: 21:00Z, the start of the half-hour NOW is in.
+SLOT = 1796245200
+
+
+def _rates_handler(sample_settings, **section):
+    settings = _octopus_settings(sample_settings)
+    settings["octopus"].update(
+        {"product_code": "AGILE-24-10-01", "tariff_code": "E-1R-AGILE-24-10-01-C", "rates_ahead": True, **section}
+    )
+    with patch("toinflux.influx.load_settings", return_value=settings):
+        return Octopus(source="octopus")
+
+
+def _fetch(handler, *answers):
+    get = MagicMock(side_effect=_mock_get(list(answers)))
+    with patch.object(handler.session, "get", get), patch("toinflux.octopus.time.time", return_value=NOW):
+        return handler.get_forecast(), get
+
+
+class TestRatesAhead:
+    """The tariff's published unit rates ahead, as a series a plan can read."""
+
+    def test_the_constants_are_the_moment_they_name(self):
+        from datetime import datetime, timezone
+
+        assert datetime.fromtimestamp(SLOT, timezone.utc).isoformat() == "2026-12-02T21:00:00+00:00"
+
+    def test_off_by_default_asks_nothing(self, sample_settings):
+        settings = _octopus_settings(sample_settings)
+        settings["octopus"].update({"product_code": "P", "tariff_code": "T"})
+        with patch("toinflux.influx.load_settings", return_value=settings):
+            handler = Octopus(source="octopus")
+        points, get = _fetch(handler)
+        assert points == []
+        get.assert_not_called()
+
+    def test_off_when_not_exactly_true(self, sample_settings):
+        handler = _rates_handler(sample_settings, rates_ahead="true")
+        points, get = _fetch(handler)
+        assert points == []
+        get.assert_not_called()
+
+    def test_agile_half_hours_are_stamped_at_their_own_starts(self, sample_settings):
+        points, get = _fetch(_rates_handler(sample_settings), AGILE_RATES)
+        assert points == [
+            (SLOT, {"unit_rate_p_per_kwh": 41.87}),
+            (SLOT + 1800, {"unit_rate_p_per_kwh": 38.72}),
+            (SLOT + 3600, {"unit_rate_p_per_kwh": 37.72}),
+            (SLOT + 5400, {"unit_rate_p_per_kwh": 34.8}),
+        ]
+
+    def test_the_request_asks_from_the_current_half_hour_to_the_bound_in_one_page(self, sample_settings):
+        _, get = _fetch(_rates_handler(sample_settings), AGILE_RATES)
+        url = get.call_args.args[0]
+        assert url == (
+            "https://api.oegb-kraken.energy/v1/products/AGILE-24-10-01/electricity-tariffs/E-1R-AGILE-24-10-01-C/"
+            "standard-unit-rates/?period_from=2026-12-02T21:00:00Z&period_to=2026-12-04T21:00:00Z&page_size=1500"
+        )
+        assert get.call_args.kwargs["timeout"] == 10
+        assert get.call_args.kwargs["auth"] is None, "public rates: the account key is not sent"
+
+    def test_long_periods_are_written_as_every_half_hour_they_cover(self, sample_settings):
+        """A plan finds the value covering a step by the series' spacing, so six- and
+        eighteen-hour periods have to arrive as half-hours. The period that began before now is
+        written from the current half-hour, not from its own start."""
+        points, _ = _fetch(_rates_handler(sample_settings), IOG_RATES)
+        stamps = [stamp for stamp, _ in points]
+        assert stamps == list(range(SLOT, SLOT + 17 * 1800, 1800)), "21:00Z to 05:00Z inclusive"
+        assert points[0][1] == {"unit_rate_p_per_kwh": 36.12}, "21:00Z, inside 05:30Z-23:30Z"
+        assert points[4][1] == {"unit_rate_p_per_kwh": 36.12}, "23:00Z"
+        assert points[5] == (SLOT + 5 * 1800, {"unit_rate_p_per_kwh": 6.6}), "23:30Z"
+        assert points[-1] == (SLOT + 16 * 1800, {"unit_rate_p_per_kwh": 6.6}), "05:00Z, the last before 05:30Z"
+
+    def test_a_period_with_no_end_runs_to_the_bound(self, sample_settings):
+        flat = {
+            "next": None,
+            "results": [{"value_inc_vat": 24.5, "valid_from": "2026-04-01T00:00:00Z", "valid_to": None}],
+        }
+        points, _ = _fetch(_rates_handler(sample_settings), flat)
+        assert len(points) == 96
+        assert points[0][0] == SLOT and points[-1][0] == SLOT + 95 * 1800
+        assert {fields["unit_rate_p_per_kwh"] for _, fields in points} == {24.5}
+
+    def test_a_revised_rate_is_stamped_where_the_first_was(self, sample_settings):
+        """InfluxDB keeps one value per series and timestamp, so the same stamp is what makes
+        the revision replace the rate rather than sit beside it. Confirmed against real servers
+        by tests/integration/test_forecasts_influxdb.py."""
+        handler = _rates_handler(sample_settings)
+        revised = {
+            "next": None,
+            "results": [dict(AGILE_RATES["results"][-1], value_inc_vat=40.0)],
+        }
+        first, _ = _fetch(handler, AGILE_RATES)
+        second, _ = _fetch(handler, revised)
+        assert second == [(SLOT, {"unit_rate_p_per_kwh": 40.0})]
+        assert first[0][0] == second[0][0]
+
+    def test_two_prices_for_one_half_hour_are_refused_not_chosen_between(self, sample_settings):
+        both = {
+            "next": None,
+            "results": [
+                {
+                    "value_inc_vat": 30.0,
+                    "valid_from": "2026-12-02T21:00:00Z",
+                    "valid_to": "2026-12-02T21:30:00Z",
+                    "payment_method": "DIRECT_DEBIT",
+                },
+                {
+                    "value_inc_vat": 31.5,
+                    "valid_from": "2026-12-02T21:00:00Z",
+                    "valid_to": "2026-12-02T21:30:00Z",
+                    "payment_method": "NON_DIRECT_DEBIT",
+                },
+            ],
+        }
+        with pytest.raises(
+            SourceConnectionError, match=r"two prices for the half-hour from 2026-12-02T21:00:00Z: 30.0 and 31.5"
+        ):
+            _fetch(_rates_handler(sample_settings), both)
+
+    def test_a_second_page_is_refused_rather_than_stored_as_all(self, sample_settings):
+        paged = dict(AGILE_RATES, next="https://api.oegb-kraken.energy/v1/products/...&page=2")
+        with pytest.raises(SourceConnectionError, match="more than one page of 1500 periods"):
+            _fetch(_rates_handler(sample_settings), paged)
+
+    def test_an_answer_that_is_only_errors_says_what_octopus_said(self, sample_settings):
+        with pytest.raises(SourceConnectionError) as caught:
+            _fetch(_rates_handler(sample_settings), MOVED)
+        message = str(caught.value)
+        assert "Octopus refused the unit rates ahead for tariff 'E-1R-AGILE-24-10-01-C'" in message
+        assert "This API address has changed" in message
+
+    @pytest.mark.parametrize(
+        "answer, said",
+        [
+            ({"detail": "Not found."}, "without a list of rates"),
+            ({"next": None, "results": ["21:00"]}, "a period that is not an object"),
+            (
+                {"next": None, "results": [{"valid_from": "2026-12-02T21:00:00Z", "value_inc_vat": None}]},
+                "price is not a number",
+            ),
+            (
+                {"next": None, "results": [{"valid_from": "2026-12-02T21:00:00Z", "value_inc_vat": True}]},
+                "price is not a number",
+            ),
+            ({"next": None, "results": [{"valid_from": "tomorrow", "value_inc_vat": 1.0}]}, "not ISO-8601"),
+            ({"next": None, "results": [{"value_inc_vat": 1.0}]}, "has no start"),
+        ],
+    )
+    def test_an_answer_that_is_not_rates_is_refused_saying_why(self, sample_settings, answer, said):
+        with pytest.raises(SourceConnectionError, match=said):
+            _fetch(_rates_handler(sample_settings), answer)
+
+    def test_an_unreachable_api_names_the_tariff(self, sample_settings):
+        handler = _rates_handler(sample_settings)
+        failing = MagicMock(side_effect=requests.exceptions.ConnectionError("Connection refused"))
+        with patch.object(handler.session, "get", failing), patch("toinflux.octopus.time.time", return_value=NOW):
+            with pytest.raises(SourceConnectionError) as caught:
+                handler.get_forecast()
+        message = str(caught.value)
+        assert "Could not fetch the unit rates ahead for tariff 'E-1R-AGILE-24-10-01-C'" in message
+        assert "Connection refused" in message
+
+    def test_half_a_tariff_is_refused_at_validation(self):
+        """Both codes are optional, the account naming the tariff, but one alone names nothing."""
+        problems = Octopus.settings_problems("octopus", {"rates_ahead": True, "product_code": "P"})
+        assert problems == ["octopus.product_code is set without octopus.tariff_code; set both, or neither"]
+        assert Octopus.settings_problems("octopus", {"rates_ahead": True}) == []
+        assert Octopus.settings_problems("octopus", {"product_code": "P", "tariff_code": "T"}) == []
+
+    def test_no_tariff_at_all_is_said_and_nothing_is_written(self, sample_settings):
+        """The account unreachable and no codes in the settings: no rates, and a reason."""
+        handler = _rates_handler(sample_settings, product_code=None, tariff_code=None)
+        with pytest.raises(SourceConnectionError, match="no tariff to collect the unit rates ahead for"):
+            _fetch(handler)
+
+    def test_a_tariff_that_publishes_nothing_is_said_and_nothing_is_written(self, sample_settings):
+        """Recorded on 2 December 2026 for IOG-SMB-VAR-24-10-29 region L: no public rates at all.
+        Nothing is invented in their place."""
+        empty = {"count": 0, "next": None, "previous": None, "results": []}
+        with pytest.raises(SourceConnectionError, match="Octopus publishes no unit rates ahead for tariff"):
+            _fetch(_rates_handler(sample_settings), empty)
+
+    def test_the_collector_logs_no_rates_once_and_writes_nothing(self, sample_settings, caplog):
+        import logging
+        import types
+
+        from sendtoinflux import collect_forecast
+
+        handler = _rates_handler(sample_settings)
+        empty = {"count": 0, "next": None, "previous": None, "results": []}
+        with patch.object(handler, "send_forecast") as sent, patch("toinflux.octopus.time.time", return_value=NOW):
+            with patch.object(handler.session, "get", side_effect=_mock_get([empty, empty])):
+                with caplog.at_level(logging.WARNING):
+                    collect_forecast(types.SimpleNamespace(print=False), handler)
+                    collect_forecast(types.SimpleNamespace(print=False), handler)
+        sent.assert_not_called()
+        said = [record.getMessage() for record in caplog.records if "publishes no unit rates" in record.getMessage()]
+        assert len(said) == 1
+
+    def test_the_points_go_to_their_own_measurement(self, sample_settings):
+        handler = _rates_handler(sample_settings)
+        sent = []
+        with patch.object(
+            handler,
+            "send_data",
+            side_effect=lambda data, timestamp: sent.append((handler.influx_header, data, timestamp)),
+        ):
+            handler.send_forecast([(SLOT, {"unit_rate_p_per_kwh": 41.87})])
+        assert sent == [("octopus_rates,source=octopus_energy ", {"unit_rate_p_per_kwh": 41.87}, SLOT)]
+
+    def test_lead_time_forecasts_stay_refused(self):
+        from toinflux.influx import forecast_field_parts
+
+        assert forecast_field_parts(Octopus, "unit_rate_p_per_kwh_forecast_3h") is None
+        assert Octopus.forecast_lead_hours_for({"forecast_hours": [3]}) == []
+
+
+# The account's answers, recorded from the GraphQL API on 2 December 2026 with the account
+# number, MPAN and token replaced. The error is the real answer to a wrong key.
+TOKEN = {"data": {"obtainKrakenToken": {"token": "eyJ-recorded-token-replaced"}}}
+VIEWER = {"data": {"viewer": {"accounts": [{"number": "A-00000000"}]}}}
+WRONG_KEY = {
+    "errors": [
+        {
+            "message": "Invalid data.",
+            "locations": [{"line": 1, "column": 25}],
+            "path": ["obtainKrakenToken"],
+            "extensions": {
+                "errorType": "VALIDATION",
+                "errorCode": "KT-CT-1139",
+                "errorDescription": "Authentication failed.",
+                "errorClass": "VALIDATION",
+                "validationErrors": [{"message": "Authentication failed.", "inputPath": ["input", "apiKey"]}],
+            },
+        }
+    ],
+    "data": {"obtainKrakenToken": None},
+}
+MPAN = "1234567890123"
+
+
+def _agreement(product, tariff, mpan=MPAN, direction="IMPORT", valid_from="2026-07-16T23:00:00+00:00", valid_to=None):
+    return {
+        "validFrom": valid_from,
+        "validTo": valid_to,
+        "meterPoint": {"mpan": mpan, "direction": direction},
+        "tariff": {"productCode": product, "tariffCode": tariff},
+    }
+
+
+IOG = ("IOG-SMB-VAR-24-10-29", "E-1R-IOG-SMB-VAR-24-10-29-L")
+
+
+def _agreements(*agreements):
+    return {"data": {"account": {"electricityAgreements": list(agreements)}}}
+
+
+def _account(*answers):
+    """Return a stand-in for session.post answering each GraphQL request in turn, and its calls."""
+    calls = []
+    queue = list(answers)
+
+    def post(url, json=None, headers=None, timeout=None):
+        calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+        answer = queue.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        response = MagicMock()
+        response.json.return_value = answer
+        return response
+
+    return post, calls
+
+
+def _handler(sample_settings, **section):
+    settings = _octopus_settings(sample_settings)
+    settings["octopus"].update({"api_key": "sk_live_distinctive_key_value", **section})
+    with patch("toinflux.influx.load_settings", return_value=settings):
+        return Octopus(source="octopus")
+
+
+class TestTariffDiscovery:
+    """The tariff is looked up from the account with the key, and logged; settings are a fallback."""
+
+    def test_the_account_s_tariff_is_found_and_logged(self, sample_settings, caplog):
+        import logging
+
+        handler = _handler(sample_settings)
+        post, calls = _account(TOKEN, VIEWER, _agreements(_agreement(*IOG)))
+        with patch.object(handler.session, "post", post), caplog.at_level(logging.INFO):
+            assert handler.tariff() == IOG
+        assert [call["url"] for call in calls] == ["https://api.oegb-kraken.energy/v1/graphql/"] * 3
+        assert calls[0]["headers"] is None and calls[1]["headers"] == {"Authorization": "eyJ-recorded-token-replaced"}
+        assert calls[2]["json"]["variables"] == {"number": "A-00000000"}
+        assert all(call["timeout"] == 10 for call in calls)
+        assert (
+            "Octopus tariff for 'octopus', from the account: 'E-1R-IOG-SMB-VAR-24-10-29-L' of product "
+            "'IOG-SMB-VAR-24-10-29'" in caplog.text
+        )
+
+    def test_it_is_looked_up_on_every_collection_and_read_for_the_rate(self, sample_settings):
+        """get_data looks it up even with rates_ahead off, so the tariff is logged at start."""
+        handler = _handler(sample_settings)
+        post, _ = _account(TOKEN, VIEWER, _agreements(_agreement(*IOG)))
+        get = MagicMock(
+            side_effect=_mock_get([{"results": [{"consumption": 0.1}]}, {"results": [{"value_inc_vat": 6.6}]}])
+        )
+        with patch.object(handler.session, "post", post), patch.object(handler.session, "get", get):
+            data = handler.get_data()
+        assert data["unit_rate_p_per_kwh"] == 6.6
+        assert (
+            get.call_args_list[1]
+            .args[0]
+            .startswith(
+                "https://api.oegb-kraken.energy/v1/products/IOG-SMB-VAR-24-10-29/electricity-tariffs/"
+                "E-1R-IOG-SMB-VAR-24-10-29-L/standard-unit-rates/"
+            )
+        )
+
+    def test_a_found_tariff_is_kept_until_the_refresh(self, sample_settings):
+        handler = _handler(sample_settings)
+        post, calls = _account(
+            TOKEN,
+            VIEWER,
+            _agreements(_agreement(*IOG)),
+            TOKEN,
+            VIEWER,
+            _agreements(_agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L")),
+        )
+        with patch.object(handler.session, "post", post), patch("toinflux.octopus.time.monotonic", return_value=1000.0):
+            handler.tariff()
+            assert handler.tariff() == IOG
+        assert len(calls) == 3
+        with (
+            patch.object(handler.session, "post", post),
+            patch("toinflux.octopus.time.monotonic", return_value=1000.0 + 6 * 3600),
+        ):
+            assert handler.tariff() == ("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L"), "a switch of tariff is seen"
+
+    def test_settings_naming_another_tariff_are_warned_about_and_the_account_s_used(self, sample_settings, caplog):
+        import logging
+
+        handler = _handler(sample_settings, product_code="AGILE-24-10-01", tariff_code="E-1R-AGILE-24-10-01-L")
+        post, _ = _account(TOKEN, VIEWER, _agreements(_agreement(*IOG)))
+        with patch.object(handler.session, "post", post), caplog.at_level(logging.WARNING):
+            assert handler.tariff() == IOG
+        assert "name tariff 'E-1R-AGILE-24-10-01-L' of product 'AGILE-24-10-01', but the account's is" in caplog.text
+
+    def test_a_failed_lookup_falls_back_to_the_settings_warns_once_and_tries_again(self, sample_settings, caplog):
+        import logging
+
+        handler = _handler(sample_settings, product_code="AGILE-24-10-01", tariff_code="E-1R-AGILE-24-10-01-C")
+        post, calls = _account(WRONG_KEY, WRONG_KEY)
+        with patch.object(handler.session, "post", post), caplog.at_level(logging.WARNING):
+            assert handler.tariff() == ("AGILE-24-10-01", "E-1R-AGILE-24-10-01-C")
+            assert handler.tariff() == ("AGILE-24-10-01", "E-1R-AGILE-24-10-01-C")
+        assert len(calls) == 2, "a failure is not kept: the next collection asks again"
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert (
+            "Could not look up the Octopus tariff for 'octopus' from the account: getting a token from the account "
+            "key failed: Octopus answered ['KT-CT-1139: Invalid data. (Authentication failed.)']; using tariff "
+            "'E-1R-AGILE-24-10-01-C' from the settings" in warnings[0]
+        )
+
+    def test_the_key_never_reaches_a_message(self, sample_settings, caplog):
+        import logging
+
+        handler = _handler(sample_settings)
+        post, _ = _account(WRONG_KEY)
+        with patch.object(handler.session, "post", post), caplog.at_level(logging.DEBUG):
+            handler.tariff()
+        assert "sk_live_distinctive_key_value" not in caplog.text
+
+    def test_with_no_fallback_the_warning_says_no_rate_is_collected(self, sample_settings, caplog):
+        import logging
+
+        handler = _handler(sample_settings)
+        post, _ = _account(requests.exceptions.ConnectionError("Name or service not known"))
+        with patch.object(handler.session, "post", post), caplog.at_level(logging.WARNING):
+            assert handler.tariff() is None
+        assert "getting a token from the account key failed: Name or service not known" in caplog.text
+        assert "the settings name no tariff, so no unit rate is collected" in caplog.text
+
+    @pytest.mark.parametrize(
+        "agreements, said",
+        [
+            ([], "has 0 active import tariffs for the configured MPAN"),
+            ([_agreement(*IOG, mpan="9999999999999")], "has 0 active import tariffs"),
+            ([_agreement(*IOG, direction="EXPORT")], "has 0 active import tariffs"),
+            ([_agreement(*IOG, valid_from="2027-01-01T00:00:00+00:00")], "has 0 active import tariffs"),
+            (
+                [_agreement(*IOG), _agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L")],
+                "has 2 active import tariffs for the configured MPAN, not one: 'E-1R-AGILE-24-10-01-L', 'E-1R-IOG",
+            ),
+        ],
+    )
+    def test_only_one_import_tariff_in_force_now_for_the_mpan_is_taken(self, sample_settings, caplog, agreements, said):
+        import logging
+
+        handler = _handler(sample_settings)
+        post, _ = _account(TOKEN, VIEWER, _agreements(*agreements))
+        with patch.object(handler.session, "post", post), caplog.at_level(logging.WARNING):
+            assert handler.tariff() is None
+        assert said in caplog.text
+
+    def test_an_answer_that_is_not_json_is_a_failed_lookup(self, sample_settings, caplog):
+        import logging
+
+        handler = _handler(sample_settings)
+        response = MagicMock()
+        response.json.side_effect = ValueError("Expecting value: line 1 column 1 (char 0)")
+        with patch.object(handler.session, "post", return_value=response), caplog.at_level(logging.WARNING):
+            assert handler.tariff() is None
+        assert "getting a token from the account key failed: Expecting value" in caplog.text
+
+
+def test_a_tariff_with_no_current_rate_is_warned_about_once(sample_settings, caplog):
+    """Recorded on 2 December 2026: IOG-SMB-VAR-24-10-29 region L publishes no rates at all."""
+    import logging
+
+    handler = _handler(sample_settings)
+    post, _ = _account(TOKEN, VIEWER, _agreements(_agreement(*IOG)))
+    reading = {"results": [{"consumption": 0.1}]}
+    empty = {"count": 0, "next": None, "previous": None, "results": []}
+    get = MagicMock(side_effect=_mock_get([reading, empty, reading, empty]))
+    with patch.object(handler.session, "post", post), patch.object(handler.session, "get", get):
+        with caplog.at_level(logging.WARNING):
+            first = handler.get_data()
+            second = handler.get_data()
+    assert "unit_rate_p_per_kwh" not in first and "unit_rate_p_per_kwh" not in second
+    said = [r.getMessage() for r in caplog.records if "publishes no current unit rate" in r.getMessage()]
+    assert said == [
+        "Octopus publishes no current unit rate for tariff 'E-1R-IOG-SMB-VAR-24-10-29-L' of product "
+        "'IOG-SMB-VAR-24-10-29', so 'octopus' collects none"
+    ]
+
+
+class TestAFailedRefresh:
+    """A tariff found from the account outlives a failed refresh: the settings may be stale, and
+    their prices written over the account's would be wrong data rather than missing data."""
+
+    def _found_then_failed(self, handler):
+        post, calls = _account(
+            TOKEN, VIEWER, _agreements(_agreement(*IOG)), requests.exceptions.ConnectionError("refresh refused")
+        )
+        with patch.object(handler.session, "post", post):
+            with patch("toinflux.octopus.time.monotonic", return_value=1000.0):
+                first = handler.tariff()
+            with patch("toinflux.octopus.time.monotonic", return_value=1000.0 + 6 * 3600):
+                second = handler.tariff()
+        return first, second, calls
+
+    def test_keeps_the_account_s_tariff_over_stale_settings(self, sample_settings, caplog):
+        import logging
+
+        handler = _handler(sample_settings, product_code="AGILE-24-10-01", tariff_code="E-1R-AGILE-24-10-01-L")
+        with caplog.at_level(logging.INFO):
+            first, second, calls = self._found_then_failed(handler)
+        assert first == second == IOG
+        assert len(calls) == 4, "the refresh was attempted"
+        assert "still using tariff 'E-1R-IOG-SMB-VAR-24-10-29-L' found from it earlier" in caplog.text
+        assert "from the settings" not in caplog.text
+
+    def test_keeps_the_account_s_tariff_with_no_settings(self, sample_settings):
+        first, second, _ = self._found_then_failed(_handler(sample_settings))
+        assert first == second == IOG
+
+    def test_and_asks_again_at_the_next_collection(self, sample_settings):
+        handler = _handler(sample_settings)
+        self._found_then_failed(handler)
+        post, calls = _account(TOKEN, VIEWER, _agreements(_agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L")))
+        with (
+            patch.object(handler.session, "post", post),
+            patch("toinflux.octopus.time.monotonic", return_value=1000.0 + 6 * 3600 + 1800),
+        ):
+            assert handler.tariff() == ("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L")
+        assert len(calls) == 3
+
+
+def test_a_failed_rate_request_costs_the_rate_not_the_consumption(sample_settings, caplog):
+    """The rate is optional and the consumption is not: a failed rate request costs the rate alone,
+    said once while it lasts."""
+    import logging
+
+    handler = _handler(sample_settings)
+    post, _ = _account(TOKEN, VIEWER, _agreements(_agreement(*IOG)))
+    reading = MagicMock()
+    reading.json.return_value = {"results": [{"consumption": 0.1}]}
+    refused = MagicMock()
+    refused.raise_for_status.side_effect = requests.exceptions.HTTPError("500 Server Error: Internal Server Error")
+    get = MagicMock(side_effect=[reading, refused, reading, refused])
+    with patch.object(handler.session, "post", post), patch.object(handler.session, "get", get):
+        with caplog.at_level(logging.WARNING):
+            first = handler.get_data()
+            second = handler.get_data()
+    assert first == second == {"consumption_kwh": 0.1}
+    said = [r.getMessage() for r in caplog.records if "Could not fetch the current unit rate" in r.getMessage()]
+    assert said == [
+        "Could not fetch the current unit rate for tariff 'E-1R-IOG-SMB-VAR-24-10-29-L' of product "
+        "'IOG-SMB-VAR-24-10-29', so 'octopus' collects none: 500 Server Error: Internal Server Error"
+    ]

@@ -123,9 +123,11 @@ def forecast_field_parts(handler, field):
     """Return what a forecast field is a forecast of, and how far ahead, or None.
 
     The one test of whether a control input names a forecast, shared by the validator and
-    the read so they cannot disagree. A field is a forecast only where its source has a
-    forecast measurement *and* the name has the forecast shape: a live field that happened to
-    end in ``_forecast_3h`` on a source with no forecasts is just a field.
+    the read so they cannot disagree. A field is a forecast only where its source forecasts at
+    lead times *and* the name has the forecast shape: a live field that happened to end in
+    ``_forecast_3h`` on a source with no such forecasts is just a field. A source that stores
+    only values it publishes ahead (``PUBLISHED_FIELDS``) has a forecast measurement but no
+    lead times, so the shape means nothing there either.
 
     Args:
         handler (DataHandler or type): the source's handler, or its class
@@ -134,7 +136,7 @@ def forecast_field_parts(handler, field):
     Returns:
         tuple or None: ``(base field, lead hours)``, or None where it is not a forecast
     """
-    if getattr(handler, "FORECAST_HEADER", None) is None or not isinstance(field, str):
+    if getattr(handler, "FORECAST_MAX_LEAD_HOURS", None) is None or not isinstance(field, str):
         return None
     match = FORECAST_FIELD_RE.fullmatch(field)
     if match is None:
@@ -250,6 +252,11 @@ class DataHandler:
         FORECAST_UNITS (dict): empty - units for forecast base names that are not live fields.
         FORECAST_OF (dict): empty - live field to the name its forecast is stored under, where
             they differ, so a plan reading the live field ahead takes that forecast.
+        PUBLISHED_FIELDS (tuple): empty - live fields whose values ahead the far end publishes
+            as fact rather than forecasts, stored under their live names in the forecast
+            measurement. Needs ``FORECAST_HEADER``.
+        PUBLISHED_SETTING (str or None): None - the boolean key in the source's section that
+            switches collecting ``PUBLISHED_FIELDS`` on.
         MCP_FORECAST (bool): False - whether this source holds forecasts stamped at the time
             they are for. True only on the MCP layer's read-only forecast sources.
         MCP_FORECAST_KIND (str): "forecasts, stamped at the time they are for" - what such a
@@ -388,6 +395,14 @@ class DataHandler:
     # Live field -> the name its forecast is stored under, where they differ. A control input on
     # the live field takes that forecast at future steps of a plan.
     FORECAST_OF: dict = {}
+    # Live fields whose values ahead the far end publishes rather than forecasts - a tariff's
+    # unit rates. Not lead-time forecasts: a published value is the same however far ahead it
+    # was read, so it is stored once, under the live field's own name, in FORECAST_HEADER's
+    # measurement, and a revision overwrites it. A control input on the live field takes it at
+    # future steps of a plan.
+    PUBLISHED_FIELDS: tuple = ()
+    # The boolean key in the source's section that switches PUBLISHED_FIELDS on. Off when absent.
+    PUBLISHED_SETTING: "str | None" = None
     # Whether this source holds forecasts, stamped at the time they are for. True only on the
     # MCP layer's read-only forecast sources: their newest point is in the future, so the
     # current-state read refuses them rather than reporting a forecast as the present.
@@ -444,6 +459,41 @@ class DataHandler:
             return []
         return sorted(source_settings.get(FORECAST_LEADS_KEY) or [])
 
+    @classmethod
+    def published_fields_for(cls, source_settings):
+        """Return the fields whose published values ahead this installation collects.
+
+        ``PUBLISHED_FIELDS`` where ``PUBLISHED_SETTING`` is ``True`` in the section, tested with
+        ``is True`` as ``mcp_read_write`` is; otherwise empty. A class method for the same reason
+        as ``forecast_fields_for()``.
+
+        Args:
+            source_settings (dict): the source's settings section
+
+        Returns:
+            list: field names, each stored under its own name in the forecast measurement
+        """
+        if cls.PUBLISHED_SETTING is None or not isinstance(source_settings, dict):
+            return []
+        return list(cls.PUBLISHED_FIELDS) if source_settings.get(cls.PUBLISHED_SETTING) is True else []
+
+    @classmethod
+    def collects_ahead_for(cls, source_settings):
+        """Return whether this installation stores anything ahead for this source.
+
+        True where lead-time forecasts or published values are switched on: what decides
+        whether the source's forecast measurement is offered for reading at all.
+
+        Args:
+            source_settings (dict): the source's settings section
+
+        Returns:
+            bool: whether forecasts or published values are collected
+        """
+        if cls.FORECAST_HEADER is None or not isinstance(source_settings, dict):
+            return False
+        return bool(cls.forecast_lead_hours_for(source_settings) or cls.published_fields_for(source_settings))
+
     def forecast_fields(self):
         """Return the fields this handler's source forecasts. See ``forecast_fields_for()``.
 
@@ -461,7 +511,7 @@ class DataHandler:
         return self.forecast_lead_hours_for(self.source_settings)
 
     def get_forecast(self):
-        """Fetch this source's forecast for its configured lead times.
+        """Fetch this source's forecast for its configured lead times, or its published values ahead.
 
         Separate from ``get_data()`` on purpose. ``get_data()`` is also what a control's live
         input read and the MCP current-state read call, and neither wants a second request to
@@ -473,7 +523,8 @@ class DataHandler:
 
         Returns:
             list: ``(timestamp, {field: value})`` pairs, each stamped at the time the forecast
-                is for. Empty when the source has none or forecasting is not switched on.
+                or published value is for. Empty when the source has none or neither is
+                switched on.
 
         Raises:
             SourceConnectionError: the forecast could not be fetched or was not understood

@@ -78,6 +78,16 @@ DEFAULT_STEP_MINUTES = DEFAULT_PLAN_STEP_MINUTES
 FROM_READING = "reading"
 FROM_CLOCK = "clock"
 FROM_FORECAST = "forecast"
+FROM_PUBLISHED = "published"
+
+#: The lead-time key a source's published values are kept under among an input's series. They
+#: are not forecasts and have no lead time; zero sorts first, so a published value is taken
+#: before any forecast, and its offset from the step is none.
+PUBLISHED_LEAD = 0
+
+#: How far past now a published series is read. Each source bounds what it stores; this only
+#: has to reach past that, and stays well inside MAX_FORECAST_POINTS at half-hour slots.
+_PUBLISHED_READ_HOURS = 7 * 24
 FROM_FALLBACK = "fallback"
 
 #: How far before now a forecast series is read from, so the slot covering now is included
@@ -97,7 +107,7 @@ class Outlook:
     Attributes:
         plan (Plan): the plan
         sources (tuple): per step, input name -> where its value came from: ``reading``,
-            ``clock``, ``fallback``, or ``forecast <N>h``
+            ``clock``, ``fallback``, ``published``, or ``forecast <N>h``
         values (tuple): per step, input name -> the value it was planned with, for the same
             inputs as ``sources``
         horizon (float): unix seconds the horizon ends at
@@ -372,7 +382,8 @@ class Lookahead:
                 found = forecast_value(series, moment) if not span else forecast_change(series, moment, span[0])
                 if found is None:
                     raise PlanningError(f"input {name!r} has no stored forecast for {_rfc3339(start)}")
-                values[name], origin[name] = float(found[0]), f"{FROM_FORECAST} {found[1]}h"
+                values[name] = float(found[0])
+                origin[name] = FROM_PUBLISHED if found[1] == PUBLISHED_LEAD else f"{FROM_FORECAST} {found[1]}h"
             elif "fallback" in spec:
                 values[name], origin[name] = float(spec["fallback"]), FROM_FALLBACK
             else:
@@ -951,6 +962,8 @@ def forecast_of(handler, section, spec):
     first, because a source reports which fields it would forecast whether or not forecasting
     is switched on. A live field may be forecast under another name, as carbon intensity's
     measured ``intensity_actual`` is as ``intensity``: the source's ``FORECAST_OF`` says so.
+    A live field whose values ahead the source publishes, and this installation collects, is
+    read from those instead, as the one series :data:`PUBLISHED_LEAD`.
 
     Args:
         handler (DataHandler or type): the source's handler, or its class
@@ -966,6 +979,8 @@ def forecast_of(handler, section, spec):
     if not isinstance(section, dict) or not isinstance(field, str):
         return None
     parts = forecast_field_parts(handler, field)
+    if parts is None and field in handler.published_fields_for(section):
+        return field, 0, [PUBLISHED_LEAD]
     base, offset = (handler.FORECAST_OF.get(field, field), 0) if parts is None else parts
     leads = handler.forecast_lead_hours_for(section)
     if not leads or base not in handler.forecast_fields_for(section):
@@ -995,9 +1010,10 @@ def stored_forecasts(
 
     Returns:
         dict: input name -> (lead hours of the input's own field, or 0 for a live one;
-        lead hours -> ``(unix seconds, value)`` oldest first; and, for an input that reports a
-        difference, the seconds the difference spans). An input is left out, and takes its
-        fallback ahead, where its field is not forecast here or forecasting is off
+        lead hours, or :data:`PUBLISHED_LEAD` for published values, -> ``(unix seconds, value)``
+        oldest first; and, for an input that reports a difference, the seconds the difference
+        spans). An input is left out, and takes its fallback ahead, where its field is not
+        forecast here or forecasting is off
 
     Raises:
         SourceConnectionError: where InfluxDB cannot be read
@@ -1020,19 +1036,21 @@ def stored_forecasts(
             for lead in leads:
                 if deadline is not None and clock() > deadline:
                     raise PlanningError("reading the stored forecasts took longer than planning may take")
+                published = lead == PUBLISHED_LEAD
                 points = history_points(
                     session,
                     settings,
                     handler,
-                    forecast_field_name(base, lead),
+                    base if published else forecast_field_name(base, lead),
                     _rfc3339(now - _LOOKBACK_SECONDS),
-                    _rfc3339(now + (lead + 1) * 3600.0),
+                    _rfc3339(now + (_PUBLISHED_READ_HOURS if published else lead + 1) * 3600.0),
                     MAX_FORECAST_POINTS + 1,
+                    ahead=published,
                 )
                 if len(points) > MAX_FORECAST_POINTS:
                     raise PlanningError(
-                        f"input {name!r}: the {lead}h forecast of {base!r} holds more than {MAX_FORECAST_POINTS} "
-                        f"points ahead, more than a plan reads"
+                        f"input {name!r}: the {'published values' if published else f'{lead}h forecast'} of "
+                        f"{base!r} hold more than {MAX_FORECAST_POINTS} points ahead, more than a plan reads"
                     )
                 series[lead] = points
         if spec.get("difference") is True:

@@ -220,8 +220,17 @@ Your API key is available from https://octopus.energy/dashboard/developer/.
 If you also configure `gas_mprn` and `gas_meter_serial`, gas consumption is collected too, as
 `gas_consumption` (see [UNITS.md](UNITS.md) for its unit, which depends on your meter type).
 
-If you are on a time-of-use tariff (e.g. Agile Octopus), you can also configure `product_code` and
-`tariff_code` to collect the current electricity unit rate alongside consumption.
+The tariff your electricity meter is on is looked up from your account with the API key, logged
+when the collector starts and whenever it changes, and its current unit rate collected alongside
+consumption. `product_code` and `tariff_code` are needed only where that lookup cannot work, such
+as an account holding no single active import tariff for the MPAN. They are used only until the
+account has answered once, and a warning says so if they name a different tariff from the
+account's. `example_settings.yaml` lists where to find the codes.
+
+Set `rates_ahead: true` to also record every unit rate Octopus has published ahead, one point per
+half-hour, in its own `octopus_rates` measurement: as far ahead as Octopus has published, at most
+48 hours. A control can plan against them; see [UNITS.md](UNITS.md#octopus-energy-octopus). A
+tariff that publishes no rates gets a warning, once, and nothing is written.
 
 Note: smart meter readings are typically delayed by up to 24 hours, so consumption data always
 represents a recent-past reading rather than real-time usage.

@@ -1516,6 +1516,48 @@ class TestForecastLeadHours:
             validate_settings(sample_settings)
 
 
+class TestPublishedValuesAhead:
+    """The switch for values a source publishes ahead, Octopus's ``rates_ahead``."""
+
+    def _with(self, sample_settings, **section):
+        sample_settings["sources"] = [*sample_settings.get("sources", []), "octopus"]
+        sample_settings["octopus"] = {
+            "db": "energy",
+            "interval": 1800,
+            "api_key": "k",
+            "mpan": "0",
+            "meter_serial": "0",
+            "product_code": "AGILE-24-10-01",
+            "tariff_code": "E-1R-AGILE-24-10-01-C",
+            **section,
+        }
+        return sample_settings
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_a_bool_is_accepted(self, sample_settings, value):
+        validate_settings(self._with(sample_settings, rates_ahead=value))
+
+    @pytest.mark.parametrize("value", ["true", 1, None])
+    def test_anything_else_is_refused_rather_than_read_as_off(self, sample_settings, value):
+        with pytest.raises(ConfigError, match=f"octopus.rates_ahead must be true or false \\(got {value!r}\\)"):
+            validate_settings(self._with(sample_settings, rates_ahead=value))
+
+    def test_switched_on_without_a_tariff_is_accepted_because_the_account_names_it(self, sample_settings):
+        settings = self._with(sample_settings, rates_ahead=True)
+        del settings["octopus"]["product_code"], settings["octopus"]["tariff_code"]
+        validate_settings(settings)
+
+    def test_half_a_tariff_is_refused(self, sample_settings):
+        settings = self._with(sample_settings)
+        del settings["octopus"]["product_code"]
+        with pytest.raises(ConfigError, match="octopus.tariff_code is set without octopus.product_code"):
+            validate_settings(settings)
+
+    def test_forecast_hours_stays_refused(self, sample_settings):
+        with pytest.raises(ConfigError, match="octopus.forecast_hours is not supported"):
+            validate_settings(self._with(sample_settings, forecast_hours=[3]))
+
+
 class TestASourceCanRefuseItsOwnSettings:
     """validate_settings() asks each enabled source about the keys only it understands."""
 

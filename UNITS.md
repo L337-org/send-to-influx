@@ -182,7 +182,23 @@ the installation collects, and reads it from the forecast measurement; see
 |---|---|---|
 | `consumption_kwh` | kWh | Latest half-hourly electricity reading |
 | `gas_consumption` | kWh or m³ | Unit depends on meter type (kWh for SMETS1 Secure, m³ for SMETS2); sent unconverted |
-| `unit_rate_p_per_kwh` | pence/kWh (inc. VAT) | Only collected if `product_code`/`tariff_code` are configured |
+| `unit_rate_p_per_kwh` | pence/kWh (inc. VAT) | For the tariff looked up from the account, or named by `product_code`/`tariff_code` where the lookup fails; absent, with a warning, where the tariff publishes no rate |
+
+With `rates_ahead: true` as well, every unit rate the tariff has published ahead is also written,
+to its own `octopus_rates` measurement:
+
+| Field | Unit | Notes |
+|---|---|---|
+| `unit_rate_p_per_kwh` | pence/kWh (inc. VAT) | The published rate for the half-hour the point is stamped at, from the current half-hour to as far ahead as Octopus has published, at most 48 hours. Nothing is written for a tariff that publishes none |
+
+These are published prices, not forecasts, so there is no lead time and no `_forecast_<N>h`
+field. A tariff whose rates come in longer periods, such as Intelligent Octopus Go's 23:30 to
+05:30, is written as every half-hour each period covers, so the series has one point per half-hour
+whatever the tariff. A rate Octopus revises is rewritten at the same time, which replaces it.
+Points ahead are in the future, which is why they have a measurement of their own, as forecasts
+do. They are read over MCP through `octopus_forecast`, offered only where `rates_ahead` is on. A
+control's input names `octopus` and `unit_rate_p_per_kwh` as usual, and a plan reads the rates
+ahead for it; see [CONTROLS.md](CONTROLS.md#where-each-future-steps-inputs-come-from).
 
 ## Nuki Smart Lock (`nuki`)
 
@@ -310,4 +326,4 @@ slots already written, because InfluxDB merges a point into one at the same time
 | `power` | - | What the planned rung or state draws, in the unit the devices' `power` is given in |
 | `acting` | - | Whether the control may act at the step; where it may not, the devices are in their end state |
 | `rung` | - | Where the plan runs on the ladder, its stages ordered by level and counted from 0, one per level (the earliest declared where stages share one, as a level runs only that): a fraction is a mix, so 1.25 is a quarter of the step at the stage above 1; where `acting` is false, -1, or the rung left in place where the end state is `leave_unchanged` |
-| `input_<name>`, `from_<name>` | - | Each input the plan read ahead: its value, and where it came from (`clock`, `fallback` or `forecast <N>h`) |
+| `input_<name>`, `from_<name>` | - | Each input the plan read ahead: its value, and where it came from (`clock`, `fallback`, `published` or `forecast <N>h`) |

@@ -2170,6 +2170,31 @@ class TestWhatAPlanReadsAhead:
         assert "'zappi' has no forecasts and it has no fallback; give it one" in error
         assert "forecast_hours" not in error
 
+    def _priced(self):
+        document = a_planning_control()
+        document["inputs"]["price"] = {"source": "octopus", "field": "unit_rate_p_per_kwh"}
+        document["plan"]["cost"] = "price"
+        return document
+
+    def test_a_published_rate_collected_ahead_needs_nothing_more(self):
+        settings = {**FORECASTING, "octopus": {"product_code": "P", "tariff_code": "T", "rates_ahead": True}}
+        errors = validate_control_sources(self._priced(), settings)
+        assert not any("inputs['price']: the plan reads it" in error for error in errors)
+
+    def test_a_published_rate_not_collected_is_sent_to_the_switch_that_collects_it(self):
+        settings = {**FORECASTING, "octopus": {"product_code": "P", "tariff_code": "T"}}
+        errors = validate_control_sources(self._priced(), settings)
+        (error,) = [error for error in errors if "inputs['price']: the plan reads it" in error]
+        assert "collect its published values ahead with octopus.rates_ahead" in error
+        assert "forecast_hours" not in error
+
+    def test_another_octopus_field_is_not_sent_to_the_switch(self):
+        document = self._priced()
+        document["inputs"]["price"]["field"] = "consumption_kwh"
+        settings = {**FORECASTING, "octopus": {"product_code": "P", "tariff_code": "T", "rates_ahead": True}}
+        (error,) = [e for e in validate_control_sources(document, settings) if "inputs['price']: the plan" in e]
+        assert "'octopus' has no forecasts and it has no fallback; give it one" in error
+
     def test_a_fallback_answers_it(self):
         settings = {**FORECASTING, "openmeteo": {"latitude": 1, "longitude": 1}}
         document = a_planning_control(horizon_hours=12)

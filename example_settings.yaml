@@ -412,10 +412,23 @@ octopus:
   gas_meter_serial: "your_gas_meter_serial"
   # Timeout for requests to the Octopus Energy API
   timeout: 10
-  # Optional: product and tariff codes to also collect the current unit rate
-  # Useful for time-of-use tariffs such as Agile Octopus
-  # product_code: "AGILE-FLEX-22-11-25"
-  # tariff_code: "E-1R-AGILE-FLEX-22-11-25-C"
+  # The tariff your MPAN is on is looked up from your account with the API key above, logged
+  # when the collector starts, and its current unit rate collected. Set product_code and
+  # tariff_code only if that lookup cannot work, for example where the account holds no single
+  # active import tariff for the MPAN: they are used only until the account has answered once,
+  # and a warning says so if they name a different tariff from the account's. Set both or
+  # neither. The products on sale are listed, with no key needed, at
+  #   https://api.oegb-kraken.energy/v1/products/
+  # and a product's tariff codes, one per region _A to _P, at
+  #   https://api.oegb-kraken.energy/v1/products/<product_code>/
+  # A tariff code is E-1R-<product_code>-<region letter>. A product no longer on sale is not in
+  # the first list, so check your account if you are on an older one.
+  # product_code: "AGILE-24-10-01"
+  # tariff_code: "E-1R-AGILE-24-10-01-C"
+  # Optional: also record every unit rate published ahead for that tariff, one point per
+  # half-hour, in the octopus_rates measurement, for a control to plan against. A tariff that
+  # publishes none gets a warning, and nothing is written.
+  # rates_ahead: true
 
 # Nuki smart lock settings (lock + door sensor state, via the shared MQTT broker above)
 nuki:
