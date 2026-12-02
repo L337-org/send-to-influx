@@ -255,9 +255,9 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
   the account's would be wrong data rather than missing data. **`product_code` and `tariff_code`
   are only a fallback** until the account has answered once, and a warning names both where they
   differ from the account's. They matter only where the REST API accepts the key and the lookup
-  fails: a key REST refuses fails the consumption read first, so nothing is collected at all. Only one tariff is collected: a second, to compare what another tariff would cost,
-  would need a tag on the rate's series, which changes the series identity of every existing
-  install.
+  fails: a key REST refuses fails the consumption read first, so nothing is collected at all.
+- **Only one tariff is collected.** A second, to compare what another tariff would cost, would
+  need a tag on the rate's series, which changes the series identity of every existing install.
 - **GraphQL failures arrive as HTTP 200** with an `errors` list, so `_graphql()` raises on that
   list as well as on the status, describing each by its `KT-CT-` code, message and description.
   The variables are never put in a message, because one holds the account key.

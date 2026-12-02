@@ -768,8 +768,8 @@ class TestAFailedRefresh:
 
 
 def test_a_failed_rate_request_costs_the_rate_not_the_consumption(sample_settings, caplog):
-    """The rate is now asked for on every install the account answers for, not only where the
-    codes were set, so its failure must not take the consumption reading with it."""
+    """The rate is optional and the consumption is not: a failed rate request costs the rate alone,
+    said once while it lasts."""
     import logging
 
     handler = _handler(sample_settings)
