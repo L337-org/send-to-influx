@@ -14,6 +14,7 @@ from unittest.mock import ANY, MagicMock, patch
 import pytest
 import requests
 import sendtoinflux
+import toinflux.logs
 import toinflux.writer
 from toinflux.controls import controls_enabled
 from toinflux.exceptions import ConfigError, SourceConnectionError
@@ -89,6 +90,44 @@ class TestMain:
             mock_print.assert_called_once()
             call_arg = mock_print.call_args[0][0]
             assert "temp" in call_arg
+
+    def test_a_one_shot_run_keeps_no_recent_log(self, mock_main_deps, tmp_path, monkeypatch):
+        """--dump may run as root, and a root-owned log in the state directory would be one the
+        service could then not rotate."""
+        monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path / "state"))
+        with (
+            patch("sendtoinflux.print"),
+            patch("sendtoinflux.sys.argv", ["sendtoinflux", "-d"]),
+            patch("sendtoinflux.sys.exit", side_effect=SystemExit(0)),
+        ):
+            with pytest.raises(SystemExit):
+                sendtoinflux.main()
+        assert not (tmp_path / "state" / "logs").exists()
+
+    def test_a_control_process_does_not_open_the_services_recent_log(self, mock_main_deps, tmp_path, monkeypatch):
+        """It keeps one of its own, and two processes rotating one file corrupt it."""
+        monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path / "state"))
+        with (
+            patch("sendtoinflux._run_control_and_exit", side_effect=SystemExit(0)),
+            patch("sendtoinflux.sys.argv", ["sendtoinflux", "--control", "conservatory"]),
+        ):
+            with pytest.raises(SystemExit):
+                sendtoinflux.main()
+        assert not (tmp_path / "state" / "logs" / "main.log").exists()
+
+    def test_the_service_keeps_a_recent_log_as_main(self, mock_main_deps, tmp_path, monkeypatch):
+        monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path / "state"))
+        with (
+            patch("sendtoinflux.run_one_worker"),
+            patch("sendtoinflux.sys.argv", ["sendtoinflux"]),
+        ):
+            sendtoinflux.main()
+        logging.warning("a collector said something")
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+        read = toinflux.logs.read_entries(str(tmp_path / "state" / "logs"))
+        assert read.processes == ["main"]
+        assert read.entries[0].message == "a collector said something"
 
     def test_main_dump_mode_exits_two_on_source_connection_error(self, mock_main_deps):
         """main with -d/--dump exits 2 (not an unhandled traceback) on a SourceConnectionError."""

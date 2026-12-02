@@ -1790,6 +1790,17 @@ class TestWhatStartingSays:
         spool = os.path.join(state_directory.state_dir, "spool", "control-conservatory")
         assert f"InfluxDB points for control-conservatory are buffered on disk in {spool!r}" in caplog.text
 
+    def test_its_lines_are_kept_in_a_recent_log_of_its_own(self, state_directory, caplog):
+        """Named for the control, so an MCP client can read one control's lines by process."""
+        from toinflux import logs
+
+        state_directory.write_control(conservatory())
+        with caplog.at_level(logging.INFO):
+            run_control("conservatory", settings_file=state_directory.settings_file, cycles=0, sleep=_never_sleep)
+        logs.detach()
+        read = logs.read_entries(logs.recent_log_dir(state_directory.settings_file), process="control-conservatory")
+        assert any(entry.message.startswith("Control 'conservatory' started from ") for entry in read.entries)
+
 
 class TestItSaysWhatTheLoopStartedFrom:
     """Which start a stretch of control used decides how its first hour goes, and is otherwise

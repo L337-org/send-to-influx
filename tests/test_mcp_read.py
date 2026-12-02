@@ -35,6 +35,9 @@ from toinflux.mcp_read import (
     configured_instances,
     _validate_instance,
     _annotate_state_field,
+    _read_logs_result,
+    MAX_LOG_BYTES,
+    MAX_LOG_ENTRIES,
 )
 from toinflux.influx import MeasurementKeys, QuerySeries, _influx_read_request
 
@@ -826,13 +829,14 @@ class TestRegisterReadTools:
             "get_current_state",
             "get_data_range",
             "get_documentation",
+            "read_logs",
         }
 
     def test_every_read_tool_has_a_title_and_the_read_only_hint(self):
         # Structured annotations are checked mechanically, not by reading the
         # description - a client's auto-permission logic and a registry review
         # both read title/annotations directly. Every read tool is genuinely
-        # read-only, so this is the one hint all six must carry.
+        # read-only, so this is the one hint every one must carry.
         server = self._server()
         register_read_tools(server, self._settings(), None)
         tools = anyio.run(server.list_tools)
@@ -2430,3 +2434,183 @@ class TestAForecastHasNoCurrentState:
             current_state_result("openmeteo_forecast", installation.settings, installation.settings_file)
         assert "holds forecasts" in str(raised.value)
         assert "query_history" in str(raised.value)
+
+
+class TestReadLogs:
+    """What `read_logs` returns and refuses. The reading itself is tested in test_logs.py."""
+
+    @pytest.fixture
+    def state(self, tmp_path, monkeypatch):
+        directory = tmp_path / "state" / "logs"
+        directory.mkdir(parents=True)
+        monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path / "state"))
+        return directory
+
+    @staticmethod
+    def _write(directory, name, lines):
+        (directory / name).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+    def test_entries_come_back_newest_first_with_what_the_log_covers(self, state):
+        self._write(
+            state,
+            "main.log",
+            [
+                "2026-12-02T09:00:00.000Z INFO started",
+                "2026-12-02T09:30:00.000Z ERROR Write refused",
+                "  Traceback (most recent call last):",
+            ],
+        )
+
+        result = _read_logs_result(None)
+
+        assert result == {
+            "entries": [
+                {
+                    "time": "2026-12-02T09:30:00.000Z",
+                    "process": "main",
+                    "level": "ERROR",
+                    "message": "Write refused",
+                    "detail": ["Traceback (most recent call last):"],
+                },
+                {"time": "2026-12-02T09:00:00.000Z", "process": "main", "level": "INFO", "message": "started"},
+            ],
+            "truncated": False,
+            "processes": ["main"],
+            "oldest": {"main": "2026-12-02T09:00:00.000Z"},
+        }
+
+    def test_a_message_carrying_a_control_character_is_quoted(self, state):
+        # A lock name chosen by whoever named the lock, with a terminal escape in it. A line
+        # break would already have split the line; this is what survives into one.
+        self._write(state, "main.log", ["2026-12-02T09:00:00.000Z INFO lock 'front\x1b[2Jdoor' opened"])
+
+        message = _read_logs_result(None)["entries"][0]["message"]
+
+        assert "\x1b" not in message
+        assert message == repr("lock 'front\x1b[2Jdoor' opened")
+
+    def test_the_level_is_a_minimum_and_ignores_case(self, state):
+        self._write(state, "main.log", ["2026-12-02T09:00:00.000Z INFO a", "2026-12-02T09:01:00.000Z WARNING b"])
+
+        assert [e["message"] for e in _read_logs_result(None, level="warning")["entries"]] == ["b"]
+
+    def test_an_unknown_level_names_the_levels(self, state):
+        self._write(state, "main.log", [])
+
+        with pytest.raises(ToolParamError) as caught:
+            _read_logs_result(None, level="loud")
+
+        assert str(caught.value) == (
+            "unknown level 'loud'; choose one of: 'CRITICAL', 'DEBUG', 'ERROR', 'INFO', 'WARNING'"
+        )
+
+    def test_time_bounds_accept_what_query_history_accepts(self, state):
+        self._write(state, "main.log", ["2026-12-02T09:00:00.000Z INFO a", "2026-12-02T09:30:00.000Z INFO b"])
+
+        result = _read_logs_result(None, since="2026-12-02T09:15:00Z", until="now")
+
+        assert [e["message"] for e in result["entries"]] == ["b"]
+
+    def test_since_after_until_is_refused(self, state):
+        with pytest.raises(ToolParamError) as caught:
+            _read_logs_result(None, since="2026-12-02T10:00:00Z", until="2026-12-02T09:00:00Z")
+
+        assert str(caught.value) == (
+            "since (2026-12-02T10:00:00.000Z) must not be after until (2026-12-02T09:00:00.000Z)"
+        )
+
+    def test_a_bound_that_does_not_parse_is_refused(self, state):
+        with pytest.raises(ToolParamError) as caught:
+            _read_logs_result(None, since="yesterday")
+
+        assert "invalid time value: 'yesterday'" in str(caught.value)
+
+    def test_the_limit_says_more_matched(self, state):
+        self._write(state, "main.log", [f"2026-12-02T09:{m:02d}:00.000Z INFO line {m}" for m in range(10)])
+
+        result = _read_logs_result(None, limit=3)
+
+        assert [e["message"] for e in result["entries"]] == ["line 9", "line 8", "line 7"]
+        assert result["truncated"] is True
+
+    def test_the_limit_is_held_to_its_ceiling(self, state):
+        self._write(
+            state, "main.log", [f"2026-12-02T{h:02d}:{m:02d}:00.000Z INFO x" for h in range(24) for m in range(60)]
+        )
+
+        result = _read_logs_result(None, limit=100_000)
+
+        assert len(result["entries"]) == MAX_LOG_ENTRIES
+        assert result["truncated"] is True
+
+    def test_text_is_capped_however_few_entries_that_is(self, state):
+        long_detail = ["  " + "x" * 1000] * 40
+        lines = []
+        for minute in range(5):
+            lines += [f"2026-12-02T09:{minute:02d}:00.000Z ERROR failed {minute}", *long_detail]
+        self._write(state, "main.log", lines)
+
+        result = _read_logs_result(None)
+
+        # 40 KB an entry against a 64 KiB cap: one fits, the second would not.
+        assert [e["message"] for e in result["entries"]] == ["failed 4"]
+        assert result["truncated"] is True
+
+    def test_a_first_entry_over_the_cap_alone_is_cut_and_says_so(self, state):
+        # One record bigger than the whole cap: a traceback quoting a vendor's error body.
+        lines = ["2026-12-02T09:00:00.000Z ERROR failed", *(["  " + "y" * 1000] * 100)]
+        self._write(state, "main.log", lines)
+
+        result = _read_logs_result(None)
+
+        entry = result["entries"][0]
+        assert entry["message"] == "failed"
+        assert entry["cut"] is True
+        assert 0 < len(entry["detail"]) < 100
+        assert sum(len(line) for line in [entry["message"], *entry["detail"]]) <= MAX_LOG_BYTES
+        assert result["truncated"] is True
+
+    def test_a_message_alone_over_the_cap_is_cut_to_it(self, state):
+        self._write(state, "main.log", ["2026-12-02T09:00:00.000Z ERROR " + "z" * (MAX_LOG_BYTES * 2)])
+
+        entry = _read_logs_result(None)["entries"][0]
+
+        assert len(entry["message"].encode("utf-8")) == MAX_LOG_BYTES
+        assert entry["cut"] is True
+
+    def test_the_cap_counts_bytes_not_characters(self, state):
+        # Three bytes a character, so a character count would let three times the cap through.
+        self._write(state, "main.log", ["2026-12-02T09:00:00.000Z ERROR " + "\u20ac" * MAX_LOG_BYTES])
+
+        entry = _read_logs_result(None)["entries"][0]
+
+        assert len(entry["message"].encode("utf-8")) <= MAX_LOG_BYTES
+        assert len(entry["message"]) == MAX_LOG_BYTES // 3
+        assert "detail" not in entry
+        assert entry["cut"] is True
+
+    def test_an_unreadable_file_is_reported_beside_the_rest(self, state, monkeypatch):
+        from toinflux import logs
+
+        self._write(state, "main.log", ["2026-12-02T09:00:00.000Z INFO a"])
+        monkeypatch.setattr(
+            logs,
+            "read_entries",
+            lambda *a, **k: logs.LogRead([], 0, ["main"], {"main.log.1": "[Errno 13] Permission denied"}, [], {}),
+        )
+
+        result = _read_logs_result(None)
+
+        assert result["unreadable"] == {"main.log.1": "[Errno 13] Permission denied"}
+
+    def test_the_tool_reports_a_refusal_as_a_tool_error(self, state):
+        from mcp.server.mcpserver import MCPServer
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        server = MCPServer(name="t")
+        register_read_tools(server, {"sources": []}, None)
+
+        with pytest.raises(ToolError) as caught:
+            anyio.run(lambda: server.call_tool("read_logs", {"process": "control-attic"}))
+
+        assert "no process 'control-attic' has a recent log" in str(caught.value)

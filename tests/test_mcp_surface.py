@@ -65,6 +65,9 @@ SIBLINGS = {
     "get_current_state": {"query_history", "get_data_range", "list_sources"},
     "get_data_range": {"query_history", "get_current_state", "list_fields", "list_sources"},
     "get_documentation": {"list_fields", "list_sources"},
+    # The log is where a collector or control says what went wrong; the two it is confused with
+    # are what a control has worked out, and what a collector recorded.
+    "read_logs": {"get_control_state", "query_history"},
     # The question that raised this work: nothing in this description ruled out the reading
     # that it lists devices for every collector, because it never named the tool that
     # actually does that.
@@ -219,11 +222,17 @@ WRITE_EFFECT_PHRASES = {
 # `schema://controls_plan` is counted in the total: recorded data the read tools could not see
 # left an agent tuning a plan blind to what it intended. It has a schema resource and no state
 # resource, because its newest points are in the future.
-MAX_TOOL_BYTES = 22_200
+# **Raised 22,200 -> 23,250 (total 25,500 -> 26,500) for `read_logs`**, at 1,027 bytes. The log
+# is where this service deliberately reports what it does not store - a control input falling
+# back to its fallback, a source that keeps failing, a forecast field refused - and no other
+# tool reaches it, so a client diagnosing a control had the operator paste the journal across.
+# Most of the bytes are the parameter list and the `oldest`/`truncated` pair, without which a
+# caller reads "no entries" as "nothing happened" rather than "the log does not reach back".
+MAX_TOOL_BYTES = 23_250
 MAX_SINGLE_TOOL_BYTES = 2_100
 MAX_PROMPT_BYTES = 600
 MAX_BYTES_PER_RESOURCE = 400
-MAX_TOTAL_BYTES = 25_500
+MAX_TOTAL_BYTES = 26_500
 
 SETTINGS = {
     "sources": ["hue", "speedtest"],

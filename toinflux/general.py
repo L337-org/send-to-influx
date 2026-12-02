@@ -141,6 +141,13 @@ def configure_logging(
         logging.warning("Invalid loglevel '%s'; defaulting to INFO", loglevel)
         resolved_level = logging.INFO
     root.setLevel(resolved_level)
+    # urllib3 logs each request's URL at DEBUG, from connectionpool and from util.retry, and a
+    # Hue URL carries the bridge's application key in its path (the v1 API takes it nowhere
+    # else). Every other credential this project sends goes in a header or a body, which urllib3
+    # never logs, so this is the one place a credential reached a log line. Capped at INFO,
+    # never lowered: a record is filtered only by the level of the logger that made it, not by
+    # the root's, so setting INFO outright under a WARNING root would let urllib3's INFO through.
+    logging.getLogger("urllib3").setLevel(max(resolved_level, logging.INFO))
 
     # Remove any handlers added by a previous call to this function, so repeated
     # calls (e.g. in tests, or if main() is invoked more than once) don't duplicate log lines.

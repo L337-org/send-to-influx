@@ -236,6 +236,50 @@ last line is the message at column zero.
   catch exists to preserve.
 - When testing a formatter, assert on the handlers `configure_logging` installs. A test that
   builds the formatter itself passes against a project that never uses it.
+- **`urllib3` is held at INFO or above, whatever `loglevel` says.** It logs each request's URL at
+  DEBUG, and a Hue URL carries the application key in its path. Every other credential goes in a
+  header or a body, which urllib3 never logs. A source that ever puts a secret in a URL is covered
+  by the same cap; one that puts it in a log message of ours needs its own redaction, as Hue's
+  `_redact()` is. No HTTP retries are configured anywhere, because with retries left urllib3 logs
+  the URL at WARNING, past the cap. Guarded by
+  `tests/test_general.py::TestNoCredentialReachesALogLine`.
+
+### Each process's recent log (`toinflux/logs.py`)
+
+Each long-running process also writes its lines to `<state directory>/logs/<process>.log`, so the
+MCP `read_logs` tool can read them back. `<process>` is `main` for the service and
+`control-<name>` for a control, the names the spool uses.
+
+- **Why not the journal or `/var/log/send-to-influx.log`:** the service user can read neither, and
+  reading the journal would need `systemd-journal` membership, which grants every unit's log. A
+  file per process in the state directory needs no new access at all.
+- **Only this project's own records**, through `OwnRecordsOnly`: the root logger and anything
+  under `toinflux`. A library logs what it was handed, and at DEBUG urllib3 logs each request's
+  path, which for Hue carries the application key. Our own messages pass through `Hue._redact()`;
+  a library's never do, and this file reaches an MCP client. Guarded by
+  `tests/test_logs.py::TestOnlyOurOwnRecords`.
+- **One file per process, held by a lock.** `RotatingFileHandler` is not safe across processes, and
+  control processes are separate processes. `<process>.lock` is taken as the spool's is, so a
+  second process of the same name (a manual run beside the service) keeps no recent log and says
+  so, rather than rotating the first one's files away.
+- **Attached only by the service and each control process.** Not by `--dump`, `--print` or
+  `--check-config`, which are run by hand, possibly as root, and would leave a file the service
+  cannot rotate.
+- **Bounded by size, not time:** `RECENT_LOG_MAX_BYTES` a file and `RECENT_LOG_BACKUP_COUNT`
+  uncompressed backups. How far back it reaches depends on how much is logged, so the reader
+  reports `oldest` per process rather than promising a period. Per process because each rotates
+  on its own: one earliest time across all of them would claim a busy control's log reaches as far
+  back as a quiet service's.
+- **The reader holds one file's entries and the newest `limit` matches at a time**, never every
+  process's whole log, because it runs inside the collector service.
+- **The format is fixed because it is parsed back:** UTC RFC 3339 with milliseconds, the level, the
+  message, through `IndentedFormatter` so a continuation line cannot pose as an entry. The reader
+  compares times as strings, which is exact only because both sides use this one form.
+- **Best-effort:** a log that cannot be opened is a WARNING and the process carries on. A file that
+  cannot be read is listed in `unreadable` beside the entries that could, rather than failing the
+  read.
+- **Accepted limitation:** a control deleted leaves its log files, as it leaves its spool, and they
+  stay listed under `processes` until removed by hand.
 
 ## Control configuration (`toinflux/controls.py`)
 
