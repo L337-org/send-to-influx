@@ -1,14 +1,15 @@
 """Unit tests for toinflux.controls (the control store and its structural validation)."""
 
 import copy
-import sys
 import os
-import stat as stat_module
-import pytest
 import pathlib
 import re
+import stat as stat_module
+import sys
 
+import pytest
 import yaml
+
 from toinflux.controls import (
     actuators_may_be_one,
     shared_actuator_problems,

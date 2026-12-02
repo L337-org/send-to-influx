@@ -539,7 +539,7 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   line recorded as a forecast.
 - **A driven device's draw is read off its own table, never extrapolated** (`draw()`): a value
   outside the table is a `PlanningError`, because a guessed draw would be a guessed cost.
-- **With no `plan.cost` every step is priced at `NO_COST_PRICE`, 1, not 0** (`Lookahead._step()`),
+- **With no `plan.cost` every step is priced at `NO_COST_PRICE` rather than 0** (`Lookahead._step()`),
   so of the plans that keep the limits the one that draws least wins. At 0 they all tie, and the
   first option tried wins: the lowest whole rung that suffices, even where a mix below it does the
   same job for less. `test_without_a_cost_it_keeps_the_limits_drawing_least` holds it. `power`
