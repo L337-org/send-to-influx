@@ -1566,9 +1566,9 @@ made only from what is stored, so everything it was made from is in the history.
 inputs it reads, from what is stored rather than what is configured. Collect a lead time as long
 as the horizon you want - `forecast_hours: [3, 8, 24]` plans a day ahead - and shorter ones as
 well, because each step takes the shortest lead that reaches it, which is the freshest forecast
-for that step. Published values reach only as far as they are published: Octopus's Agile rates
-for tomorrow appear in the afternoon, so a plan reading them looks between about 8 and 32 hours
-ahead, whatever the weather forecast reaches. A collector that has stopped shortens the horizon,
+for that step. Published values reach only as far as they are published, which for Octopus's
+rates can be well short of a day, so a plan reading them looks no further ahead than that,
+whatever the weather forecast reaches. A collector that has stopped shortens the horizon,
 and one stopped long enough leaves no plan at all.
 
 **Choosing a step.** The limits are held at each step's end and the devices choose once per step,

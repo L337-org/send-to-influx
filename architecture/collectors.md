@@ -242,28 +242,30 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
 ## Octopus
 
 - **The API is `api.oegb-kraken.energy`** (`OCTOPUS_BASE_URL`). Octopus moved it from
-  `api.octopus.energy`, which on 2 December 2026 answered some requests with "This API address
-  has changed" naming this host: GraphQL intermittently with a 410, and REST for
-  `VAR-22-11-01` with a 200 whose body was only errors. Every call the source makes was checked
-  against the new host that day.
+  `api.octopus.energy`, which answers some requests with "This API address has changed" naming
+  this host, GraphQL with a 410 and REST with a 200 whose body is only errors.
 - **The tariff is looked up from the account** (`tariff()`, `_discover_tariff()`): a token from
   the account key (`obtainKrakenToken`), the accounts it can see (`viewer`), then each account's
   active electricity agreements, taking the one import tariff in force now for the configured
-  `mpan`. `tariff` is a union whose every member carries `productCode` and `tariffCode`
-  (verified by introspection). Looked up on every collection that is due a refresh,
-  `TARIFF_REFRESH_SECONDS`, because a tariff switch happens while the service runs; a failed
-  lookup is not cached, so the next collection asks again. **`product_code` and `tariff_code`
-  are only a fallback** for a failed lookup, and a warning names both where they differ from the
-  account's. Only one tariff is collected: a second, to compare what another tariff would cost,
+  `mpan`. `tariff` is a union whose every member carries `productCode` and `tariffCode`; the
+  schema's introspection says whether that still holds. Looked up on every collection that is due
+  a refresh, `TARIFF_REFRESH_SECONDS`, because a tariff switch happens while the service runs; a
+  failed lookup is not cached, so the next collection asks again. **A tariff found from the
+  account outlives a failed refresh**: the settings may be stale, and their prices written over
+  the account's would be wrong data rather than missing data. **`product_code` and `tariff_code`
+  are only a fallback** until the account has answered once, and a warning names both where they
+  differ from the account's. They matter only where the REST API accepts the key and the lookup
+  fails: a key REST refuses fails the consumption read first, so nothing is collected at all. Only one tariff is collected: a second, to compare what another tariff would cost,
   would need a tag on the rate's series, which changes the series identity of every existing
   install.
 - **GraphQL failures arrive as HTTP 200** with an `errors` list, so `_graphql()` raises on that
   list as well as on the status, describing each by its `KT-CT-` code, message and description.
   The variables are never put in a message, because one holds the account key.
-- **Nothing is made up.** A tariff with no published rate is left out of the reading, and with
-  `rates_ahead` on nothing is written ahead; both are said once while they last. Business
-  Intelligent Octopus Go (`IOG-SMB-VAR-24-10-29`) publishes no rates on the public endpoint at
-  all. The account's `applicableRates` gives its prices but no times, and the agreement's
+- **The rate is optional; the consumption is not.** A failed current-rate request, or a tariff
+  with no published rate, costs the rate alone, said once while it lasts: the consumption already
+  read is still written. With `rates_ahead` on, nothing is written ahead for such a tariff.
+- **Nothing is made up.** A tariff can publish no rates on the public endpoint at all. The
+  account's `applicableRates` gives its prices but no times, and the agreement's
   `timeOfUseScheme` gives the times but no prices, so pairing them would be a tariff rule in code.
 
 ## Hue

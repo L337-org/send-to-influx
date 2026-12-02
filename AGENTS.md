@@ -216,7 +216,8 @@ disabled capability is not registered at all rather than registered-and-refusing
   `ControlRecord`; it is not in `_source_classes()`, so nothing can collect it. Its `control`
   measurement and field keys are emitted data like any other. **Forecasts are read the same way**,
   through `<source>_forecast` and a `ForecastRecord`, offered only where `forecast_hours`, or a
-  source's switch for values it publishes ahead (Octopus's `rates_ahead`), is set, and refused by the current-state read (`MCP_FORECAST`), whose newest point would be in the future.
+  source's switch for values it publishes ahead (Octopus's `rates_ahead`), is set, and refused by
+  the current-state read (`MCP_FORECAST`), whose newest point would be in the future.
   **So are the controls' plans**, through `controls_plan` and a `PlanRecord`, offered with the history.
 - **Grafana vocabulary stays in `toinflux/mcp_dashboards.py`.** `mcp_read` does not import it, so the
   leak is structurally impossible rather than merely avoided.

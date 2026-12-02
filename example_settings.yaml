@@ -414,9 +414,10 @@ octopus:
   timeout: 10
   # The tariff your MPAN is on is looked up from your account with the API key above, logged
   # when the collector starts, and its current unit rate collected. Set product_code and
-  # tariff_code only if that lookup cannot work, for example without a valid API key: they are
-  # used only when it fails, and a warning says so if they name a different tariff from the
-  # account's. Set both or neither. The products on sale are listed, with no key needed, at
+  # tariff_code only if that lookup cannot work, for example where the account holds no single
+  # active import tariff for the MPAN: they are used only until the account has answered once,
+  # and a warning says so if they name a different tariff from the account's. Set both or
+  # neither. The products on sale are listed, with no key needed, at
   #   https://api.oegb-kraken.energy/v1/products/
   # and a product's tariff codes, one per region _A to _P, at
   #   https://api.oegb-kraken.energy/v1/products/<product_code>/
@@ -425,9 +426,8 @@ octopus:
   # product_code: "AGILE-24-10-01"
   # tariff_code: "E-1R-AGILE-24-10-01-C"
   # Optional: also record every unit rate published ahead for that tariff, one point per
-  # half-hour, in the octopus_rates measurement, for a control to plan against. Some tariffs,
-  # such as business Intelligent Octopus Go, publish none: then a warning says so and nothing
-  # is written.
+  # half-hour, in the octopus_rates measurement, for a control to plan against. A tariff that
+  # publishes none gets a warning, and nothing is written.
   # rates_ahead: true
 
 # Nuki smart lock settings (lock + door sensor state, via the shared MQTT broker above)

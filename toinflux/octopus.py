@@ -13,9 +13,8 @@ from toinflux.influx import DataHandler
 from toinflux.exceptions import SourceConnectionError
 from toinflux.general import RepeatingProblem, render_external, render_values
 
-#: Octopus moved its API here from api.octopus.energy, which on 2 December 2026 answered some
-#: requests with "This API address has changed" (GraphQL intermittently with a 410, REST for
-#: VAR-22-11-01 with a 200), naming this host. Every call made here was verified against it.
+#: Octopus moved its API here: api.octopus.energy answers some requests with "This API address
+#: has changed", naming this host.
 OCTOPUS_BASE_URL = "https://api.oegb-kraken.energy/v1"
 GRAPHQL_URL = f"{OCTOPUS_BASE_URL}/graphql/"
 
@@ -24,7 +23,7 @@ GRAPHQL_URL = f"{OCTOPUS_BASE_URL}/graphql/"
 TARIFF_REFRESH_SECONDS = 6 * 3600
 
 #: The account's agreements, and each tariff's codes. ``tariff`` is a union, and every member
-#: (verified by introspection on 2 December 2026) carries both codes.
+#: carries both codes, so each is asked for them by name.
 _AGREEMENTS_QUERY = """query($number: String!) { account(accountNumber: $number) {
   electricityAgreements(active: true) { validFrom validTo meterPoint { mpan direction } tariff {
     ... on StandardTariff { productCode tariffCode } ... on HalfHourlyTariff { productCode tariffCode }
@@ -128,6 +127,7 @@ class Octopus(DataHandler):
         """
         super().__init__(*args, **kwargs)
         self._tariff = None
+        self._tariff_origin = None
         self._tariff_found_at = None
         self._tariff_problems = RepeatingProblem()
 
@@ -135,8 +135,9 @@ class Octopus(DataHandler):
         """Return the electricity tariff to read rates for, looking it up from the account.
 
         Looked up with the account key on first use and every ``TARIFF_REFRESH_SECONDS``
-        after; a failed lookup is tried again at the next call. ``product_code`` and
-        ``tariff_code`` in the settings are used only when the lookup fails. The tariff in use is
+        after; a failed lookup is tried again at the next call. A tariff found from the account
+        is kept through a failed refresh. ``product_code`` and ``tariff_code`` in the settings
+        are used only while the account has never answered. The tariff in use is
         logged at INFO when it is first found and whenever it changes, and settings naming a
         different tariff from the account's are logged at WARNING. A failed lookup is logged
         at WARNING once while it repeats, and does not fail the caller: it only costs the rate.
@@ -153,11 +154,12 @@ class Octopus(DataHandler):
         try:
             found = self._discover_tariff()
         except SourceConnectionError as e:
-            fallback = (
-                f"using tariff {configured[1]!r} from the settings"
-                if configured
-                else "and the settings name no tariff, so no unit rate is collected"
-            )
+            if self._tariff_origin == "the account":
+                fallback = f"still using tariff {self._tariff[1]!r} found from it earlier"
+            elif configured:
+                fallback = f"using tariff {configured[1]!r} from the settings"
+            else:
+                fallback = "and the settings name no tariff, so no unit rate is collected"
             self._tariff_problems.report(
                 "lookup",
                 logging.WARNING,
@@ -165,9 +167,17 @@ class Octopus(DataHandler):
                 label,
                 e,
                 fallback,
-                identity=("lookup", configured),
+                # The fallback, not the error: an error's text can move on its own, and a change
+                # of fallback is news worth saying again.
+                identity=("lookup", fallback),
             )
-            chosen, origin = configured, "the settings"
+            # A tariff already found from the account outlives a failed refresh: the settings may
+            # be stale, and their prices written over the account's would be wrong data rather
+            # than missing data. They stand in only until the account has answered once.
+            if self._tariff_origin == "the account":
+                chosen, origin = self._tariff, "the account"
+            else:
+                chosen, origin = configured, "the settings"
         else:
             self._tariff_problems.cleared("lookup", "Looking up the Octopus tariff for '%s' again", label)
             self._tariff_found_at = now
@@ -184,7 +194,7 @@ class Octopus(DataHandler):
                 )
         if chosen is not None and chosen != self._tariff:
             logging.info("Octopus tariff for '%s', from %s: %r of product %r", label, origin, chosen[1], chosen[0])
-        self._tariff = chosen
+        self._tariff, self._tariff_origin = chosen, origin if chosen is not None else None
         return chosen
 
     def _configured_tariff(self):
@@ -381,25 +391,41 @@ class Octopus(DataHandler):
             slot_min = (now.minute // 30) * 30
             slot_start = now.replace(minute=slot_min, second=0, microsecond=0)
             period_from = slot_start.strftime("%Y-%m-%dT%H:%M:%SZ")
-            result = self._get(
-                f"products/{product_code}/electricity-tariffs/{tariff_code}/"
-                f"standard-unit-rates/?period_from={period_from}&page_size=1"
-            )
+            try:
+                result = self._get(
+                    f"products/{product_code}/electricity-tariffs/{tariff_code}/"
+                    f"standard-unit-rates/?period_from={period_from}&page_size=1"
+                )
+            except SourceConnectionError as e:
+                # Tolerated: the rate is optional and the consumption already read is not, so a
+                # failed rate request costs the rate alone, said once while it lasts.
+                result = {}
+                self._tariff_problems.report(
+                    "rate",
+                    logging.WARNING,
+                    "Could not fetch the current unit rate for tariff %r of product %r, so '%s' collects none: %s",
+                    tariff_code,
+                    product_code,
+                    self.worker_label,
+                    e,
+                    identity=("rate request", tariff),
+                )
+            else:
+                if not result.get("results"):
+                    # Left out rather than made up, and said once: a tariff can publish no rates
+                    # on the public endpoint, and a rate that is silently absent looks collected.
+                    self._tariff_problems.report(
+                        "rate",
+                        logging.WARNING,
+                        "Octopus publishes no current unit rate for tariff %r of product %r, so '%s' collects none",
+                        tariff_code,
+                        product_code,
+                        self.worker_label,
+                    )
             if result.get("results"):
                 self.data["unit_rate_p_per_kwh"] = result["results"][0]["value_inc_vat"]
                 self._tariff_problems.cleared(
                     "rate", "Octopus publishes the unit rate for '%s' again", self.worker_label
-                )
-            else:
-                # Left out rather than made up, and said once: some tariffs publish no rates on
-                # the public endpoint at all, and a rate that is silently absent looks collected.
-                self._tariff_problems.report(
-                    "rate",
-                    logging.WARNING,
-                    "Octopus publishes no current unit rate for tariff %r of product %r, so '%s' collects none",
-                    tariff_code,
-                    product_code,
-                    self.worker_label,
                 )
 
         return self.data
@@ -471,11 +497,13 @@ class Octopus(DataHandler):
             raise SourceConnectionError(f"Could not fetch {where}: {render_external(e)}") from e
         periods = result.get("results") if isinstance(result, dict) else None
         if not isinstance(periods, list) and isinstance(result, dict) and result.get("errors"):
-            # A 200 whose body is only errors: seen on 2 December 2026 for VAR-22-11-01, whose
-            # rates Octopus said had moved to another address. Its words are what says why.
+            # A 200 whose body is only errors, as the old host gave for a product it had moved.
+            # Octopus's words are what says why.
             raise SourceConnectionError(f"Octopus refused {where}: {render_external(result['errors'])}")
         if not isinstance(periods, list):
-            raise SourceConnectionError(f"Octopus answered {where} without a list of rates (got {result!r:.200})")
+            raise SourceConnectionError(
+                f"Octopus answered {where} without a list of rates (got {render_external(result):.200})"
+            )
         if result.get("next"):
             # Raised rather than the first page stored as if it were all: a truncated answer
             # would leave half-hours that are published looking unpublished.
@@ -484,8 +512,7 @@ class Octopus(DataHandler):
                 f"more than {RATES_AHEAD_HOURS} hours of half-hours can need"
             )
         if not periods:
-            # Nothing invented in its place: some tariffs, such as business Intelligent Octopus Go
-            # (IOG-SMB-VAR-24-10-29), have no rates on the public endpoint at all.
+            # Nothing invented in its place: a tariff can have no rates on the public endpoint.
             raise SourceConnectionError(f"Octopus publishes no {asked} from {_utc(start)}")
         return _half_hours(periods, start, end, where)
 

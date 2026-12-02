@@ -723,3 +723,69 @@ def test_a_tariff_with_no_current_rate_is_warned_about_once(sample_settings, cap
         "Octopus publishes no current unit rate for tariff 'E-1R-IOG-SMB-VAR-24-10-29-L' of product "
         "'IOG-SMB-VAR-24-10-29', so 'octopus' collects none"
     ]
+
+
+class TestAFailedRefresh:
+    """A tariff found from the account outlives a failed refresh: the settings may be stale, and
+    their prices written over the account's would be wrong data rather than missing data."""
+
+    def _found_then_failed(self, handler):
+        post, calls = _account(
+            TOKEN, VIEWER, _agreements(_agreement(*IOG)), requests.exceptions.ConnectionError("refresh refused")
+        )
+        with patch.object(handler.session, "post", post):
+            with patch("toinflux.octopus.time.monotonic", return_value=1000.0):
+                first = handler.tariff()
+            with patch("toinflux.octopus.time.monotonic", return_value=1000.0 + 6 * 3600):
+                second = handler.tariff()
+        return first, second, calls
+
+    def test_keeps_the_account_s_tariff_over_stale_settings(self, sample_settings, caplog):
+        import logging
+
+        handler = _handler(sample_settings, product_code="AGILE-24-10-01", tariff_code="E-1R-AGILE-24-10-01-L")
+        with caplog.at_level(logging.INFO):
+            first, second, calls = self._found_then_failed(handler)
+        assert first == second == IOG
+        assert len(calls) == 4, "the refresh was attempted"
+        assert "still using tariff 'E-1R-IOG-SMB-VAR-24-10-29-L' found from it earlier" in caplog.text
+        assert "from the settings" not in caplog.text
+
+    def test_keeps_the_account_s_tariff_with_no_settings(self, sample_settings):
+        first, second, _ = self._found_then_failed(_handler(sample_settings))
+        assert first == second == IOG
+
+    def test_and_asks_again_at_the_next_collection(self, sample_settings):
+        handler = _handler(sample_settings)
+        self._found_then_failed(handler)
+        post, calls = _account(TOKEN, VIEWER, _agreements(_agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L")))
+        with (
+            patch.object(handler.session, "post", post),
+            patch("toinflux.octopus.time.monotonic", return_value=1000.0 + 6 * 3600 + 1800),
+        ):
+            assert handler.tariff() == ("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L")
+        assert len(calls) == 3
+
+
+def test_a_failed_rate_request_costs_the_rate_not_the_consumption(sample_settings, caplog):
+    """The rate is now asked for on every install the account answers for, not only where the
+    codes were set, so its failure must not take the consumption reading with it."""
+    import logging
+
+    handler = _handler(sample_settings)
+    post, _ = _account(TOKEN, VIEWER, _agreements(_agreement(*IOG)))
+    reading = MagicMock()
+    reading.json.return_value = {"results": [{"consumption": 0.1}]}
+    refused = MagicMock()
+    refused.raise_for_status.side_effect = requests.exceptions.HTTPError("500 Server Error: Internal Server Error")
+    get = MagicMock(side_effect=[reading, refused, reading, refused])
+    with patch.object(handler.session, "post", post), patch.object(handler.session, "get", get):
+        with caplog.at_level(logging.WARNING):
+            first = handler.get_data()
+            second = handler.get_data()
+    assert first == second == {"consumption_kwh": 0.1}
+    said = [r.getMessage() for r in caplog.records if "Could not fetch the current unit rate" in r.getMessage()]
+    assert said == [
+        "Could not fetch the current unit rate for tariff 'E-1R-IOG-SMB-VAR-24-10-29-L' of product "
+        "'IOG-SMB-VAR-24-10-29', so 'octopus' collects none: 500 Server Error: Internal Server Error"
+    ]
