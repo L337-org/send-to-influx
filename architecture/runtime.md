@@ -240,7 +240,8 @@ last line is the message at column zero.
   DEBUG, and a Hue URL carries the application key in its path. Every other credential goes in a
   header or a body, which urllib3 never logs. A source that ever puts a secret in a URL is covered
   by the same cap; one that puts it in a log message of ours needs its own redaction, as Hue's
-  `_redact()` is. Guarded by
+  `_redact()` is. No HTTP retries are configured anywhere, because with retries left urllib3 logs
+  the URL at WARNING, past the cap. Guarded by
   `tests/test_general.py::TestNoCredentialReachesALogLine`.
 
 ### Each process's recent log (`toinflux/logs.py`)

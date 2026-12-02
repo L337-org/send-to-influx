@@ -1367,6 +1367,24 @@ class TestNoCredentialReachesALogLine:
 
         assert logging.getLogger("urllib3").getEffectiveLevel() == logging.WARNING
 
+    def test_nothing_configures_http_retries(self):
+        """With retries left, urllib3 logs "Retrying ... <url>" at WARNING, which the cap does not
+        reach, and a Hue URL carries the application key. requests retries nothing by default,
+        so that line never fires; this fails the moment anything opts in. Redact first if one
+        has to."""
+        import re
+
+        root = Path(__file__).resolve().parent.parent
+        sources = [root / "sendtoinflux.py", *sorted((root / "toinflux").glob("*.py"))]
+        pattern = re.compile(r"\bRetry\(|max_retries|HTTPAdapter")
+        found = [
+            f"{path.name}:{number}"
+            for path in sources
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            if pattern.search(line)
+        ]
+        assert not found, f"HTTP retries configured at {found}; urllib3 would log a Hue URL at WARNING"
+
 
 class TestRepeatingProblem:
     """A fault that does not clear repeats every cycle for as long as the service runs, and
