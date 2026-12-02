@@ -2578,6 +2578,17 @@ class TestReadLogs:
         assert len(entry["message"].encode("utf-8")) == MAX_LOG_BYTES
         assert entry["cut"] is True
 
+    def test_the_cap_counts_bytes_not_characters(self, state):
+        # Three bytes a character, so a character count would let three times the cap through.
+        self._write(state, "main.log", ["2026-12-02T09:00:00.000Z ERROR " + "\u20ac" * MAX_LOG_BYTES])
+
+        entry = _read_logs_result(None)["entries"][0]
+
+        assert len(entry["message"].encode("utf-8")) <= MAX_LOG_BYTES
+        assert len(entry["message"]) == MAX_LOG_BYTES // 3
+        assert "detail" not in entry
+        assert entry["cut"] is True
+
     def test_an_unreadable_file_is_reported_beside_the_rest(self, state, monkeypatch):
         from toinflux import logs
 

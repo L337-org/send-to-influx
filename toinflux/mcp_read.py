@@ -1917,8 +1917,10 @@ def _cut_to_fit(rendered, budget) -> None:
             break
         kept.append(line)
         left -= size
-    if "detail" in rendered:
+    if kept:
         rendered["detail"] = kept
+    else:
+        rendered.pop("detail", None)
     rendered["cut"] = True
 
 
