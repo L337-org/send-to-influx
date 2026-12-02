@@ -182,14 +182,14 @@ the installation collects, and reads it from the forecast measurement; see
 |---|---|---|
 | `consumption_kwh` | kWh | Latest half-hourly electricity reading |
 | `gas_consumption` | kWh or m³ | Unit depends on meter type (kWh for SMETS1 Secure, m³ for SMETS2); sent unconverted |
-| `unit_rate_p_per_kwh` | pence/kWh (inc. VAT) | Only collected if `product_code`/`tariff_code` are configured |
+| `unit_rate_p_per_kwh` | pence/kWh (inc. VAT) | For the tariff looked up from the account, or named by `product_code`/`tariff_code` where the lookup fails; absent, with a warning, where the tariff publishes no rate |
 
 With `rates_ahead: true` as well, every unit rate the tariff has published ahead is also written,
 to its own `octopus_rates` measurement:
 
 | Field | Unit | Notes |
 |---|---|---|
-| `unit_rate_p_per_kwh` | pence/kWh (inc. VAT) | The published rate for the half-hour the point is stamped at, from the current half-hour to as far ahead as Octopus has published, at most 48 hours |
+| `unit_rate_p_per_kwh` | pence/kWh (inc. VAT) | The published rate for the half-hour the point is stamped at, from the current half-hour to as far ahead as Octopus has published, at most 48 hours. Nothing is written for a tariff that publishes none |
 
 These are published prices, not forecasts, so there is no lead time and no `_forecast_<N>h`
 field. A tariff whose rates come in longer periods, such as Intelligent Octopus Go's 23:30 to

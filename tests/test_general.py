@@ -1542,10 +1542,15 @@ class TestPublishedValuesAhead:
         with pytest.raises(ConfigError, match=f"octopus.rates_ahead must be true or false \\(got {value!r}\\)"):
             validate_settings(self._with(sample_settings, rates_ahead=value))
 
-    def test_switched_on_without_a_tariff_is_refused(self, sample_settings):
+    def test_switched_on_without_a_tariff_is_accepted_because_the_account_names_it(self, sample_settings):
         settings = self._with(sample_settings, rates_ahead=True)
+        del settings["octopus"]["product_code"], settings["octopus"]["tariff_code"]
+        validate_settings(settings)
+
+    def test_half_a_tariff_is_refused(self, sample_settings):
+        settings = self._with(sample_settings)
         del settings["octopus"]["product_code"]
-        with pytest.raises(ConfigError, match="octopus.rates_ahead needs 'product_code' set"):
+        with pytest.raises(ConfigError, match="octopus.tariff_code is set without octopus.product_code"):
             validate_settings(settings)
 
     def test_forecast_hours_stays_refused(self, sample_settings):
