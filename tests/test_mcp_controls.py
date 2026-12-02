@@ -9,6 +9,7 @@ __author__ = "Gavin Lucas"
 __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
+import copy
 import json
 import logging
 import os
@@ -19,7 +20,7 @@ import yaml
 from mcp.server.mcpserver import MCPServer
 
 from tests.harness.installation import conservatory, record_command
-from toinflux.controls import load_control
+from toinflux.controls import CONTROL_EXAMPLES, load_control
 from toinflux.transitions import TransitionLog, transition_path
 from toinflux.exceptions import ConfigError
 from toinflux.exceptions import ToolParamError
@@ -550,6 +551,17 @@ class TestSavingAControl:
         assert result["saved"] == "conservatory"
         assert supervisor.requests == ["conservatory"]
         assert _get_control_result("conservatory", state_directory.settings_file)["document"] == document
+
+    def test_it_says_what_is_valid_but_likely_unintended(self, state_directory):
+        """A plan with no model yet runs on its setpoint rule: valid, and worth saying to the
+        client composing it, which never sees `--check-config`."""
+        document = copy.deepcopy(CONTROL_EXAMPLES["with_a_plan"]["document"])
+        for parameter in [name for name in document["parameters"] if name.startswith("model_")]:
+            del document["parameters"][parameter]
+        result = _save_control_result(document["name"], document, state_directory.settings_file, _Reloading())
+        assert any("model" in warning for warning in result["warnings"]), result
+        plain = _save_control_result("conservatory", conservatory(), state_directory.settings_file, _Reloading())
+        assert not any("model" in warning for warning in plain.get("warnings", []))
 
     def test_it_says_whether_it_replaced_something(self, stored):
         """A model that thinks it created a control when it overwrote a running one will

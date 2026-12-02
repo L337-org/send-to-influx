@@ -1463,7 +1463,8 @@ input `pid.input` names is refused; a gate on the clock or a forecast is fine.
 
 **It needs a model.** The plan steps the model in `parameters` - `model_constant`, `model_self`,
 `model_device_<device>` and `model_input_<input>` - so fit one with `fit_control_model` first
-and save its coefficients. Until then the control runs on `pid.setpoint`, and saving it warns.
+and save its coefficients. Until then the control runs on `pid.setpoint`, and saving it warns
+(`--check-config`, and the `warnings` in `save_control`'s result).
 
 ### Limits, and when they apply
 

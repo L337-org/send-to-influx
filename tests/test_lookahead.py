@@ -511,6 +511,26 @@ class TestTheGate:
         rungs = sorted(option.rung for option in outlook.plan.steps[7].step.options)
         assert rungs == [0.0, 1.0, 1.25, 1.5, 1.75, 2.0]
 
+    def test_a_mix_of_a_driven_device_draws_what_its_table_gives_at_the_value_it_runs(self):
+        """A dimmer mixed between 0 and 100 runs at one value between them for the window, so a
+        quarter of the way up it draws the table's figure at 25, 0.009, not a quarter of 0.04; a
+        switched heater mixed the same way is time-shared, so it does draw a quarter."""
+        document = heating()
+        document["devices"]["near"] = {
+            "source": "hue",
+            "device": "Lamp",
+            "parameter": "brightness_pct",
+            "power": {0: 0, 50: 0.018, 100: 0.04},
+        }
+        document["output"]["stages"] = [
+            {"level": 0, "set": {"far": False, "near": 0}},
+            {"level": 1, "set": {"far": True, "near": 100}},
+        ]
+        options = {option.rung: option for option in Lookahead(document)._rungs()}
+        far = document["devices"]["far"]["power"]
+        assert options[0.25].power == pytest.approx(0.25 * far + 0.009)
+        assert options[0.75].power == pytest.approx(0.75 * far + 0.029)
+
     def test_devices_left_unchanged_by_a_gate_on_the_reading_cannot_be_planned(self):
         document = heating(enable_when="inside < 25", safe_state="leave_unchanged")
         with pytest.raises(PlanningError, match="left unchanged"):
@@ -808,6 +828,11 @@ class TestStoredForecasts:
         with pytest.raises(PlanningError, match="took longer than planning may take"):
             stored_forecasts(None, {}, Lookahead(heating()), NOW, frozenset(), deadline=5.0, clock=lambda: next(ticks))
         assert len(reads) == 1
+
+    def test_a_deadline_without_a_clock_is_measured_on_the_monotonic_clock(self, reads):
+        """The clock defaults as the planner's does, rather than being called as None."""
+        with pytest.raises(PlanningError, match="took longer than planning may take"):
+            stored_forecasts(None, {}, Lookahead(heating()), NOW, frozenset(), deadline=0.0)
 
     def test_the_clock_is_never_read(self, reads):
         document = heating()

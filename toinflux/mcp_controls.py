@@ -49,6 +49,7 @@ import threading
 
 
 from toinflux.controls import (
+    control_warnings,
     CLOCK_FIELDS,
     CLOCK_SOURCE,
     CONTROL_EXAMPLES,
@@ -376,7 +377,7 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
         what silently rewrites a stage ladder. Replacing one returns a `changed` object:
         `sections` is everything that differs, `device_plan` the subset deciding which
         devices are commanded and when. An unexpected entry there means you changed more
-        than you meant to.
+        than you meant to. `warnings` says what is valid but likely unintended.
         """
         return await anyio.to_thread.run_sync(_save_control_result, name, document, settings_file, supervisor)
 
@@ -1340,6 +1341,12 @@ def _save_validated(name, document, settings_file, supervisor):
         result["changed"] = changes
     if withheld is not None:
         result["stored_disabled"] = withheld
+    # What `--check-config` would say of it: valid, but likely not what was meant - a plan with
+    # no model yet, a limit that holds round the clock. Here because the client composing the
+    # document is the one who can act on it, and it never sees `--check-config`.
+    warnings = control_warnings(document, load_settings(settings_file))
+    if warnings:
+        result["warnings"] = warnings
     return result
 
 

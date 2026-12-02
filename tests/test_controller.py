@@ -15,7 +15,7 @@ import math
 import pytest
 
 from toinflux.controls import DEFAULT_CYCLE_SECONDS
-from toinflux.controller import RESUMABLE_HOLD_SECONDS, Controller, first_order_plant, simulate
+from toinflux.controller import RESUMABLE_HOLD_SECONDS, Controller, document_digest, first_order_plant, simulate
 from toinflux.exceptions import ConfigError
 from toinflux.rules import RuleEvaluationError
 
@@ -956,3 +956,16 @@ class TestStartingOutput:
             == self._controller(clock, starting_output="setpoint - outside").fingerprint
             == self._controller(clock).fingerprint
         )
+
+
+class TestDigestingADocument:
+    def test_a_power_table_keyed_by_numbers_and_text_together_can_be_digested(self):
+        """A table may key its points by number or by text that reads as one, and YAML gives
+        either, so one table can hold both; sorting an int beside a str raised, which stopped a
+        valid control at every start."""
+        document = _document()
+        document["devices"] = {
+            name: {**spec, "power": {0: 0, "100": 2.0}} for name, spec in (document.get("devices") or {}).items()
+        } or {"heater": {"power": {0: 0, "100": 2.0}}}
+        assert Controller(document).fingerprint == Controller(document).fingerprint
+        assert document_digest(document) == document_digest(document)

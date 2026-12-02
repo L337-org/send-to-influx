@@ -89,6 +89,26 @@ _LOOP_IRRELEVANT_KEYS = frozenset({"name", "enabled", "timezone", "enable_when",
 _LOOP_IRRELEVANT_AT = (("inputs", "max_age"), ("inputs", "fallback"), ("devices", "min_transition_seconds"))
 
 
+def _with_text_keys(value):
+    """Return a value with every mapping's keys as text, so a digest can sort them.
+
+    A ``power`` table may key its points by number or by text that reads as one, and YAML gives
+    either (``1e3`` loads as text), so one table can hold both; ``json.dumps(sort_keys=True)``
+    cannot order an int beside a str and raised, stopping a valid control at every start.
+
+    Args:
+        value (object): part of a control document
+
+    Returns:
+        object: the same, with ``str()`` of every key
+    """
+    if isinstance(value, dict):
+        return {str(key): _with_text_keys(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_with_text_keys(item) for item in value]
+    return value
+
+
 def document_digest(document):
     """Return a short digest of a whole control document.
 
@@ -101,7 +121,7 @@ def document_digest(document):
     Returns:
         str: a short digest, stable across processes and Python versions
     """
-    material = json.dumps(document, sort_keys=True, default=str)
+    material = json.dumps(_with_text_keys(document), sort_keys=True, default=str)
     return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
@@ -461,7 +481,7 @@ class Controller:
         Returns:
             str: a short digest, stable across processes and Python versions
         """
-        material = json.dumps(_loop_material(self._document), sort_keys=True, default=str)
+        material = json.dumps(_with_text_keys(_loop_material(self._document)), sort_keys=True, default=str)
         # sha256 rather than hash(): the built-in is salted per process, so a fingerprint
         # written by one control would never match the one that read it back.
         return hashlib.sha256(material.encode()).hexdigest()[:16]

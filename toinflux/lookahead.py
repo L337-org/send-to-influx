@@ -32,6 +32,7 @@ import dataclasses
 import datetime
 import functools
 import math
+import time
 from dataclasses import dataclass
 
 from toinflux.controller import Controller
@@ -538,7 +539,7 @@ class Lookahead:
                             device: below.outputs[device] * (1 - share) + above.outputs[device] * share
                             for device in below.outputs
                         },
-                        power=below.power * (1 - share) + above.power * share,
+                        power=self._mix_power(position, share),
                     )
                     options.append(mixed)
                     self._top[id(mixed)] = max(self.ladder[position].level, self.ladder[position + 1].level)
@@ -662,6 +663,37 @@ class Lookahead:
                 "do then"
             )
         return self._option(None, states)
+
+    def _mix_power(self, position, share):
+        """Return what a mix of a stage and the one above it draws over a step.
+
+        **Per device, as the controller runs it.** A switched device is time-shared between the
+        two stages, so it draws each stage's draw for its share of the step. A driven device is
+        not: it holds one value between the two for the whole window (``staging.interpolated``),
+        so it draws what its table gives at that value, which is not the average of the two ends
+        where the table is not a straight line.
+
+        Args:
+            position (int): the lower stage's place on the ladder
+            share (float): the share of the step at the stage above
+
+        Returns:
+            float: the draw
+
+        Raises:
+            PlanningError: where a device declares no power, or a value lies outside its table
+        """
+        below, above = self.ladder[position].states, self.ladder[position + 1].states
+        driven = parameter_devices(self.devices)
+        power = 0.0
+        for device in below:
+            if device in driven:
+                value = float(below[device]) * (1 - share) + float(above[device]) * share
+                power += self._option(None, {device: value}).power
+            else:
+                power += self._option(None, {device: below[device]}).power * (1 - share)
+                power += self._option(None, {device: above[device]}).power * share
+        return power
 
     def _option(self, rung, states):
         """Return an Option for a set of device states.
@@ -931,7 +963,9 @@ def forecast_of(handler, section, spec):
     return base, offset, leads
 
 
-def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=None, deadline=None, clock=None):
+def stored_forecasts(
+    session, settings, lookahead, now, enabled, settings_file=None, deadline=None, clock=time.monotonic
+):
     """Return the stored forecasts for every input the plan reads that has them.
 
     Read from InfluxDB, never fetched: one range query per input and collected lead time, from a
@@ -947,7 +981,7 @@ def stored_forecasts(session, settings, lookahead, now, enabled, settings_file=N
         deadline (float or None): when planning must finish, on ``clock``; checked before each
             read, so reads that use the allowance stop rather than delay the window further. A
             read under way cannot be stopped, so the overrun is at most one read's timeout
-        clock (callable or None): what the deadline is measured on
+        clock (callable): what the deadline is measured on, ``time.monotonic`` as the planner's is
 
     Returns:
         dict: input name -> (lead hours of the input's own field, or 0 for a live one;

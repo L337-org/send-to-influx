@@ -577,8 +577,9 @@ parses only the plan's own three rule slots, which
   worked out at each reading the plan considers, through the Step's `allowed` and `pricing`, with
   the answer shared by every option at that reading. The cap is applied as `staging.cap_ladder()`
   reads one: a rung above it is removed, and so is any mix that spends time on one. `max_level`
-  and `pid.setpoint` are the controller's parsed rules, handed to the lookahead, so neither slot is
-  parsed twice. **Rejected:** leaving `max_level` out of the plan as a guard in the present. A
+  is the controller's parsed rule, handed to the lookahead, so the slot is not parsed twice; the
+  lookahead does not use `pid.setpoint`, which the process reads from the controller for
+  `rule_setpoint`. **Rejected:** leaving `max_level` out of the plan as a guard in the present. A
   rule reading the controlled reading does have a value ahead, the predicted reading, and a plan
   that ignored the cap could not plan around one on grid carbon.
 - **Steps after the first start on fixed boundaries**, multiples of the step length since the
