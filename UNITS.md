@@ -218,7 +218,7 @@ plan has not been collected for `max_age`, two hours by default.
 
 | Field | Unit | Notes |
 |---|---|---|
-| `energy_added_kwh` | kWh | Energy the plan draws in the half-hour, with Octopus's sign: import is negative, so a planned charge reads below 0 (-3.889 for a whole half-hour on the nights observed). Each planned dispatch's `energyAddedKwh` is split equally across the half-hours it touches. 0 where nothing is planned |
+| `energy_added_kwh` | kWh | Energy the plan draws in the half-hour, with Octopus's sign: import is negative, so a planned charge reads below 0. Each planned dispatch's `energyAddedKwh` is split equally across the half-hours it touches. 0 where nothing is planned |
 | `dispatches` | - | How many planned dispatches touch the half-hour; 0 where none, which is the test to use where a dispatch's energy may be missing |
 
 ## Octopus plan revisions (`octopus_planned_dispatch_revisions`)

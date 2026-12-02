@@ -115,7 +115,8 @@ source live, and a reading still older than `max_age` is not acted on: the cycle
 `fail_safe` and the devices go to their `safe_state` - unless the input has a `fallback`,
 below. An input with no `max_age` takes the
 source section's `max_age` where the settings set one, and otherwise the source's own
-default, its class's `DEFAULT_MAX_AGE`, which the commented `max_age` line in each source's
+default: for a field of Octopus's current plan of dispatches, two hours (see "Reading
+Octopus's smart-charging dispatches"), and for every other field its class's `DEFAULT_MAX_AGE`, which the commented `max_age` line in each source's
 section of `example_settings.yaml` also shows.
 
 So an input's `max_age` answers one question: how old can this reading be and still be
@@ -228,10 +229,11 @@ inputs:
   ahead at each step as it reads a published rate.
 * **How old it is** is how long since the plan was last collected, because each collection writes
   it a day ahead and the point for now was written before now. Its `max_age` is two hours unless
-  the input says otherwise; Octopus's own default suits consumption a day behind.
-* **A plan is not a promise.** On the nights observed, the car charged in half-hours the last plan
-  before them did not contain, and not in some it did. Use it where planned charging should only
-  ever lower a cost, never as the only reason something runs.
+  the input, or the `octopus` section, says otherwise; Octopus's class default suits consumption
+  a day behind.
+* **A plan is not a promise.** A car can charge in half-hours the last plan before them did not
+  contain, and not in some it did. Use it where planned charging should only ever lower a cost,
+  never as the only reason something runs.
 * **Completed dispatches arrive about an hour after they end**, so they say what was charged, not
   what is charging now; a plan reads them ahead only through a `fallback`. For charging now, the
   zappi's `che` with `difference: true` (below) is the signal.

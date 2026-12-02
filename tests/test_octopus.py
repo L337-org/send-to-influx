@@ -1096,10 +1096,76 @@ class TestAFailedPoll:
 
         handler = _dispatch_handler(sample_settings)
         two = {"data": {"viewer": {"accounts": [{"number": "A-00000000"}, {"number": "A-11111111"}]}}}
-        post, _ = _account(TOKEN, two, _agreements(), _agreements(), two, _agreements(), _agreements())
+        post, calls = _account(TOKEN, two, _agreements(), _agreements())
         with caplog.at_level(logging.WARNING), patch.object(handler.session, "post", post):
             assert handler.get_side_points() == []
-        assert "the account to read dispatches from is not known" in caplog.text
+        assert len(calls) == 4, "one lookup for both parts, not one each"
+        said = [r.getMessage() for r in caplog.records if "dispatches for" in r.getMessage()]
+        assert said == [
+            "Could not collect the dispatches for 'octopus': the account to read dispatches from is not known: "
+            "looking up the accounts failed, or found none or several holding the configured MPAN"
+        ]
+
+
+class TestTheAccount:
+    """The dispatches are read from the account holding the MPAN, found once and kept."""
+
+    TWO = {"data": {"viewer": {"accounts": [{"number": "A-00000000"}, {"number": "A-11111111"}]}}}
+
+    def _router(self, agreements):
+        """Answer by query: the agreements by account number, everything else as _kraken does."""
+        calls = []
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls.append(json)
+            query = json["query"]
+            if "obtainKrakenToken" in query:
+                answer = TOKEN
+            elif "viewer" in query:
+                answer = self.TWO
+            elif "electricityAgreements" in query:
+                answer = agreements[json["variables"]["number"]]
+            elif "devices" in query:
+                answer = DEVICES
+            elif "flexPlannedDispatches" in query:
+                answer = _planned()
+            else:
+                answer = _completed()
+            response = MagicMock()
+            response.json.return_value = answer
+            return response
+
+        return post, calls
+
+    def _sent_to(self, calls):
+        return {call["variables"].get("a") for call in calls if "a" in call["variables"]}
+
+    def test_of_several_accounts_the_one_holding_the_mpan_is_read(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        post, calls = self._router(
+            {
+                "A-00000000": _agreements(_agreement(*IOG, mpan="9999999999999")),
+                "A-11111111": _agreements(_agreement(*IOG)),
+            }
+        )
+        _collect(handler, post)
+        assert self._sent_to(calls) == {"A-11111111"}, "both the devices and the completed dispatches"
+
+    def test_a_tariff_that_cannot_be_settled_does_not_cost_the_dispatches(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        both = _agreements(_agreement(*IOG), _agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L"))
+        post, calls = self._router({"A-00000000": _agreements(), "A-11111111": both})
+        points = _collect(handler, post)
+        assert _current(points), "the plan is written"
+        assert self._sent_to(calls) == {"A-11111111"}
+
+    def test_once_found_the_account_is_not_looked_up_again_while_the_tariff_fails(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        both = _agreements(_agreement(*IOG), _agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L"))
+        post, calls = self._router({"A-00000000": _agreements(), "A-11111111": both})
+        _collect(handler, post, NIGHT)
+        _collect(handler, post, NIGHT + 300)
+        assert sum("viewer" in call["query"] for call in calls) == 1
 
     def test_the_key_and_the_token_never_reach_a_message(self, sample_settings, caplog):
         import logging

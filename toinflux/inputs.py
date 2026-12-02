@@ -513,7 +513,9 @@ def _written_ahead_age(session, settings, handler, db, measurement, field, side,
 
     Each collection writes it to ``side.ahead_hours`` ahead, so the newest point falls that far
     short of the horizon by about the time since. Overstated by less than one step, the gap
-    between the horizon and the last point written at or before it.
+    between the horizon and the last point written at or before it; understated, to as little
+    as 0, while a plan reaching past the horizon was written beyond it (see the accepted
+    limitations in architecture/collectors.md).
 
     Args:
         session (requests.Session): the session to query through
@@ -946,8 +948,10 @@ def _acquire(handle, path, source, deadline, rng, sleep, monotonic):
 def input_max_age(spec, settings):
     """Return how old one control input's reading may be before it stops being usable.
 
-    The input's own ``max_age`` where it names one, and otherwise the source's
-    ``DEFAULT_MAX_AGE``. Here rather than at each call site because two of them need the
+    The input's own ``max_age`` where it names one; otherwise the source section's
+    ``max_age`` where the settings set one; otherwise, for a field of a side measurement that
+    declares one, ``SideMeasurement.max_age``; otherwise the source's ``DEFAULT_MAX_AGE``.
+    Here rather than at each call site because two of them need the
     same answer for different reasons - this module decides whether to refresh, and the
     control loop decides whether to act - and a staleness rule that disagreed with itself
     would refresh a reading it then refused.
@@ -987,12 +991,14 @@ def input_max_age(spec, settings):
     # refused when the *source's* default is unusable - and would pay for a class lookup it
     # had no need of.
     declared = spec.get("max_age")
-    if declared is None:
+    section = (settings or {}).get(source.lower())
+    if declared is None and not (isinstance(section, dict) and MAX_AGE_KEY in section):
         # A side measurement can say how old its readings stay usable where its source's
-        # default does not fit it: Octopus's suits consumption a day behind, not a plan
-        # revised every half-hour.
-        side = source_class(source).side_input_of(field, settings.get(source.lower()))
-        declared = side.max_age if side is not None and side.max_age is not None else None
+        # class default does not fit it: Octopus's suits consumption a day behind, not a plan
+        # revised every half-hour. Below the operator's section max_age, which knows the
+        # estate, as resolve_max_age's docstring says, and above the class default.
+        side = source_class(source).side_input_of(field, section)
+        declared = side.max_age if side is not None else None
     if declared is None:
         declared = resolve_max_age(source, settings)
     return _as_seconds(declared, f"max_age for input {field!r}")

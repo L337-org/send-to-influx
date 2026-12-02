@@ -1784,6 +1784,12 @@ class TestASideMeasurementInput:
         assert input_max_age({"source": "octopus", "field": "delta_kwh"}, settings) == 172800
         assert input_max_age({"source": "octopus", "field": "consumption_kwh"}, settings) == 172800
 
+    def test_the_operator_s_section_max_age_still_comes_before_the_plan_s_own(self):
+        """It knows the estate, as resolve_max_age says; the plan's default replaces only the class's."""
+        settings = {"octopus": {"charging_slots": True, "max_age": 21600}}
+        assert input_max_age({"source": "octopus", "field": "dispatches"}, settings) == 21600
+        assert input_max_age({"source": "octopus", "field": "dispatches", "max_age": 60}, settings) == 60
+
     def test_the_plan_ahead_is_read_from_its_own_measurement(self, monkeypatch):
         seen = {}
 

@@ -705,12 +705,22 @@ class Octopus(DataHandler):
             return []
         now = time.time()
         points = []
+        try:
+            account = self._dispatch_account()
+        except SourceConnectionError as e:
+            # Tolerated as each part's failure is below; both parts need the account, so it is
+            # said once, as itself.
+            self._dispatch_problems.report(
+                "account", logging.WARNING, "Could not collect the dispatches for '%s': %s", self.worker_label, e
+            )
+            return []
+        self._dispatch_problems.cleared("account", "Found the account for '%s' again", self.worker_label)
         for key, what, fetch in (
             ("plan", "the planned dispatches", self._plan_points),
             ("completed", "the completed dispatches", self._completed_points),
         ):
             try:
-                points += fetch(now)
+                points += fetch(account, now)
             except SourceConnectionError as e:
                 # Tolerated by design - see the docstring - so it is logged rather than raised.
                 self._dispatch_problems.report(
@@ -730,13 +740,18 @@ class Octopus(DataHandler):
     def _dispatch_account(self):
         """Return the account the dispatches are read from.
 
+        Kept once found, and refreshed only by the tariff's own lookup at its own interval, so
+        an account whose tariff cannot be settled, which fails that lookup every time it runs,
+        does not repeat the lookup here as well. Looked up only while no account is known.
+
         Returns:
             str: the account number
 
         Raises:
             SourceConnectionError: the account lookup has not found one account for the MPAN
         """
-        self.tariff()
+        if self._account is None:
+            self.tariff()
         if self._account is None:
             raise SourceConnectionError(
                 "the account to read dispatches from is not known: looking up the accounts failed, or "
@@ -744,13 +759,14 @@ class Octopus(DataHandler):
             )
         return self._account
 
-    def _plan_points(self, now):
+    def _plan_points(self, account, now):
         """Read every device's planned dispatches, and return the current plan and any revision.
 
         Every device's plan is read before anything is returned, so a device that fails leaves
         the current plan unwritten rather than written without it.
 
         Args:
+            account (str): the account number, from :meth:`_dispatch_account`
             now (float): unix seconds
 
         Returns:
@@ -759,7 +775,6 @@ class Octopus(DataHandler):
         Raises:
             SourceConnectionError: a request failed, or a dispatch is not one this understands
         """
-        account = self._dispatch_account()
         token = self._kraken_token()
         devices = self._graphql(_DEVICES_QUERY, {"a": account}, "listing the account's devices", token)["devices"]
         if not isinstance(devices, list):
@@ -817,10 +832,11 @@ class Octopus(DataHandler):
                     current[slot][PLANNED_ENERGY_FIELD] += share or 0.0
         return [(PLANNED_HEADER, slot, fields) for slot, fields in sorted(current.items())], end
 
-    def _completed_points(self, now):
+    def _completed_points(self, account, now):
         """Read the completed dispatches, one point per dispatch at its start.
 
         Args:
+            account (str): the account number, from :meth:`_dispatch_account`
             now (float): unix seconds, unused: each point is stamped at its dispatch's start
 
         Returns:
@@ -829,7 +845,6 @@ class Octopus(DataHandler):
         Raises:
             SourceConnectionError: the request failed, or a dispatch is not one this understands
         """
-        account = self._dispatch_account()
         answer = self._graphql(
             _COMPLETED_QUERY, {"a": account}, "reading the completed dispatches", self._kraken_token()
         )["completedDispatches"]
@@ -906,7 +921,7 @@ def _revision_points(device_id, plan, issued):
                 held["energy"] = (held["energy"] or 0.0) + share
     points = [(header, issued, {"slots": len(plan), "issued_at": issued})]
     for slot, held in sorted(slots.items()):
-        # Two dispatches in one half-hour, which Octopus has not been seen to plan, keep both
+        # Two dispatches in one half-hour keep both
         # types rather than one chosen.
         fields = {"type": ",".join(sorted(held["types"])), "issued_at": issued}
         if held["energy"] is not None:
@@ -930,10 +945,8 @@ def _slot_after(seconds):
 def _shares(begins, ends, energy):
     """Split a dispatch's energy equally across the half-hours it touches.
 
-    Equally rather than by overlap. In five days of recorded plans, every dispatch started on a
-    half-hour, one longer than a half-hour carried -3.889 kWh for each half-hour it covered, and
-    one of a half-hour or less carried its own smaller figure, so an equal split gives each
-    half-hour what Octopus planned for it. A dispatch starting inside a half-hour was never seen.
+    Equally rather than by overlap: a planned dispatch starts on a half-hour and its energy is
+    per half-hour covered, so an equal split gives each half-hour what Octopus planned for it.
 
     Args:
         begins (int): the dispatch's start, unix seconds
