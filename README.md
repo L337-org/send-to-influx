@@ -1021,11 +1021,12 @@ Upgrading
 Most releases need nothing done: `settings.yaml` is never rewritten by an upgrade, and new
 configuration is optional with a safe default.
 
-Where a release does need a step - a data migration, or a change to what a series looks like -
-it is described in [UPGRADING.md](UPGRADING.md), per version, with who each step affects so
-you can skip the ones that do not apply. Read the sections for every version between the one
-you run and the one you are moving to. On a packaged install a copy of those instructions, and
-the data migration 5.3 supplies for Nuki users, are at `/usr/share/send-to-influx/`.
+Where a release does need a step - a data migration, a setting it now refuses, or a change in
+behaviour - it is described in [UPGRADING.md](UPGRADING.md), per version, with who each step
+affects so you can skip the ones that do not apply. Read the sections for every version between
+the one you run and the one you are moving to. On a packaged install a copy of those
+instructions, and the data migration 5.3 supplies for Nuki users, are at
+`/usr/share/send-to-influx/`.
 
 Contributing
 ------------
