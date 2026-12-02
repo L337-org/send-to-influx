@@ -48,6 +48,11 @@ MAX_AGE_KEY = "max_age"
 # FORECAST_MAX_LEAD_HOURS accepts it.
 FORECAST_LEADS_KEY = "forecast_hours"
 
+#: Appended to a source's name to name the read-only source the MCP tools read its forecasts
+#: through. Here rather than in the MCP layer because control validation names it too, and a
+#: control process never loads that layer.
+FORECAST_SOURCE_SUFFIX = "_forecast"
+
 
 #: What every continuation line of a multi-line log record is prefixed with. Two spaces is
 #: enough because the only property that matters is that it is not a digit: a real entry

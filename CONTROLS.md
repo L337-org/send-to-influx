@@ -1310,7 +1310,8 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
   `rate`, and the level that rate suggests - `suggested_level`, with `order_differs` where the
   stage is declared below another that it measures above, or the other way about - or
   `no_suggestion` saying why there is none; and `indistinguishable_from`, the positions in
-  `output.stages` of any stage whose rate is within two standard errors of its own.
+  `output.stages`, counted from 0, of any stage whose rate is within two standard errors of its
+  own. Stages at one level have nothing else to tell them apart by.
 * **`samples`**, **`skipped`**, **`inputs`**: how many steps were fitted and held out, why
   others were left out, and what each fitted input read.
 * **`apply_with`**: `save_control`, where `controls.mcp_write` offers it.
@@ -1447,9 +1448,10 @@ devices:
 
 **Each device needs a `power`**, in whatever unit `cost` prices, and without a `cost` what the plan
 keeps to a minimum: a number for a switched device, its draw when on, and for a driven one a table
-of the values it is set to and what it draws at each, such as `{0: 0, 50: 0.018, 100: 0.04}`, read in a straight line between them. A rung's
-draw, and the draw of the state the devices are left in while the control may not act, is the
-sum of its devices'. A value outside a driven device's table is refused rather than guessed.
+of the values it is set to and what it draws at each, such as `{0: 0, 50: 0.018, 100: 0.04}`, read
+in a straight line between them. A rung's draw, and the draw of the state the devices are left in
+while the control may not act, is the sum of its devices'. A value outside a driven device's table
+is refused rather than guessed.
 
 **Where the devices are left unchanged while the control may not act** (`end_state`, or
 `safe_state` where it has none, is `leave_unchanged`), a plan decides what they are left at. It
@@ -1543,7 +1545,7 @@ active_period:
   end_state: unenergised
   also_when: charging > 0
 plan:
-  lower: if(time >= 30 and time < 390, floor, 0)
+  lower: if(time >= 1410 or time < 330, floor, 0)   # held while the control may act
 ```
 
 An input with `difference: true` whose field is forecast takes the forecast's change over the

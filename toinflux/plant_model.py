@@ -649,7 +649,7 @@ def _rungs(model, stages, driven, evidence, error_of):
     ``order_differs`` - the ladder's order is wrong as well as its spacing.
 
     **Two rungs whose rates are within two standard errors of each other** are listed in each
-    other's ``indistinguishable_from``, by position in ``output.stages``: the history cannot tell
+    other's ``indistinguishable_from``, by position in ``output.stages`` counted from 0: the history cannot tell
     them apart, so a ladder giving them different levels rests on nothing the fit measured, and
     neither counts as out of order against the other.
 

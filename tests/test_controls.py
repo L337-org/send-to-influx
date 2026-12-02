@@ -1,6 +1,7 @@
 """Unit tests for toinflux.controls (the control store and its structural validation)."""
 
 import copy
+import sys
 import os
 import stat as stat_module
 import pytest
@@ -2222,3 +2223,23 @@ class TestWhatIsSaidAboutAPlan:
         document = a_planning_control(lower="dew + 3")
         document["active_period"]["also_when"] = "outside < -5"
         assert not any(warning.startswith("plan.lower") for warning in control_warnings(document))
+
+
+class TestValidatingLoadsNoMcp:
+    def test_checking_a_document_loads_nothing_from_the_mcp_layer(self):
+        """A control process validates its document at start and never loads the MCP SDK. The
+        forecast-source hint names the suffix the MCP tools use, which once came from there.
+        Run in a fresh interpreter, because this one has the MCP modules loaded by other tests."""
+        import subprocess
+
+        script = (
+            "import copy, sys\n"
+            "from toinflux import controls\n"
+            "document = copy.deepcopy(controls.CONTROL_EXAMPLES['with_a_plan']['document'])\n"
+            "document['inputs']['outside']['source'] = 'openmeteo_forecast'\n"
+            "assert any('forecast field' in e for e in controls.validate_control_sources(document))\n"
+            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'toinflux.mcp'))))"
+        )
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "[]"

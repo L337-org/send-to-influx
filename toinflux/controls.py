@@ -111,6 +111,11 @@ STAGE_KEYS = frozenset({"level", "set"})
 ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state", "also_when"})
 PLAN_KEYS = frozenset({"step_minutes", "horizon_hours", "lower", "upper", "cost"})
 
+#: The plan's step length where the document names none, in minutes. Short against most plants'
+#: time constants, which is what a step must be to see the reading move within it, and half a
+#: half-hourly price slot, so a tariff's changes fall on step boundaries.
+DEFAULT_PLAN_STEP_MINUTES = 15
+
 #: The input source built into a control rather than collected: the local time, in the
 #: control's own timezone. Not a `DataHandler`, and deliberately not a collector, because
 #: nothing about it is stored or fetched - so it is checked by name before any source lookup,
@@ -190,7 +195,8 @@ CONTROL_KEY_HELP = {
         "in parameters and stored forecasts. lower and upper are rules on the reading, held at every "
         "step where the plant can; write them with the clock for the hours they matter. cost is a rule "
         "pricing a unit of power for an hour at each step; without one the plan draws least. "
-        "step_minutes is 15 where absent and no shorter than output.cycle_seconds. Every input the plan "
+        f"step_minutes is {DEFAULT_PLAN_STEP_MINUTES} where absent and no shorter than output.cycle_seconds. "
+        "Every input the plan "
         "reads ahead but the one pid.input names, including what the gate and cap read, needs a forecast "
         "this installation collects, to be the clock, or a fallback. Without a usable model or stored "
         "forecasts the control runs on pid.setpoint. The gate and output.max_level are honoured at every "
@@ -1199,12 +1205,6 @@ def _check_active_period(document, errors) -> None:
         _check_state_reaches_the_devices("active_period.end_state", end_state, document, errors)
 
 
-#: The plan's step length where the document names none, in minutes. Short against most plants'
-#: time constants, which is what a step must be to see the reading move within it, and half a
-#: half-hourly price slot, so a tariff's changes fall on step boundaries.
-DEFAULT_PLAN_STEP_MINUTES = 15
-
-
 def _check_plan(document, devices, errors) -> None:
     """Check the plan section, and what having one asks of the rest of the document.
 
@@ -1727,8 +1727,7 @@ def _forecast_source_hint(source):
     Returns:
         str: the hint, starting with its separator, or an empty string
     """
-    from toinflux.general import source_class
-    from toinflux.mcp_common import FORECAST_SOURCE_SUFFIX
+    from toinflux.general import FORECAST_SOURCE_SUFFIX, source_class
 
     base = source[: -len(FORECAST_SOURCE_SUFFIX)] if source.lower().endswith(FORECAST_SOURCE_SUFFIX) else None
     if not base:

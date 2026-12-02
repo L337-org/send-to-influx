@@ -235,6 +235,14 @@ class TestThePlanSource:
         described = self._described(monkeypatch, failure=OSError("connection refused"))
         assert described == PlanRecord.MCP_FIELD_METADATA
 
+    def test_the_price_without_a_cost_is_described_as_the_planner_sets_it(self):
+        """The description states the value rather than importing the planner for one number,
+        so this is what keeps the two in step."""
+        from toinflux.control_record import PlanRecord
+        from toinflux.lookahead import NO_COST_PRICE
+
+        assert f"{NO_COST_PRICE:g} where the plan has no cost" in PlanRecord.MCP_FIELD_METADATA["price"]["description"]
+
 
 def _plan_fields(influx):
     """Return each control_plan point's fields, values as written, in the order written.

@@ -22,6 +22,7 @@ from toinflux.control_record import PLAN_SOURCE, RECORD_SOURCE, ControlRecord, P
 from toinflux.exceptions import ConfigError, ToInfluxError, ToolParamError
 from toinflux.general import (
     FORECAST_LEADS_KEY,
+    FORECAST_SOURCE_SUFFIX,
     INSTANCED_SOURCES,
     close_session,
     expand_sources,
@@ -32,9 +33,6 @@ from toinflux.general import (
     source_class,
 )
 from toinflux.influx import DataHandler, forecast_field_name
-
-#: Appended to a source's name to name the read-only source its forecasts are read through.
-FORECAST_SOURCE_SUFFIX = "_forecast"
 
 # Every failure this project raises deliberately inherits ToInfluxError, and that base is what the
 # translation catches. It was a tuple of two types, and a tuple is a list that goes stale: ConfigError

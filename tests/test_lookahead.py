@@ -648,9 +648,9 @@ class TestTheRungs:
         assert [option.power for option in options] == pytest.approx([0.0, 1.02, 1.04])
 
     def test_without_a_cost_it_keeps_the_limits_drawing_least(self):
-        """Outside at 7, the floor of 8 needs three quarters of the far heater. With every plan
-        that keeps the floor tied at no cost, the first option tried used to win: whole rung 1,
-        drawing more than the mix below it that does the job."""
+        """Outside at 7, the floor of 8 needs three quarters of the far heater. With no cost the
+        plan that keeps the floor drawing least wins: the 0.75 mix, not whole rung 1, which keeps
+        it too but draws more."""
         document = heating(plan={"lower": "floor"})
         outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast(value=7.0))
         assert outlook.plan.excursion == pytest.approx(0.0, abs=1e-6)
