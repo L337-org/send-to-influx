@@ -400,7 +400,8 @@ describes a different installation.
 
 `list_sources`, `list_fields`, `query_history`, `get_current_state`, `get_data_range` and
 `get_documentation` expose each configured collector's live and historical state, domain-aware
-rather than as a raw passthrough.
+rather than as a raw passthrough. `read_logs` reads the service's own recent log; how it is kept is
+in [runtime.md](runtime.md), "Each process's recent log".
 
 Keep the read mechanics in `mcp_read.py` and the per-source domain knowledge on the `DataHandler`
 subclasses as class attributes - `MCP_MEASUREMENT`, `MCP_TAG_FILTERS`, `MCP_INSTANCE_TAG`,
@@ -529,6 +530,15 @@ no fresher than InfluxDB. For those, current state reads the latest recorded poi
 `get_documentation()` synthesises a static, InfluxDB-free Markdown reference of every source's
 `MCP_DESCRIPTION` plus field units and codes. It is generated rather than shipped as a file, so it
 cannot drift from what the tools expose. `list_sources` carries each source's `MCP_DESCRIPTION` too.
+
+### The log is read from files, and every line is external text
+
+`read_logs`/`_read_logs_result` read `<state directory>/logs/` through `toinflux.logs.read_entries`,
+then cap and render. A log line can carry a device or lock name, so each message and detail line
+goes through `render_external()`; a line break has already split the line by then, so what that
+catches is a terminal escape or other control character inside one. The caps are the entry count
+(`MAX_LOG_ENTRIES`) and the text (`MAX_LOG_BYTES`), both, because one traceback can run to
+kilobytes. `process` is matched against the files present, never joined into a path.
 
 ### Data range and retention are two answers, not one
 

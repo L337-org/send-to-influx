@@ -51,7 +51,8 @@ from toinflux.influx import (
     _quote_string_literal,
     _validate_identifier,
 )
-from toinflux.general import INSTANCED_SOURCES, expand_sources, shares_measurement, render_values
+from toinflux.general import INSTANCED_SOURCES, expand_sources, shares_measurement, render_external, render_values
+from toinflux import logs
 from toinflux.mcp_common import (
     close_session,
     readable_sources,
@@ -61,7 +62,7 @@ from toinflux.mcp_common import (
 )
 
 # Every read tool is read-only and scoped to this server's own configured
-# sources/measurements, never an open-ended external domain - shared so the six
+# sources/measurements, never an open-ended external domain - shared so the seven
 # registrations below can't drift from each other on these two hints.
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
@@ -1856,6 +1857,102 @@ def _documentation_result(settings, settings_file):
     return {"format": "markdown", "content": build_documentation(settings, settings_file)}
 
 
+#: How many log entries ``read_logs`` returns by default, and at most.
+DEFAULT_LOG_ENTRIES = 200
+MAX_LOG_ENTRIES = 1000
+
+#: The most text ``read_logs`` returns, counting each entry's message and detail. A traceback
+#: runs to kilobytes, so the entry count alone does not bound what lands in a model's context.
+MAX_LOG_BYTES = 64 * 1024
+
+
+def _log_time(value):
+    """Parse a ``read_logs`` time bound into the recent log's own timestamp form.
+
+    Args:
+        value (str or None): the bound as a caller gave it, or None for no bound
+
+    Returns:
+        str or None: UTC RFC 3339 with milliseconds, which compares exactly as a string
+
+    Raises:
+        ToolParamError: if the value can't be parsed
+    """
+    if value is None:
+        return None
+    moment = parse_time_bound(value)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
+def _read_logs_result(settings_file, process=None, since=None, until=None, level=None, contains=None, limit=None):
+    """Read the recent log for ``read_logs``: filter, cap and render it.
+
+    Returns rather than raises for a log file it cannot read, naming it in ``unreadable``,
+    because the rest is still worth having.
+
+    Args:
+        settings_file (str or None): the settings path, which decides the state directory
+        process (str or None): only this process's entries
+        since (str or None): the earliest time, as ``parse_time_bound`` accepts it
+        until (str or None): the latest time, likewise
+        level (str or None): the lowest level returned, by name
+        contains (str or None): text every returned entry contains, ignoring case
+        limit (int or None): the most entries returned
+
+    Returns:
+        dict: the entries newest first, whether more matched, the processes with a log, the
+        oldest entry kept, and anything that could not be read
+
+    Raises:
+        ToolParamError: for a time, level, limit or process that is not valid
+        ConfigError: where no recent log directory exists
+    """
+    count = DEFAULT_LOG_ENTRIES if limit is None else _clamp_limit(limit)
+    count = min(count, MAX_LOG_ENTRIES)
+    min_level = None
+    if level is not None:
+        min_level = logs.LEVELS.get(str(level).upper())
+        if min_level is None:
+            raise ToolParamError(f"unknown level {level!r}; choose one of: {render_values(logs.LEVELS)}")
+    start, end = _log_time(since), _log_time(until)
+    if start is not None and end is not None and start > end:
+        raise ToolParamError(f"since ({start}) must not be after until ({end})")
+    read = logs.read_entries(
+        logs.recent_log_dir(settings_file),
+        process=process,
+        since=start,
+        until=end,
+        min_level=min_level,
+        contains=contains or None,
+    )
+    entries, used = [], 0
+    for entry in read.entries[:count]:
+        rendered = {
+            "time": entry.time,
+            "process": render_external(entry.process),
+            "level": render_external(entry.level),
+            "message": render_external(entry.message),
+        }
+        if entry.detail:
+            rendered["detail"] = [render_external(line) for line in entry.detail]
+        size = len(rendered["message"]) + sum(len(line) for line in rendered.get("detail", ()))
+        if entries and used + size > MAX_LOG_BYTES:
+            break
+        entries.append(rendered)
+        used += size
+    result = {
+        "entries": entries,
+        "truncated": len(entries) < len(read.entries),
+        "processes": [render_external(name) for name in read.processes],
+        "oldest": read.oldest,
+    }
+    if read.unreadable:
+        result["unreadable"] = {render_external(name): reason for name, reason in read.unreadable.items()}
+    if read.trimmed:
+        result["trimmed"] = [render_external(name) for name in read.trimmed]
+    return result
+
+
 def register_read_tools(server, settings, settings_file=None):
     """Register the read-only MCP tools on a MCPServer server.
 
@@ -2073,5 +2170,45 @@ def register_read_tools(server, settings, settings_file=None):
         or InfluxDB; a source whose configuration is unusable is omitted.
         """
         return await anyio.to_thread.run_sync(_documentation_result, settings, settings_file)
+
+    @register_tool(server, title="Read Service Logs", annotations=_READ_ONLY)
+    async def read_logs(  # noqa: DOC101,DOC103,DOC108,DOC201
+        process: "str | None" = None,
+        since: "str | None" = None,
+        until: "str | None" = None,
+        level: "str | None" = None,
+        contains: "str | None" = None,
+        limit: int = DEFAULT_LOG_ENTRIES,
+    ) -> dict:
+        """Read this service's recent log lines, newest first: what a collector or a
+        control reported, such as a source that keeps failing or a control input
+        falling back. Reads only and changes nothing; for what a control decided use
+        `get_control_state`, and for recorded readings `query_history`.
+
+        - process: 'main' for the service, or 'control-<name>' for one control;
+          every process when omitted. `processes` lists those with a log.
+        - since/until: 'now', a past offset like '-1h', or an ISO 8601 timestamp.
+        - level: the lowest level returned, e.g. 'WARNING'.
+        - contains: text an entry must contain, ignoring case.
+        - limit: entries returned, 1..1000.
+
+        Each entry has `time` (UTC), `process`, `level`, `message`, and `detail` for
+        continuation lines such as a traceback. `truncated` is true when more matched
+        than were returned; `oldest` is how far back the log reaches, which is bounded
+        by size, not time. A bound that does not parse, an unknown level or process,
+        or a log that was never kept is an error; a file that cannot be read is
+        listed in `unreadable` rather than failing the call.
+        """
+        return await anyio.to_thread.run_sync(
+            lambda: _read_logs_result(
+                settings_file,
+                process=process,
+                since=since,
+                until=until,
+                level=level,
+                contains=contains,
+                limit=limit,
+            )
+        )
 
     return server

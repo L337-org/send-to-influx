@@ -46,6 +46,7 @@ isn't covered here, look in `architecture/`.
 │   ├── credential_cli.py   # send-to-influx-set-credential
 │   ├── influx.py           # DataHandler base class - owns send_data() (line protocol, handed to the writer)
 │   ├── writer.py           # the disk spool and the thread that posts it - the only thing that writes to InfluxDB
+│   ├── logs.py             # each process's recent log in the state directory, and reading it back for MCP
 │   ├── mcpserver.py        # MCP server lifecycle, OAuth state, bind address
 │   ├── mcp_*.py            # the MCP surface: common registrars, read, write, resources, prompts, dashboards
 │   ├── mqtt.py             # MqttDataHandler - MQTT transport for interrupt-driven sources

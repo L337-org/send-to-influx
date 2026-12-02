@@ -59,7 +59,7 @@ from toinflux.rules import RuleEvaluationError
 from toinflux.schedule import clock_reading, control_zone
 from toinflux.staging import build_ladder, delivered_level, device_windows, pinned_plan
 from toinflux.transitions import TransitionLog
-from toinflux import writer
+from toinflux import logs, writer
 
 #: How many cycles old a stored loop memory may be and still describe the present. Five,
 #: because a restart to pick up an edit or a new build takes seconds and this covers it
@@ -1174,6 +1174,7 @@ def run_control(name, settings_file=None, heartbeat=None, cycles=None, sleep=tim
     # handlers last-registered-first, and the guard registers its own as the control is built.
     # Configured afterwards, as it first was, the writer's ran first.
     writer.configure(f"control-{name}", load_settings(settings_file), settings_file)
+    logs.attach(f"control-{name}", settings_file)
     control = ControlProcess(name, settings_file=settings_file)
     try:
         # The gate picks it, because only the gate knows whether this control is inside its

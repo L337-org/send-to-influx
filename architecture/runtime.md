@@ -237,6 +237,32 @@ last line is the message at column zero.
 - When testing a formatter, assert on the handlers `configure_logging` installs. A test that
   builds the formatter itself passes against a project that never uses it.
 
+### Each process's recent log (`toinflux/logs.py`)
+
+Each long-running process also writes its lines to `<state directory>/logs/<process>.log`, so the
+MCP `read_logs` tool can read them back. `<process>` is `main` for the service and
+`control-<name>` for a control, the names the spool uses.
+
+- **Why not the journal or `/var/log/send-to-influx.log`:** the service user can read neither.
+  The journal needs `systemd-journal` membership, which grants every unit's log, and the rsyslog
+  file is `root:adm`. A file per process in the state directory needs no new access at all.
+- **One file per process, so rotation never races.** `RotatingFileHandler` is not safe across
+  processes, and control processes are separate processes.
+- **Attached only to a process that keeps running:** the service when it collects (not `--dump`,
+  `--print` or `--check-config`, which may run as root and would leave a file the service cannot
+  rotate) and each control process.
+- **Bounded by size, not time:** `RECENT_LOG_MAX_BYTES` a file and `RECENT_LOG_BACKUP_COUNT`
+  uncompressed backups. How far back it reaches depends on how much is logged, so the reader
+  reports `oldest` rather than promising a period.
+- **The format is fixed because it is parsed back:** UTC RFC 3339 with milliseconds, the level, the
+  message, through `IndentedFormatter` so a continuation line cannot pose as an entry. The reader
+  compares times as strings, which is exact only because both sides use this one form.
+- **Best-effort:** a log that cannot be opened is a WARNING and the process carries on. A file that
+  cannot be read is listed in `unreadable` beside the entries that could, rather than failing the
+  read.
+- **Accepted limitation:** a control deleted leaves its log files, as it leaves its spool, and they
+  stay listed under `processes` until removed by hand.
+
 ## Control configuration (`toinflux/controls.py`)
 
 A control is a closed loop holding something at a target by actuating a device: one YAML

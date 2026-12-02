@@ -17,6 +17,7 @@ import threading
 import faulthandler
 from importlib.metadata import version, PackageNotFoundError
 import toinflux
+import toinflux.logs
 import toinflux.writer
 from toinflux.general import RepeatingProblem, enabled_sources, listed_sources, render_values
 from toinflux.influx import InfluxWriteError, escape_key_or_tag_value, worker_label
@@ -574,6 +575,8 @@ def maybe_start_mcp_server(settings, args, supervisor=None):
 def _configure_logging_or_exit(settings, args):
     """Configure logging from settings/args, exiting 1 with a clean message on failure.
 
+    The service also keeps its recent log here, as ``main``; see :mod:`toinflux.logs`.
+
     Args:
         settings (dict): loaded settings dict
         args (argparse.Namespace): parsed CLI arguments
@@ -592,6 +595,12 @@ def _configure_logging_or_exit(settings, args):
         # log line - not a raw traceback - and reaches the systemd journal.
         logging.critical("%s", exc)
         sys.exit(1)
+    # Here, before the startup banner, so the log an MCP client reads back begins where the run
+    # does. Only for the service: a one-shot run must not leave a file in the state directory,
+    # possibly root-owned, that the service then cannot rotate, and a control process attaches
+    # its own, since two processes rotating one file corrupt it.
+    if not (args.print or args.dump or args.control is not None):
+        toinflux.logs.attach("main", args.settings)
 
 
 def register_thread_dump_handler() -> None:
