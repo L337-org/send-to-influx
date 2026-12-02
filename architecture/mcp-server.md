@@ -538,7 +538,7 @@ then cap and render. A log line can carry a device or lock name, so each message
 goes through `render_external()`; a line break has already split the line by then, so what that
 catches is a terminal escape or other control character inside one. The caps are the entry count
 (`MAX_LOG_ENTRIES`) and the text (`MAX_LOG_BYTES`), both, because one traceback can run to
-kilobytes. `process` is matched against the files present, never joined into a path.
+kilobytes. The text cap holds for the first entry too: one over it alone is cut and marked `cut`. `process` is matched against the files present, never joined into a path.
 
 ### Data range and retention are two answers, not one
 

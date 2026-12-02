@@ -777,7 +777,8 @@ Nothing else needs configuring, and it starts working from the first collection.
 - **`read_logs`** - the service's own recent log lines, newest first, filtered by process (the
   service, or one control), level, time range and text ("why did the conservatory heating fall back
   last night?"). Each process keeps its own log for this under the state directory's `logs/`,
-  rotated at 1 MiB with four backups, so how far back it reaches depends on how much is logged.
+  rotated by size, so how far back it reaches depends on how much is logged. It holds this
+  service's own lines only, not those of the libraries it uses.
 - **`suggest_dashboard_panels`** - the same schema turned into chart panels: per field a
   ready-to-run InfluxQL query, the panel type to draw it as, the aggregation to use and any that
   would be wrong, a Grafana unit, value mappings decoding a coded field to labels, and an alias

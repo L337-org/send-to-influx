@@ -174,6 +174,8 @@ keeps these names honest, and each guard's docstring carries the reasoning.
 - `tests/test_lookahead.py::TestTheModuleStandsAlone` - nor does what builds the planner's steps
 - `tests/test_logs.py::TestTheModuleStandsAlone` - nor does the recent log, which every control
   process attaches at startup
+- `tests/test_logs.py::TestOnlyOurOwnRecords` - a library's record never reaches the recent log,
+  which an MCP client reads: urllib3 logs Hue's token in a request path at DEBUG
 - `tests/test_rules.py::TestTheLanguageHasNoWayOut` - a rule cannot reach an attribute, a
   string, an import or any call outside `FUNCTION_ARITY`
 
@@ -223,7 +225,9 @@ disabled capability is not registered at all rather than registered-and-refusing
   **So are the controls' plans**, through `controls_plan` and a `PlanRecord`, offered with the history.
 - **`read_logs` reads files, not the journal.** Each long-running process keeps its own recent log
   under `<state directory>/logs/`, named as its spool is, because the service user cannot read the
-  journal or the packaged rsyslog file. Every line it returns goes through `render_external()`.
+  journal or the packaged rsyslog file. It keeps this project's own records only, never a
+  library's, because urllib3 logs Hue's token in a request path at DEBUG. Every line it returns
+  goes through `render_external()`.
 - **Grafana vocabulary stays in `toinflux/mcp_dashboards.py`.** `mcp_read` does not import it, so the
   leak is structurally impossible rather than merely avoided.
 - **The injection defence is split, and the split is the thing to get right.** Query construction

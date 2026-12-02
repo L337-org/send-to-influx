@@ -1,11 +1,17 @@
 """Each long-running process's recent log, kept where the MCP server can read it back.
 
 The service and each control process already log to stderr, which the journal captures. That
-is out of reach of an MCP client: the journal needs a group the service user is not in, and the
-packaged rsyslog copy is ``root:adm``. So each process also writes its own lines to
+is out of reach of an MCP client, because the service user can read neither the journal nor the
+packaged rsyslog copy. So each process also writes its own lines to
 ``<state directory>/logs/<process>.log``, where ``<process>`` is ``main`` for the service and
 ``control-<name>`` for a control - the same names the spool uses, for the same reason: no two
-processes ever write one file, so rotation never races.
+processes may write one file. As with the spool, a lock holds that: a second process with the
+same name keeps no recent log rather than rotating the first one's files from under it.
+
+**Only this project's own records are kept**, never a library's. A library logs what it was
+handed, and at DEBUG urllib3 logs every request's path - which for Hue carries the bridge's
+application key. This project's own messages pass through its redaction; a library's do not, and
+this file is read back by an MCP client.
 
 Bounded by rotation at a fixed size: ``RECENT_LOG_MAX_BYTES`` a file and
 ``RECENT_LOG_BACKUP_COUNT`` uncompressed backups, so a reader sees every rotated copy without
@@ -24,6 +30,8 @@ __author__ = "Gavin Lucas"
 __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
+import fcntl
+import heapq
 import logging
 import os
 import re
@@ -43,7 +51,7 @@ from toinflux.general import (
 #: Where every process's recent log lives, under the state directory.
 LOG_DIR_NAME = "logs"
 
-#: The size one file rotates at, and how many rotated copies are kept: 5 MiB a process at most.
+#: The size one file rotates at, and how many rotated copies are kept.
 RECENT_LOG_MAX_BYTES = 1024 * 1024
 RECENT_LOG_BACKUP_COUNT = 4
 
@@ -68,6 +76,30 @@ LEVELS = {
 
 #: The start of an entry, as :class:`RecentLogFormatter` writes it.
 _ENTRY_RE = re.compile(r"(?P<time>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) (?P<level>[A-Z]+) (?P<message>.*)")
+
+
+#: The lock file held by the process writing a recent log, open for as long as it does.
+_LOCK = None
+
+
+class OwnRecordsOnly(logging.Filter):
+    """Pass only records this project logged itself, refusing every library's.
+
+    This project logs through the root logger, and a module that ever takes a named logger takes
+    one under ``toinflux``; both pass. Anything else is a library, whose messages carry what it
+    was handed, URLs with credentials in them included, and never went through our redaction.
+    """
+
+    def filter(self, record):
+        """Say whether a record is this project's own.
+
+        Args:
+            record (logging.LogRecord): the record
+
+        Returns:
+            bool: whether it is kept
+        """
+        return record.name == "root" or record.name == "toinflux" or record.name.startswith("toinflux.")
 
 
 class RecentLogFormatter(IndentedFormatter):
@@ -101,8 +133,9 @@ def recent_log_dir(settings_file=None):
 def attach(process, settings_file=None, directory=None):
     """Start keeping this process's recent log, replacing any handler a previous call attached.
 
-    Best-effort: a log that cannot be kept is reported once at WARNING and the process carries
-    on, because nothing it collects or controls depends on it.
+    Best-effort: a log that cannot be kept, including one another process is already keeping
+    under the same name, is reported once at WARNING and the process carries on, because nothing
+    it collects or controls depends on it.
 
     Args:
         process (str): which process this is - ``main``, or ``control-<name>``
@@ -114,19 +147,33 @@ def attach(process, settings_file=None, directory=None):
     """
     directory = directory or recent_log_dir(settings_file)
     path = os.path.join(directory, f"{process}.log")
+    global _LOCK
     detach()
+    lock = None
     try:
         os.makedirs(directory, mode=0o700, exist_ok=True)
+        lock = open(os.path.join(directory, f"{process}.lock"), "a", encoding="utf-8")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         handler = RotatingFileHandler(
             path, maxBytes=RECENT_LOG_MAX_BYTES, backupCount=RECENT_LOG_BACKUP_COUNT, encoding="utf-8"
         )
+    except BlockingIOError:
+        # A manual run beside the service, say. Two handlers on one file rotate each other's
+        # copies away, so the first keeps it and this one keeps none.
+        lock.close()
+        logging.warning("This process keeps no recent log, because another process is already keeping %r", path)
+        return None
     except OSError as exc:
+        if lock is not None:
+            lock.close()
         logging.warning(
             "This process's recent log cannot be kept at %r, so an MCP client cannot read it back: %s",
             path,
             render_external(exc),
         )
         return None
+    _LOCK = lock
+    handler.addFilter(OwnRecordsOnly())
     handler.setFormatter(RecentLogFormatter("%(asctime)s %(levelname)s %(message)s"))
     handler._recent_log_handler = True
     # Also tagged as configure_logging's own, so a later reconfiguration removes it with the
@@ -138,11 +185,15 @@ def attach(process, settings_file=None, directory=None):
 
 def detach() -> None:
     """Stop keeping this process's recent log, where :func:`attach` started it."""
+    global _LOCK
     root = logging.getLogger()
     for handler in list(root.handlers):
         if getattr(handler, "_recent_log_handler", False):
             root.removeHandler(handler)
             handler.close()
+    if _LOCK is not None:
+        _LOCK.close()
+        _LOCK = None
 
 
 @dataclass
@@ -169,18 +220,22 @@ class LogRead:
     """What reading the recent log found, failures included.
 
     Attributes:
-        entries (list): the matching entries, newest first
+        entries (list): the newest matching entries, newest first, at most the limit asked for
+        matched (int): how many entries matched, of which ``entries`` is the newest
         processes (list): every process with a log, whether or not it was read
         unreadable (dict): file name to the reason it could not be read
         trimmed (list): files larger than :data:`READ_CAP_BYTES`, of which only the newest part was read
-        oldest (str or None): the oldest entry in the files read, matching or not
+        oldest (dict): each process read to its oldest entry, matching or not. Per process,
+            because each rotates on its own: a busy control's log reaches back hours where a
+            quiet service's reaches back days
     """
 
     entries: list
+    matched: int
     processes: list
     unreadable: dict
     trimmed: list
-    oldest: object = None
+    oldest: dict
 
 
 def _files_by_process(directory):
@@ -256,12 +311,15 @@ def parse(text, process):
     return entries
 
 
-def read_entries(directory, process=None, since=None, until=None, min_level=None, contains=None):
+def read_entries(directory, process=None, since=None, until=None, min_level=None, contains=None, limit=None):
     """Read and filter the recent log, every rotated copy included.
 
     Returns rather than raises for a file it cannot read, because the other files' entries are
     still worth having: the failure is in ``unreadable``. Raises only where nothing at all can
     be read.
+
+    Holds one file's entries and the newest ``limit`` matches at a time, never every process's
+    whole log, because this runs inside the collector service.
 
     Args:
         directory (str): the recent log directory
@@ -270,6 +328,7 @@ def read_entries(directory, process=None, since=None, until=None, min_level=None
         until (str or None): only entries at or before this UTC RFC 3339 time
         min_level (int or None): only entries at this ``logging`` level or above
         contains (str or None): only entries whose text contains this, ignoring case
+        limit (int or None): the most entries kept; every match when None
 
     Returns:
         LogRead: the matching entries newest first, and what could not be read
@@ -282,26 +341,58 @@ def read_entries(directory, process=None, since=None, until=None, min_level=None
     if process is not None and process not in files:
         raise ToolParamError(f"no process {process!r} has a recent log; choose one of: {render_values(sorted(files))}")
     needle = contains.casefold() if contains else None
-    unreadable, trimmed, matched, oldest = {}, [], [], None
+    unreadable, trimmed, oldest = {}, [], {}
+    # A min-heap of the newest matches so far, keyed by time and then by the order read, so entries
+    # logged in the same millisecond keep the order they were written in.
+    newest, matched, order = [], 0, 0
     for name in sorted(files) if process is None else [process]:
         for file_name in files[name]:
-            try:
-                text, was_trimmed = _read_tail(os.path.join(directory, file_name))
-            except OSError as exc:
-                unreadable[file_name] = render_external(exc)
-                continue
-            if was_trimmed:
-                trimmed.append(file_name)
-            for entry in parse(text, name):
-                if oldest is None or entry.time < oldest:
-                    oldest = entry.time
+            for entry in _read_file(directory, file_name, name, unreadable, trimmed):
+                if name not in oldest or entry.time < oldest[name]:
+                    oldest[name] = entry.time
                 if _matches(entry, since, until, min_level, needle):
-                    matched.append(entry)
-    # Stable, and each file was read oldest first, so entries logged in the same millisecond keep
-    # the order they were written in before the whole list is reversed.
-    matched.sort(key=lambda entry: entry.time)
-    matched.reverse()
-    return LogRead(matched, sorted(files), unreadable, trimmed, oldest)
+                    matched += 1
+                    order += 1
+                    _keep_newest(newest, (entry.time, order, entry), limit)
+    entries = [entry for _, _, entry in sorted(newest, key=lambda item: item[:2], reverse=True)]
+    return LogRead(entries, matched, sorted(files), unreadable, trimmed, oldest)
+
+
+def _read_file(directory, file_name, process, unreadable, trimmed):
+    """Parse one file, recording rather than raising a failure to read it.
+
+    Args:
+        directory (str): the recent log directory
+        file_name (str): the file
+        process (str): which process wrote it
+        unreadable (dict): where a file that cannot be read is recorded, with why
+        trimmed (list): where a file read only in part is recorded
+
+    Returns:
+        list: its entries, or none where it could not be read
+    """
+    try:
+        text, was_trimmed = _read_tail(os.path.join(directory, file_name))
+    except OSError as exc:
+        unreadable[file_name] = render_external(exc)
+        return []
+    if was_trimmed:
+        trimmed.append(file_name)
+    return parse(text, process)
+
+
+def _keep_newest(newest, item, limit) -> None:
+    """Add one match to a min-heap holding the newest ``limit`` of them.
+
+    Args:
+        newest (list): the heap of ``(time, order, entry)``
+        item (tuple): the match, as ``(time, order, entry)``
+        limit (int or None): the most kept; every match when None
+    """
+    if limit is None or len(newest) < limit:
+        heapq.heappush(newest, item)
+    elif item[:2] > newest[0][:2]:
+        heapq.heapreplace(newest, item)
 
 
 def _matches(entry, since, until, min_level, needle):

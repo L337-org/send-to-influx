@@ -36,6 +36,7 @@ from toinflux.mcp_read import (
     _validate_instance,
     _annotate_state_field,
     _read_logs_result,
+    MAX_LOG_BYTES,
     MAX_LOG_ENTRIES,
 )
 from toinflux.influx import MeasurementKeys, QuerySeries, _influx_read_request
@@ -835,7 +836,7 @@ class TestRegisterReadTools:
         # Structured annotations are checked mechanically, not by reading the
         # description - a client's auto-permission logic and a registry review
         # both read title/annotations directly. Every read tool is genuinely
-        # read-only, so this is the one hint all seven must carry.
+        # read-only, so this is the one hint every one must carry.
         server = self._server()
         register_read_tools(server, self._settings(), None)
         tools = anyio.run(server.list_tools)
@@ -2475,7 +2476,7 @@ class TestReadLogs:
             ],
             "truncated": False,
             "processes": ["main"],
-            "oldest": "2026-12-02T09:00:00.000Z",
+            "oldest": {"main": "2026-12-02T09:00:00.000Z"},
         }
 
     def test_a_message_carrying_a_control_character_is_quoted(self, state):
@@ -2555,6 +2556,28 @@ class TestReadLogs:
         assert [e["message"] for e in result["entries"]] == ["failed 4"]
         assert result["truncated"] is True
 
+    def test_a_first_entry_over_the_cap_alone_is_cut_and_says_so(self, state):
+        # One record bigger than the whole cap: a traceback quoting a vendor's error body.
+        lines = ["2026-12-02T09:00:00.000Z ERROR failed", *(["  " + "y" * 1000] * 100)]
+        self._write(state, "main.log", lines)
+
+        result = _read_logs_result(None)
+
+        entry = result["entries"][0]
+        assert entry["message"] == "failed"
+        assert entry["cut"] is True
+        assert 0 < len(entry["detail"]) < 100
+        assert sum(len(line) for line in [entry["message"], *entry["detail"]]) <= MAX_LOG_BYTES
+        assert result["truncated"] is True
+
+    def test_a_message_alone_over_the_cap_is_cut_to_it(self, state):
+        self._write(state, "main.log", ["2026-12-02T09:00:00.000Z ERROR " + "z" * (MAX_LOG_BYTES * 2)])
+
+        entry = _read_logs_result(None)["entries"][0]
+
+        assert len(entry["message"].encode("utf-8")) == MAX_LOG_BYTES
+        assert entry["cut"] is True
+
     def test_an_unreadable_file_is_reported_beside_the_rest(self, state, monkeypatch):
         from toinflux import logs
 
@@ -2562,7 +2585,7 @@ class TestReadLogs:
         monkeypatch.setattr(
             logs,
             "read_entries",
-            lambda *a, **k: logs.LogRead([], ["main"], {"main.log.1": "[Errno 13] Permission denied"}, []),
+            lambda *a, **k: logs.LogRead([], 0, ["main"], {"main.log.1": "[Errno 13] Permission denied"}, [], {}),
         )
 
         result = _read_logs_result(None)

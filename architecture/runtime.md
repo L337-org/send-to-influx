@@ -243,17 +243,28 @@ Each long-running process also writes its lines to `<state directory>/logs/<proc
 MCP `read_logs` tool can read them back. `<process>` is `main` for the service and
 `control-<name>` for a control, the names the spool uses.
 
-- **Why not the journal or `/var/log/send-to-influx.log`:** the service user can read neither.
-  The journal needs `systemd-journal` membership, which grants every unit's log, and the rsyslog
-  file is `root:adm`. A file per process in the state directory needs no new access at all.
-- **One file per process, so rotation never races.** `RotatingFileHandler` is not safe across
-  processes, and control processes are separate processes.
-- **Attached only to a process that keeps running:** the service when it collects (not `--dump`,
-  `--print` or `--check-config`, which may run as root and would leave a file the service cannot
-  rotate) and each control process.
+- **Why not the journal or `/var/log/send-to-influx.log`:** the service user can read neither, and
+  reading the journal would need `systemd-journal` membership, which grants every unit's log. A
+  file per process in the state directory needs no new access at all.
+- **Only this project's own records**, through `OwnRecordsOnly`: the root logger and anything
+  under `toinflux`. A library logs what it was handed, and at DEBUG urllib3 logs each request's
+  path, which for Hue carries the application key. Our own messages pass through `Hue._redact()`;
+  a library's never do, and this file reaches an MCP client. Guarded by
+  `tests/test_logs.py::TestOnlyOurOwnRecords`.
+- **One file per process, held by a lock.** `RotatingFileHandler` is not safe across processes, and
+  control processes are separate processes. `<process>.lock` is taken as the spool's is, so a
+  second process of the same name (a manual run beside the service) keeps no recent log and says
+  so, rather than rotating the first one's files away.
+- **Attached only by the service and each control process.** Not by `--dump`, `--print` or
+  `--check-config`, which are run by hand, possibly as root, and would leave a file the service
+  cannot rotate.
 - **Bounded by size, not time:** `RECENT_LOG_MAX_BYTES` a file and `RECENT_LOG_BACKUP_COUNT`
   uncompressed backups. How far back it reaches depends on how much is logged, so the reader
-  reports `oldest` rather than promising a period.
+  reports `oldest` per process rather than promising a period. Per process because each rotates
+  on its own: one earliest time across all of them would claim a busy control's log reaches as far
+  back as a quiet service's.
+- **The reader holds one file's entries and the newest `limit` matches at a time**, never every
+  process's whole log, because it runs inside the collector service.
 - **The format is fixed because it is parsed back:** UTC RFC 3339 with milliseconds, the level, the
   message, through `IndentedFormatter` so a continuation line cannot pose as an entry. The reader
   compares times as strings, which is exact only because both sides use this one form.

@@ -62,7 +62,7 @@ from toinflux.mcp_common import (
 )
 
 # Every read tool is read-only and scoped to this server's own configured
-# sources/measurements, never an open-ended external domain - shared so the seven
+# sources/measurements, never an open-ended external domain - shared so the
 # registrations below can't drift from each other on these two hints.
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
@@ -1861,8 +1861,9 @@ def _documentation_result(settings, settings_file):
 DEFAULT_LOG_ENTRIES = 200
 MAX_LOG_ENTRIES = 1000
 
-#: The most text ``read_logs`` returns, counting each entry's message and detail. A traceback
-#: runs to kilobytes, so the entry count alone does not bound what lands in a model's context.
+#: The most text ``read_logs`` returns, in UTF-8 bytes, counting each entry's message and detail,
+#: the first entry included. A traceback runs to kilobytes, so the entry count alone does not
+#: bound what lands in a model's context.
 MAX_LOG_BYTES = 64 * 1024
 
 
@@ -1884,6 +1885,43 @@ def _log_time(value):
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
+def _text_bytes(rendered):
+    """Return how much text one rendered log entry carries, in UTF-8 bytes.
+
+    Args:
+        rendered (dict): the entry, as ``read_logs`` returns it
+
+    Returns:
+        int: the size of its message and detail lines together
+    """
+    return sum(len(line.encode("utf-8")) for line in [rendered["message"], *rendered.get("detail", ())])
+
+
+def _cut_to_fit(rendered, budget) -> None:
+    """Cut one rendered log entry down to a text budget, marking it ``cut``.
+
+    Keeps the message and the earliest detail lines, the part that says what happened, and
+    drops whatever no longer fits.
+
+    Args:
+        rendered (dict): the entry, changed in place
+        budget (int): the most text, in UTF-8 bytes, it may keep
+    """
+    message = rendered["message"].encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+    rendered["message"] = message
+    left = budget - len(message.encode("utf-8"))
+    kept = []
+    for line in rendered.get("detail", ()):
+        size = len(line.encode("utf-8"))
+        if size > left:
+            break
+        kept.append(line)
+        left -= size
+    if "detail" in rendered:
+        rendered["detail"] = kept
+    rendered["cut"] = True
+
+
 def _read_logs_result(settings_file, process=None, since=None, until=None, level=None, contains=None, limit=None):
     """Read the recent log for ``read_logs``: filter, cap and render it.
 
@@ -1900,8 +1938,8 @@ def _read_logs_result(settings_file, process=None, since=None, until=None, level
         limit (int or None): the most entries returned
 
     Returns:
-        dict: the entries newest first, whether more matched, the processes with a log, the
-        oldest entry kept, and anything that could not be read
+        dict: the entries newest first, whether more matched or an entry was cut, the processes
+        with a log, each one's oldest entry kept, and anything that could not be read
 
     Raises:
         ToolParamError: for a time, level, limit or process that is not valid
@@ -1924,9 +1962,10 @@ def _read_logs_result(settings_file, process=None, since=None, until=None, level
         until=end,
         min_level=min_level,
         contains=contains or None,
+        limit=count,
     )
     entries, used = [], 0
-    for entry in read.entries[:count]:
+    for entry in read.entries:
         rendered = {
             "time": entry.time,
             "process": render_external(entry.process),
@@ -1935,16 +1974,21 @@ def _read_logs_result(settings_file, process=None, since=None, until=None, level
         }
         if entry.detail:
             rendered["detail"] = [render_external(line) for line in entry.detail]
-        size = len(rendered["message"]) + sum(len(line) for line in rendered.get("detail", ()))
-        if entries and used + size > MAX_LOG_BYTES:
-            break
+        size = _text_bytes(rendered)
+        if used + size > MAX_LOG_BYTES:
+            if entries:
+                break
+            # The first entry alone is over the cap: one traceback quoting a vendor's error body
+            # can be. Cut it to fit and say so, rather than returning it whole.
+            _cut_to_fit(rendered, MAX_LOG_BYTES)
+            size = _text_bytes(rendered)
         entries.append(rendered)
         used += size
     result = {
         "entries": entries,
-        "truncated": len(entries) < len(read.entries),
+        "truncated": len(entries) < read.matched or any(entry.get("cut") for entry in entries),
         "processes": [render_external(name) for name in read.processes],
-        "oldest": read.oldest,
+        "oldest": {render_external(name): moment for name, moment in read.oldest.items()},
     }
     if read.unreadable:
         result["unreadable"] = {render_external(name): reason for name, reason in read.unreadable.items()}
@@ -2180,24 +2224,24 @@ def register_read_tools(server, settings, settings_file=None):
         contains: "str | None" = None,
         limit: int = DEFAULT_LOG_ENTRIES,
     ) -> dict:
-        """Read this service's recent log lines, newest first: what a collector or a
-        control reported, such as a source that keeps failing or a control input
-        falling back. Reads only and changes nothing; for what a control decided use
-        `get_control_state`, and for recorded readings `query_history`.
+        """Read this service's own recent log lines (never a library's), newest
+        first: a source that keeps failing, a control input falling back. Reads only
+        and changes nothing; for what a control decided use `get_control_state`, for
+        recorded readings `query_history`.
 
-        - process: 'main' for the service, or 'control-<name>' for one control;
-          every process when omitted. `processes` lists those with a log.
-        - since/until: 'now', a past offset like '-1h', or an ISO 8601 timestamp.
+        - process: 'main' (the service) or 'control-<name>'; all when omitted.
+          `processes` lists those with a log.
+        - since/until: 'now', an offset like '-1h', or an ISO 8601 timestamp.
         - level: the lowest level returned, e.g. 'WARNING'.
         - contains: text an entry must contain, ignoring case.
         - limit: entries returned, 1..1000.
 
         Each entry has `time` (UTC), `process`, `level`, `message`, and `detail` for
-        continuation lines such as a traceback. `truncated` is true when more matched
-        than were returned; `oldest` is how far back the log reaches, which is bounded
-        by size, not time. A bound that does not parse, an unknown level or process,
-        or a log that was never kept is an error; a file that cannot be read is
-        listed in `unreadable` rather than failing the call.
+        continuation lines such as a traceback; `cut` marks one shortened to fit.
+        `truncated` is true when more matched or an entry was cut. `oldest` gives
+        how far back each process's log reaches, bounded by size, not time. A bound
+        that does not parse, an unknown level or process, or a log never kept is an
+        error; a file that cannot be read is listed in `unreadable` instead.
         """
         return await anyio.to_thread.run_sync(
             lambda: _read_logs_result(

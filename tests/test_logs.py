@@ -1,5 +1,6 @@
 """Tests for toinflux.logs: each process's recent log, written and read back."""
 
+import fcntl
 import logging
 import os
 import subprocess
@@ -49,6 +50,7 @@ class TestWritingTheRecentLog:
         ]
         assert read.entries[0].time.endswith("Z")
         assert read.processes == ["main"]
+        assert read.matched == 1
 
     def test_a_multi_line_record_is_one_entry_and_cannot_forge_another(self, log_dir):
         # The second line is shaped exactly like an entry. The formatter indents it, so the
@@ -154,7 +156,31 @@ class TestReadingTheRecentLog:
             ("10:00", "main"),
         ]
         assert read.processes == ["control-conservatory", "main"]
-        assert read.oldest == "2026-12-01T10:00:00.000Z"
+        assert read.matched == 5
+
+    def test_oldest_is_per_process_because_each_rotates_on_its_own(self, written):
+        # The control's log reaches back to this morning and the service's to yesterday. One
+        # earliest time across both would say the control's reaches back to yesterday too, and
+        # a search of it for last night would read "no entries" as "nothing happened".
+        assert logs.read_entries(written).oldest == {
+            "control-conservatory": "2026-12-02T09:15:00.000Z",
+            "main": "2026-12-01T10:00:00.000Z",
+        }
+
+    def test_the_limit_keeps_the_newest_matches_and_counts_them_all(self, written):
+        read = logs.read_entries(written, limit=2)
+
+        assert [e.time[11:16] for e in read.entries] == ["09:30", "09:15"]
+        assert read.matched == 5
+
+    def test_entries_in_the_same_millisecond_keep_the_order_they_were_written_in(self, tmp_path):
+        directory = tmp_path / "logs"
+        directory.mkdir()
+        _write(directory, "main.log", [f"2026-12-02T09:00:00.000Z INFO {n}" for n in range(5)])
+
+        read = logs.read_entries(str(directory), limit=3)
+
+        assert [e.message for e in read.entries] == ["4", "3", "2"]
 
     def test_one_process(self, written):
         entries = logs.read_entries(written, process="control-conservatory").entries
@@ -232,6 +258,78 @@ class TestReadingTheRecentLog:
         entry = logs.read_entries(str(directory)).entries[0]
 
         assert entry.message == "lock �� named"
+
+
+class TestOnlyOurOwnRecords:
+    """A library's record never reaches the recent log, which an MCP client reads back.
+
+    urllib3 logs each request's path at DEBUG, and Hue's path carries the bridge's application
+    key. This project's own messages go through ``Hue._redact()``; a library's never do.
+    """
+
+    def test_a_library_request_line_carrying_a_token_is_never_kept(self, log_dir):
+        token = "s3cr3t-hue-application-key"
+        # The shape urllib3 2.x's HTTPConnectionPool._make_request logs, on its own logger.
+        logging.getLogger("urllib3.connectionpool").debug(
+            '%s://%s:%s "%s %s %s" %s %s', "https", "hue.example", 443, "GET", f"/api/{token}", "HTTP/1.1", 200, 512
+        )
+        logging.getLogger("urllib3.connectionpool").warning("Retrying after a broken connection: /api/%s", token)
+        logging.info("our own line")
+        _flush()
+
+        with open(os.path.join(log_dir, "main.log"), encoding="utf-8") as handle:
+            text = handle.read()
+        assert token not in text
+        assert [e.message for e in logs.read_entries(log_dir).entries] == ["our own line"]
+
+    def test_our_own_named_loggers_are_kept(self, log_dir):
+        logging.getLogger("toinflux.writer").warning("from a named logger of ours")
+        logging.getLogger("toinflux").warning("from the package logger")
+        logging.getLogger("toinfluxer").warning("not ours, despite the name")
+        _flush()
+
+        assert sorted(e.message for e in logs.read_entries(log_dir).entries) == [
+            "from a named logger of ours",
+            "from the package logger",
+        ]
+
+
+class TestOneProcessPerFile:
+    def test_a_second_process_of_the_same_name_keeps_no_log_and_says_why(self, tmp_path, caplog):
+        """Two handlers on one file rotate each other's copies away. The lock is per open file
+        description, so a second open here behaves as a second process's would."""
+        directory = str(tmp_path / "logs")
+        os.makedirs(directory)
+        holder = open(os.path.join(directory, "main.lock"), "a", encoding="utf-8")
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            with caplog.at_level(logging.WARNING):
+                handler = logs.attach("main", directory=directory)
+        finally:
+            holder.close()
+
+        assert handler is None
+        path = os.path.join(directory, "main.log")
+        assert f"This process keeps no recent log, because another process is already keeping {path!r}" in caplog.text
+        assert not os.path.exists(path)
+
+    def test_detaching_releases_the_lock_for_the_next_process(self, tmp_path):
+        directory = str(tmp_path / "logs")
+        assert logs.attach("main", directory=directory) is not None
+        logs.detach()
+
+        other = open(os.path.join(directory, "main.lock"), "a", encoding="utf-8")
+        try:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            other.close()
+
+    def test_a_lock_file_is_not_listed_as_a_process(self, log_dir):
+        logging.warning("x")
+        _flush()
+
+        assert os.path.exists(os.path.join(log_dir, "main.lock"))
+        assert logs.read_entries(log_dir).processes == ["main"]
 
 
 class TestTheModuleStandsAlone:

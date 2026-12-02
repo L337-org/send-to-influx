@@ -596,9 +596,9 @@ def _configure_logging_or_exit(settings, args):
         logging.critical("%s", exc)
         sys.exit(1)
     # Here, before the startup banner, so the log an MCP client reads back begins where the run
-    # does. Only for the service: a one-shot run must not leave a file in the state directory,
-    # possibly root-owned, that the service then cannot rotate, and a control process attaches
-    # its own, since two processes rotating one file corrupt it.
+    # does. Only for the service: --dump and --print are run by hand, possibly as root, and must
+    # not leave a file in the state directory that the service then cannot rotate; a control
+    # process attaches its own, since two processes rotating one file corrupt it.
     if not (args.print or args.dump or args.control is not None):
         toinflux.logs.attach("main", args.settings)
 
