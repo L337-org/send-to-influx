@@ -422,7 +422,7 @@ class PlanRecord(DataHandler):
         "price": {
             "kind": "gauge",
             "description": "The value of plan.cost at the step: the cost of drawing one unit of power for an "
-            "hour, in the author's own unit.",
+            "hour, in the author's own unit. 1 where the plan has no cost, which it then keeps to the least draw.",
         },
         "power": {
             "kind": "gauge",

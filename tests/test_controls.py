@@ -2,12 +2,14 @@
 
 import copy
 import os
-import stat as stat_module
-import pytest
 import pathlib
 import re
+import stat as stat_module
+import sys
 
+import pytest
 import yaml
+
 from toinflux.controls import (
     actuators_may_be_one,
     shared_actuator_problems,
@@ -573,6 +575,23 @@ class TestValidatingTheSources:
         document["inputs"]["inside"]["source"] = "nosuchsource"
         (error,) = validate_control_sources(document)
         assert "inputs['inside']" in error and "nosuchsource" in error
+        assert "forecast" not in error
+
+    @pytest.mark.parametrize("source", ["openmeteo_forecast", "CarbonIntensity_forecast"])
+    def test_a_source_named_as_the_mcp_tools_name_its_forecasts_points_to_the_source(self, source):
+        """The MCP tools offer forecasts as `<source>_forecast`, so that is the name an assistant
+        that has browsed them tries here, where a forecast is a field of the source itself."""
+        document = a_valid_control()
+        document["inputs"]["inside"]["source"] = source
+        (error,) = validate_control_sources(document)
+        base = source[: -len("_forecast")]
+        assert f"name source {base!r} and the forecast field" in error
+
+    def test_an_unknown_source_ending_in_forecast_gets_no_hint(self):
+        document = a_valid_control()
+        document["inputs"]["inside"]["source"] = "nosuch_forecast"
+        (error,) = validate_control_sources(document)
+        assert "forecast field" not in error
 
     def test_an_input_source_need_not_actuate(self):
         """Only a devices entry needs the narrow capability. An input is read, not switched,
@@ -2138,6 +2157,18 @@ class TestWhatAPlanReadsAhead:
         errors = validate_control_sources(a_planning_control(horizon_hours=12), settings)
         assert any("inputs['dew']: the plan reads it at future steps" in error for error in errors)
         assert any("inputs['outside']" in error for error in errors), "enable_when reads it ahead"
+        assert any("openmeteo.forecast_hours" in error for error in errors), "it can forecast, so say how"
+
+    def test_one_from_a_source_with_no_forecasts_is_not_sent_to_look_for_them(self):
+        """A charging signal read by the gate: the only answer is a fallback."""
+        document = a_planning_control()
+        document["inputs"]["charging"] = {"source": "zappi", "field": "che", "difference": True}
+        document["enable_when"] = f"({document['enable_when']}) or charging > 0"
+        settings = {**FORECASTING, "zappi": {}}
+        errors = validate_control_sources(document, settings)
+        (error,) = [error for error in errors if "inputs['charging']: the plan reads it" in error]
+        assert "'zappi' has no forecasts and it has no fallback; give it one" in error
+        assert "forecast_hours" not in error
 
     def test_a_fallback_answers_it(self):
         settings = {**FORECASTING, "openmeteo": {"latitude": 1, "longitude": 1}}
@@ -2193,3 +2224,23 @@ class TestWhatIsSaidAboutAPlan:
         document = a_planning_control(lower="dew + 3")
         document["active_period"]["also_when"] = "outside < -5"
         assert not any(warning.startswith("plan.lower") for warning in control_warnings(document))
+
+
+class TestValidatingLoadsNoMcp:
+    def test_checking_a_document_loads_nothing_from_the_mcp_layer(self):
+        """A control process validates its document at start and never loads the MCP SDK. The
+        forecast-source hint names the suffix the MCP tools use, which once came from there.
+        Run in a fresh interpreter, because this one has the MCP modules loaded by other tests."""
+        import subprocess
+
+        script = (
+            "import copy, sys\n"
+            "from toinflux import controls\n"
+            "document = copy.deepcopy(controls.CONTROL_EXAMPLES['with_a_plan']['document'])\n"
+            "document['inputs']['outside']['source'] = 'openmeteo_forecast'\n"
+            "assert any('forecast field' in e for e in controls.validate_control_sources(document))\n"
+            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'toinflux.mcp'))))"
+        )
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "[]"

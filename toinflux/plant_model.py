@@ -648,6 +648,11 @@ def _rungs(model, stages, driven, evidence, error_of):
     A rung declared below another and measured above it, or the other way about, is marked
     ``order_differs`` - the ladder's order is wrong as well as its spacing.
 
+    **Two rungs whose rates are within two standard errors of each other** are listed in each
+    other's ``indistinguishable_from``, by position in ``output.stages`` counted from 0: the history cannot tell
+    them apart, so a ladder giving them different levels rests on nothing the fit measured, and
+    neither counts as out of order against the other.
+
     Args:
         model (PlantModel): the fitted model
         stages (list): ``output.stages``, in declared order
@@ -657,8 +662,9 @@ def _rungs(model, stages, driven, evidence, error_of):
             of coefficients
 
     Returns:
-        list: one entry per stage in declared order: ``level`` and ``rate``, and either
-        ``suggested_level`` and ``order_differs`` or ``no_suggestion`` saying why not
+        list: one entry per stage in declared order: ``level`` and ``rate``, either
+        ``suggested_level`` and ``order_differs`` or ``no_suggestion`` saying why not, and
+        ``indistinguishable_from`` where the fit cannot tell it from another
     """
     outputs = [stage_outputs(stage, driven) for stage in stages]
     rates = [sum(model.devices[d] * v for d, v in out.items()) for out in outputs]
@@ -699,14 +705,56 @@ def _rungs(model, stages, driven, evidence, error_of):
             share = (rates[i] - rates[bottom]) / (rates[top] - rates[bottom])
             suggested[i] = levels[bottom] + share * (levels[top] - levels[bottom])
             entry["suggested_level"] = _sig(suggested[i])
+    _mark_order(entries, levels, suggested, _indistinguishable(outputs, rates, error_of))
+    return entries
+
+
+def _mark_order(entries, levels, suggested, same):
+    """Add ``indistinguishable_from``, and ``order_differs`` to each rung given a suggestion.
+
+    Args:
+        entries (list): the rungs' report entries, changed in place
+        levels (list): each rung's declared level
+        suggested (list): each rung's suggested level, or None
+        same (list): for each rung, the rungs the fit cannot tell it from
+    """
     for i, entry in enumerate(entries):
+        if same[i]:
+            entry["indistinguishable_from"] = sorted(same[i])
         if suggested[i] is None:
             continue
+        # Two rungs the fit cannot tell apart have no measured order, so neither is out of it.
         entry["order_differs"] = any(
-            suggested[j] is not None and (levels[j] - levels[i]) * (suggested[j] - suggested[i]) < 0
-            for j in range(len(stages))
+            suggested[j] is not None
+            and j not in same[i]
+            and (levels[j] - levels[i]) * (suggested[j] - suggested[i]) < 0
+            for j in range(len(entries))
         )
-    return entries
+
+
+def _indistinguishable(outputs, rates, error_of):
+    """Return, for each rung, the rungs whose rates are within two standard errors of its own.
+
+    Args:
+        outputs (list): each rung's device outputs
+        rates (list): each rung's rate
+        error_of (callable): device name -> weight, to the standard error of that weighted sum
+            of coefficients
+
+    Returns:
+        list: one set of rung positions per rung
+    """
+    same = [set() for _ in outputs]
+    for i in range(len(outputs)):
+        for j in range(i + 1, len(outputs)):
+            weights = {
+                d: outputs[i].get(d, 0.0) - outputs[j].get(d, 0.0) for d in outputs[i].keys() | outputs[j].keys()
+            }
+            # Identical outputs are the same rung by construction, not a finding about the fit.
+            if any(weights.values()) and abs(rates[i] - rates[j]) <= 2.0 * error_of(weights):
+                same[i].add(j)
+                same[j].add(i)
+    return same
 
 
 def _without(terms, index, fitting, holdout):
