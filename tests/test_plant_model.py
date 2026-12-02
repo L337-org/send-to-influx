@@ -160,11 +160,47 @@ class TestTheParametersRoundTrip:
         with pytest.raises(ToolParamError, match="model_self"):
             PlantModel.from_parameters({CONSTANT: 0, SELF: value}, [], [])
 
-    def test_step_is_the_rate_over_the_step(self):
+    def test_step_solves_the_rate_over_the_step(self):
+        """rate = 1 - 0.5*10 + 2*0.5 + 0.25*4 = -2 per hour at 10, zero at 6: the reading relaxes
+        toward 6 with a two-hour time constant, so half an hour later it is 6 + 4 * exp(-0.25)."""
         model = PlantModel(constant=1.0, self_rate=-0.5, devices={"heater": 2.0}, inputs={"outside": 0.25})
-        # rate = 1 - 0.5*10 + 2*0.5 + 0.25*4 = -2 per hour, so -1 over half an hour.
         assert model.rate(10.0, {"heater": 0.5}, {"outside": 4.0}) == pytest.approx(-2.0)
-        assert model.step(10.0, {"heater": 0.5}, {"outside": 4.0}, 1800) == pytest.approx(9.0)
+        assert model.step(10.0, {"heater": 0.5}, {"outside": 4.0}, 1800) == pytest.approx(6.0 + 4.0 * math.exp(-0.25))
+
+    def test_a_step_long_beside_the_time_constant_settles_rather_than_overshooting(self):
+        """A straight-line step of three time constants would take 10 to -2 and swing back; the
+        exact one approaches 6 from above and never passes it."""
+        model = PlantModel(constant=1.0, self_rate=-0.5, devices={"heater": 2.0}, inputs={"outside": 0.25})
+        readings = [10.0]
+        for _ in range(5):
+            readings.append(model.step(readings[-1], {"heater": 0.5}, {"outside": 4.0}, 6 * 3600))
+        assert all(6.0 < later < earlier for earlier, later in zip(readings, readings[1:]))
+
+    @pytest.mark.parametrize("self_rate", [-0.1, -0.5, -0.9, -2.0])
+    @pytest.mark.parametrize("minutes", [5, 15, 60, 180, 600])
+    def test_any_step_moves_toward_where_the_rate_is_zero_without_passing_it(self, self_rate, minutes):
+        """Whatever the step's length beside the time constant, from either side."""
+        model = PlantModel(constant=1.0, self_rate=self_rate, devices={"heater": 2.0}, inputs={})
+        settled = -(1.0 + 2.0 * 0.5) / self_rate
+        for start in (settled + 10.0, settled - 10.0):
+            readings = [start]
+            for _ in range(6):
+                readings.append(model.step(readings[-1], {"heater": 0.5}, {}, minutes * 60))
+            gaps = [abs(reading - settled) for reading in readings]
+            assert all(later <= earlier for earlier, later in zip(gaps, gaps[1:]))
+            assert all((reading - settled) * (start - settled) >= 0 for reading in readings)
+
+    def test_a_short_step_is_the_rate_over_the_step(self):
+        model = PlantModel(constant=1.0, self_rate=-0.5, devices={"heater": 2.0}, inputs={"outside": 0.25})
+        change = model.step(10.0, {"heater": 0.5}, {"outside": 4.0}, 1.0) - 10.0
+        assert change == pytest.approx(-2.0 / 3600, rel=1e-3)
+
+    @pytest.mark.parametrize("self_rate", [0.0, 0.5])
+    def test_a_plant_that_does_not_settle_is_stepped_too(self, self_rate):
+        model = PlantModel(constant=1.0, self_rate=self_rate, devices={}, inputs={})
+        expected = 10.0 + 3600 / 3600 if self_rate == 0.0 else (10.0 + 2.0) * math.exp(0.5) - 2.0
+        assert model.step(10.0, {}, {}, 3600) == pytest.approx(expected)
+        assert model.step(10.0, {}, {}, 3600 * 10_000) == (math.inf if self_rate else pytest.approx(10_010.0))
 
 
 class TestRecoveringKnownValues:
@@ -245,6 +281,86 @@ class TestRecoveringKnownValues:
         rungs = fit(samples, ["far", "near"], [], stages=stages)["rungs"]
         assert [rung["level"] for rung in rungs] == [0, 500, 1000]
         assert [rung["rate"] for rung in rungs] == pytest.approx([0.0, 1.0, 3.0], rel=TOLERANCE, abs=0.01)
+
+    def test_each_rung_suggests_the_level_its_rate_implies(self):
+        """Far adds 1 and near 2 to the rate, so a third of the heat is at the 500 rung: the
+        lowest and highest keep their levels and the middle one is suggested at a third."""
+        rungs = self._fit_far_and_near({"far": 1.0, "near": 2.0}, [(0, {}), (500, {"far"}), (1000, {"far", "near"})])
+        assert [rung["suggested_level"] for rung in rungs] == pytest.approx([0, 1000 / 3, 1000], rel=0.02, abs=5)
+        assert [rung["order_differs"] for rung in rungs] == [False, False, False]
+
+    def test_a_ladder_in_the_wrong_order_is_marked(self):
+        """Near, declared above far, warms half as fast: both are marked, and the suggestions
+        put them the other way round."""
+        rungs = self._fit_far_and_near(
+            {"far": 2.0, "near": 1.0}, [(0, {}), (500, {"far"}), (750, {"near"}), (1000, {"far", "near"})]
+        )
+        far, near = rungs[1], rungs[2]
+        assert far["suggested_level"] > near["suggested_level"]
+        assert far["order_differs"] and near["order_differs"]
+        assert not rungs[0]["order_differs"] and not rungs[3]["order_differs"]
+
+    def test_of_two_lowest_rungs_the_earliest_declared_keeps_its_level(self):
+        """It is the one a level command lands on, so it is the end the scale is pinned to."""
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 1.0}, [(0, {}), (0, {"near"}), (1000, {"far", "near"})])
+        assert rungs[0]["suggested_level"] == 0
+        assert rungs[1]["suggested_level"] == pytest.approx(1000 / 3, rel=0.02)
+
+    def test_of_two_highest_rungs_the_earliest_declared_keeps_its_level(self):
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 1.0}, [(0, {}), (1000, {"far"}), (1000, {"far", "near"})])
+        assert rungs[1]["suggested_level"] == 1000
+        assert rungs[2]["suggested_level"] == pytest.approx(1500, rel=0.02)
+
+    def test_a_cooling_plant_maps_its_falling_rates_the_same_way(self):
+        rungs = self._fit_far_and_near({"far": -1.0, "near": -2.0}, [(0, {}), (500, {"far"}), (1000, {"far", "near"})])
+        assert [rung["suggested_level"] for rung in rungs] == pytest.approx([0, 1000 / 3, 1000], rel=0.02, abs=5)
+
+    def test_a_rung_whose_device_has_no_evidence_gets_no_suggestion(self):
+        """Near does nothing, so nothing can be said about a rung that has only near on; the
+        others, whose devices do have evidence, still get theirs."""
+        # Evidence is two standard errors, so a device that does nothing shows some about one fit
+        # in twenty: the seed is pinned to one where it does not, which the test checks by failing.
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 0.0}, [(0, {}), (500, {"near"}), (1000, {"far"})], seed=2)
+        assert rungs[1]["no_suggestion"] == "'near' has no evidence"
+        assert "suggested_level" not in rungs[1]
+        assert rungs[2]["suggested_level"] == 1000
+
+    def test_with_no_evidence_at_an_end_there_is_no_scale(self):
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 0.0}, [(0, {}), (500, {"far"}), (1000, {"near"})], seed=2)
+        assert all("on the lowest or highest rung has no evidence" in rung["no_suggestion"] for rung in rungs)
+
+    @pytest.mark.parametrize(
+        "stages, reason",
+        [
+            ([(500, {"far"}), (500, {"near"})], "one level"),
+            ([(0, {"far"}), (500, {"near"}), (1000, {"far"})], "within two standard errors"),
+        ],
+        ids=["one-level", "equal-ends"],
+    )
+    def test_a_ladder_with_no_scale_gets_no_suggestions(self, stages, reason):
+        rungs = self._fit_far_and_near({"far": 2.0, "near": 1.0}, stages)
+        assert all(reason in rung["no_suggestion"] for rung in rungs)
+
+    @pytest.mark.parametrize("seed", [1, 2, 3])
+    def test_ends_that_cannot_be_told_apart_give_no_scale(self, seed):
+        """Far and near add the same, so ends of far alone and near alone differ only by noise,
+        though each device has evidence: dividing by that would suggest levels anywhere."""
+        rungs = self._fit_far_and_near(
+            {"far": 1.0, "near": 1.0}, [(0, {"far"}), (500, {"far", "near"}), (1000, {"near"})], seed=seed
+        )
+        assert all("within two standard errors" in rung["no_suggestion"] for rung in rungs)
+
+    def _fit_far_and_near(self, gains, ladder, seed=1):
+        truth = PlantModel(constant=0.0, self_rate=-0.2, devices=gains, inputs={})
+        samples = simulate(
+            truth,
+            1500,
+            lambda k, reading, rng: {"far": float(rng.random() < 0.5), "near": float(rng.random() < 0.5)},
+            lambda k, rng: {},
+            seed=seed,
+        )
+        stages = [{"level": level, "set": {name: name in on for name in ("far", "near")}} for level, on in ladder]
+        return fit(samples, ["far", "near"], [], stages=stages)["rungs"]
 
     def test_a_driven_device_is_fitted_per_unit_of_its_value(self):
         truth = PlantModel(constant=0.0, self_rate=-0.3, devices={"lamp": 0.02}, inputs={})

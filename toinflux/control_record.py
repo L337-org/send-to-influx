@@ -52,6 +52,20 @@ DEVICE_TAG = "device"
 #: The tag naming a driven device's parameter, so values on different scales stay apart.
 PARAMETER_TAG = "parameter"
 
+#: The measurement a control's plan is written to, one point per step, stamped at the step's
+#: start, which is in the future. Its own measurement, never ``control``: a future-stamped point
+#: there would be the newest, and every read of the present would take it for now.
+PLAN_MEASUREMENT = "control_plan"
+
+#: The name the MCP read tools know the plans by: read-only, offered wherever the history is.
+PLAN_SOURCE = "controls_plan"
+
+#: Each input a plan reads ahead is recorded as ``input_<name>``, and where its value came from
+#: as ``from_<name>``. Two prefixes rather than a prefix and a suffix, so no two inputs' names
+#: can make the same field: with a suffix, an input ``x_from`` wrote ``input_x_from`` as well.
+INPUT_FIELD_PREFIX = "input_"
+INPUT_SOURCE_PREFIX = "from_"
+
 #: ``state`` for a cycle that ran the loop.
 ACTIVE = "active"
 
@@ -144,8 +158,8 @@ class ControlRecord(DataHandler):
         },
         "setpoint": {
             "kind": "gauge",
-            "description": "The setpoint rule as evaluated this cycle, in the same units as input. "
-            "The loop works to bring input to it.",
+            "description": "The setpoint in force this cycle, in the same units as input: the plan's where "
+            "planned is true, otherwise the pid.setpoint rule as evaluated. The loop works to bring input to it.",
         },
         "demand": {
             "kind": "gauge",
@@ -188,6 +202,33 @@ class ControlRecord(DataHandler):
             "not show here, and get_control_devices shows each device's holds and share. What was "
             "commanded, not confirmed; the device's own source shows whether it switched.",
         },
+        "planned": {
+            "kind": "state",
+            "description": "Whether the setpoint in force this cycle came from the control's plan (true) or its "
+            "pid.setpoint rule (false), where it has a plan section. False while the plan cannot be made - for "
+            "example no usable model, no stored forecast, a rule failing ahead, or planning not finishing in time - "
+            "and the log says why. "
+            "Absent for a control with no plan.",
+        },
+        "predicted": {
+            "kind": "gauge",
+            "description": "The reading the plan expects at the next cycle, in input's units, and the setpoint "
+            "the PID chases this cycle.",
+        },
+        "rule_setpoint": {
+            "kind": "gauge",
+            "description": "What the pid.setpoint rule gave this cycle, in input's units, written only where "
+            "planned is true and so setpoint is the plan's: compare the two to see where the plan departed "
+            "from the rule. Whether that helped is in input against the plan's limits and in what the "
+            "devices cost.",
+        },
+        "prediction_error": {
+            "kind": "gauge",
+            "description": "How far the model missed: this cycle's input minus what the model expected it to "
+            "be, stepped from the last cycle's input and inputs with what the devices were actually told to "
+            "do over the window. The model's error alone, whatever the plan chose. Drifting one way means "
+            "the model needs refitting. Written for a control with a plan and a model, planned or not.",
+        },
         "state": {
             "kind": "state",
             "description": "Whether the loop ran: 'active' where it did this cycle, 'fail_safe' where the "
@@ -212,7 +253,7 @@ class ControlRecord(DataHandler):
         super().__init__(RECORD_SOURCE, settings_file=settings_file, instance=instance)
         self._unwritable: set = set()
 
-    def write(self, state, terms=None, delivered=None, timestamp=None) -> None:
+    def write(self, state, terms=None, delivered=None, timestamp=None, plan=None) -> None:
         """Hand one cycle's point to the writer, which commits it and sends it.
 
         Returns without waiting on InfluxDB and never raises for an outage: the point is
@@ -224,12 +265,17 @@ class ControlRecord(DataHandler):
             terms (StepTerms or None): the step's terms, for an active point
             delivered (float or None): the level the window's plan delivers, for an active point
             timestamp (int or None): the cycle's own time, in epoch seconds
+            plan (dict or None): ``planned``, and where there was a plan ``predicted`` and
+                ``rule_setpoint`` (where the rule could be evaluated), and where the last cycle
+                predicted this one, ``prediction_error``; None for a control without a plan
         """
         fields = {}
         if terms is not None:
             fields.update({name: float(getattr(terms, name)) for name in TERM_FIELDS})
             if delivered is not None:
                 fields["delivered"] = float(delivered)
+            for name, value in (plan or {}).items():
+                fields[name] = value if isinstance(value, bool) else float(value)
         fields["state"] = state
         # The control's name is the tag. Names are refused at the store if they could not be
         # one, so the escape cannot raise here.
@@ -277,6 +323,184 @@ class ControlRecord(DataHandler):
             fields["held"] = device in held
             self.influx_header = header + " "
             self.send_data(fields, timestamp=timestamp)
+
+    def write_plan(self, outlook, inputs) -> None:
+        """Hand a plan's steps to the writer, one point each, stamped at each step's start.
+
+        **A rewrite keeps any field the new point leaves out**, as InfluxDB merges a point into
+        one at the same series and time, so what the plan always has is always written; a limit
+        or an input the document stops having survives at the slots already written, until they
+        pass out of the horizon.
+
+        **Only the steps that start on a boundary.** The first step runs from now to the first
+        boundary, so its start moves with every cycle; the rest land on the same timestamps as
+        the last cycle's plan and overwrite it, so the measurement grows by a step's worth, not
+        a plan's worth, per step length. A past slot holds the last plan made for it.
+
+        Args:
+            outlook (Outlook): the plan and what it was made from
+            inputs (collections.abc.Iterable): the inputs the plan read ahead, whose values and
+                sources each point records as ``input_<name>`` and ``from_<name>``; each
+                is an identifier, because a rule or the model reads it
+        """
+        control = escape_key_or_tag_value(self.instance)
+        self.influx_header = f"{PLAN_MEASUREMENT},{RECORD_TAG}={control} "
+        steps = outlook.plan.steps
+        for index in range(1, len(steps)):
+            planned, before = steps[index], steps[index - 1]
+            step = planned.step
+            fields = {
+                "reading": float(before.reading),
+                # At the reading the step starts from, which is the price it was costed at where
+                # the cost reads the controlled reading and `price` alone is not.
+                "price": float(step.price_at(before.reading)),
+                "power": float(planned.option.power),
+            }
+            # Always written, -1 where the control may not act and the devices are put in their end
+            # state: a rewrite keeps any field the new point leaves out, so a rung written only where
+            # acting would survive at a slot a later plan found not acting. A step that holds runs
+            # the rung chosen before it, so it carries that rung, but the control does not act there.
+            fields["acting"] = planned.option.rung is not None and not step.holds
+            fields["rung"] = -1 if planned.option.rung is None else float(planned.option.rung)
+            # The limits the reading at this moment was held to, which are the ones the step before
+            # bound at its end, so the point shows reading and limit for the same moment.
+            for name, value in (("lower", before.step.lower), ("upper", before.step.upper)):
+                if value is not None:
+                    fields[name] = float(value)
+            # Prefixed, so an input named after one of the fields above cannot overwrite it.
+            for name in sorted(inputs):
+                origin = outlook.sources[index].get(name)
+                if origin is not None:
+                    fields[f"{INPUT_FIELD_PREFIX}{name}"] = float(outlook.values[index][name])
+                    fields[f"{INPUT_SOURCE_PREFIX}{name}"] = origin
+            self.send_data(fields, timestamp=int(step.start))
+
+
+class PlanRecord(DataHandler):
+    """Describes the controls' plans to the MCP read tools, as a source of their own.
+
+    Read-only, and built on the ``controls`` section, so it reads the database the plans were
+    written to. **Its newest points are in the future**, stamped at the time each step is for,
+    so the current-state read refuses it as it refuses a forecast; history reads work, and
+    plan against what happened is one read of this and one of ``controls``.
+
+    Attributes:
+        MCP_MEASUREMENT (str): "control_plan"
+        MCP_INSTANCE_TAG (str): "control" - which control's plan, as for the history.
+        MCP_LIVE_STATE (bool): False - nothing to read live.
+        MCP_FORECAST (bool): True - the current-state read refuses it.
+        MCP_FORECAST_KIND (str): what the refusal says it holds.
+        MCP_FORECAST_BESIDE (str): what the refusal says to compare it with.
+        MCP_DESCRIPTION (str): what this source advertises to an MCP client.
+        MCP_FIELD_METADATA (dict): every fixed field's aggregation kind and meaning.
+    """
+
+    MCP_MEASUREMENT = PLAN_MEASUREMENT
+    MCP_INSTANCE_TAG = RECORD_TAG
+    MCP_LIVE_STATE = False
+    MCP_FORECAST = True
+    MCP_FORECAST_KIND = "each control's plan, stamped at the time each step is for"
+    MCP_FORECAST_BESIDE = f"the {RECORD_SOURCE} source's input"
+    MCP_DESCRIPTION = (
+        "Each planning control's plan, one point per step at the time the step is for, rewritten every "
+        "cycle, so the newest points are in the future and a past point holds the last plan made for it. "
+        "Read it beside the controls history: reading against input shows the plan against what happened."
+    )
+    MCP_FIELD_METADATA = {
+        "reading": {
+            "kind": "gauge",
+            "description": "The reading the plan expected at the step's start, in the control's input units.",
+        },
+        "lower": {
+            "kind": "gauge",
+            "description": "The plan's lower limit on the reading at the step, where it has one.",
+        },
+        "upper": {
+            "kind": "gauge",
+            "description": "The plan's upper limit on the reading at the step, where it has one.",
+        },
+        "price": {
+            "kind": "gauge",
+            "description": "The value of plan.cost at the step: the cost of drawing one unit of power for an "
+            "hour, in the author's own unit.",
+        },
+        "power": {
+            "kind": "gauge",
+            "description": "What the planned rung, or the state the devices are left in, draws over the step, "
+            "in the unit the devices' power is given in.",
+        },
+        "acting": {
+            "kind": "state",
+            "description": "Whether the control may act at the step; false where its active period or gate "
+            "would stop it, and its devices are in their end state.",
+        },
+        "rung": {
+            "kind": "state",
+            "description": "Where the plan runs on the ladder, its stages ordered by level and counted from 0, one "
+            "per level (the earliest declared where stages share one, as a level runs only that). A "
+            "fraction is a mix of two neighbouring stages: 1.25 is a quarter of the step at the stage above 1. "
+            "Where acting is false it is -1, or the rung left in place where the devices are left unchanged.",
+        },
+    }
+
+    def __init__(self, settings_file=None):
+        """Build the reader for every control's plan.
+
+        Args:
+            settings_file (str or None): the settings path the reader was started with
+
+        Raises:
+            ConfigError: where the settings have no ``controls`` section
+        """
+        super().__init__(RECORD_SOURCE, settings_file=settings_file)
+        self.source = PLAN_SOURCE
+
+    def mcp_field_metadata(self):
+        """Describe the fixed fields, and each input field a plan has written, by its own key.
+
+        Each input a plan reads ahead is two fields named after the control's own input,
+        ``input_<name>`` and ``from_<name>``, so no static table can hold them. They are read
+        from InfluxDB, as Hue reads its device names, and described **by their exact keys**: the
+        read layer falls back to the longest ``_``-suffix match, so an input named ``price`` would
+        otherwise be described as the step's price.
+
+        **Best-effort, and never raises**, as the hook's contract requires: a failure leaves the
+        input fields undescribed, which is a smaller fault than a schema call that errors.
+
+        Returns:
+            dict: field key -> metadata
+        """
+        # Imported here: mcp_read reaches the handlers through toinflux.general, so a module-level
+        # import would be circular.
+        from toinflux.mcp_read import resolve_db, run_query
+
+        described = dict(self.MCP_FIELD_METADATA)
+        try:
+            influx_settings = self.settings["influx"]
+            db = resolve_db(self.source_settings, influx_settings)
+            # Every part is a literal: nothing from a caller or a document reaches the query.
+            series = run_query(self.session, influx_settings, db, f'SHOW FIELD KEYS FROM "{PLAN_MEASUREMENT}"')
+            keys = {row[0] for one in series for row in one.values if row and isinstance(row[0], str)}
+        except Exception as exc:  # noqa: BLE001 - the hook's contract: annotation only, never an error
+            logging.debug("Could not read the plan's input fields: %r", exc)
+            return described
+        for key in keys:
+            if key in described:
+                continue
+            if key.startswith(INPUT_SOURCE_PREFIX):
+                name = key[len(INPUT_SOURCE_PREFIX) :]
+                described[key] = {
+                    "kind": "state",
+                    "description": f"Where the value of the control's input {name!r} at the step came from: "
+                    "'clock', 'fallback', or 'forecast <N>h' (the stored forecast from that lead time).",
+                }
+            elif key.startswith(INPUT_FIELD_PREFIX):
+                name = key[len(INPUT_FIELD_PREFIX) :]
+                described[key] = {
+                    "kind": "gauge",
+                    "description": f"The value the plan used for the control's input {name!r} at the step.",
+                }
+        return described
 
 
 def log_record_destination(settings) -> None:

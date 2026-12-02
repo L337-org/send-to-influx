@@ -321,7 +321,12 @@ names the `controls` source and the control as its instance where `controls.db` 
 setting where it is not. The record is written by the control processes, not collected, so it is
 absent from `sources:` and nothing else in a control's result would lead a caller to it; reading
 it is `query_history`'s job, which already carries the field meanings, so a second reader here
-would only be a second thing to keep in step.
+would only be a second thing to keep in step. **Its `plan` is the exception**: why a plan is not
+being made reaches no record, only the service log, so the control process keeps its planner's
+last report in its own state file for this tool to read (see runtime.md). **A tool that may not
+be registered is named in a result, not a description**: `history` names `fit_control_model`
+only where `controls.db` registers it, and the fit's `apply_with` names `save_control` only
+where `controls.mcp_write` does, since a description is fixed whatever the settings.
 
 **`get_control_devices` is registered only where `controls.db` is set**, since without the
 record every call could only refuse; the refusal stays for a settings file edited after
@@ -421,6 +426,22 @@ listed as a source, its fields and their meanings discovered from what the recor
 scoped to one control, each control's latest cycle, and every panel query `suggest_dashboard_panels`
 suggests run on the server with Grafana's two macros substituted, one series per control. The unit
 tests reach none of it, because field and tag discovery need a server that answers `SHOW` queries.
+
+### So are the controls' plans
+
+`readable_sources()` adds `controls_plan` beside `controls`, under the same `controls.db`, and
+`_construct()` builds a `PlanRecord` for it (in `control_record.py`, beside the `ControlRecord`
+that writes the plans). It reads `control_plan` with `control` as its instance axis, as the history
+does. Its newest points are a plan's last steps, hours ahead, so it carries `MCP_FORECAST` and
+`register_resources()` gives it a schema resource and no state one, exactly as a forecast;
+`MCP_FORECAST_KIND` and `MCP_FORECAST_BESIDE` let the refusal say what it holds and what to compare
+it with. Which sources have no state resource is decided by that same `MCP_FORECAST`, through
+`handler_class()`, so the resource and the refusal cannot disagree. The `input_<name>` fields differ
+per control, so `mcp_field_metadata()` reads the measurement's field keys, best effort as Hue's
+does, and **describes each by its exact key**: `metadata_for()` falls back to the longest `_`
+suffix, and an input named `price` would otherwise be described as the step's price.
+`get_documentation` reads the class attribute, and lists the fixed fields only. Exercised against
+real servers in `tests/integration/test_control_plan_influxdb.py`.
 
 ### Forecasts are read the same way
 

@@ -110,7 +110,8 @@ class TestAPoint:
     def test_every_field_it_writes_is_described_to_readers(self, record, influx):
         """An agent tuning the loop reads the meanings from here; a field written with none
         would reach it as a bare name."""
-        record.write(ACTIVE, TERMS, delivered=750.0, timestamp=1700000000)
+        plan = {"planned": True, "predicted": 9.5, "rule_setpoint": 8.0, "prediction_error": -0.1}
+        record.write(ACTIVE, TERMS, delivered=750.0, timestamp=1700000000, plan=plan)
         _series, fields, _stamp = _written(influx)[0].rsplit(" ", 2)
         written = {pair.split("=", 1)[0] for pair in fields.split(",")}
         assert written == set(ControlRecord.MCP_FIELD_METADATA)
@@ -180,3 +181,158 @@ class TestSayingWhereItGoes:
         with caplog.at_level(logging.INFO):
             log_record_destination({"influx": V1, "controls": {"db": "control_db"}})
         assert "'control_db'" in caplog.text
+
+
+class TestThePlanSource:
+    """The read-only source the MCP tools read the plans through."""
+
+    def test_it_reads_the_plan_measurement_by_control(self):
+        from toinflux.control_record import PLAN_MEASUREMENT, PlanRecord, RECORD_TAG
+
+        assert (PlanRecord.MCP_MEASUREMENT, PlanRecord.MCP_INSTANCE_TAG) == (PLAN_MEASUREMENT, RECORD_TAG)
+        assert PlanRecord.MCP_FORECAST is True and PlanRecord.MCP_LIVE_STATE is False
+
+    @staticmethod
+    def _described(monkeypatch, keys=None, failure=None):
+        """Return the plan source's metadata where InfluxDB holds these field keys, or fails."""
+        from types import SimpleNamespace
+
+        from toinflux import mcp_read
+        from toinflux.control_record import PlanRecord
+
+        def query(session, influx_settings, db, text):
+            if failure is not None:
+                raise failure
+            assert text == 'SHOW FIELD KEYS FROM "control_plan"'
+            return [SimpleNamespace(values=[[key, "string" if key.startswith("from_") else "float"] for key in keys])]
+
+        monkeypatch.setattr(mcp_read, "run_query", query)
+        monkeypatch.setattr(mcp_read, "resolve_db", lambda section, influx: "control_db")
+        record = PlanRecord.__new__(PlanRecord)
+        record.settings, record.source_settings, record.session = {"influx": {}}, {}, None
+        return record.mcp_field_metadata()
+
+    def test_each_input_field_is_described_by_its_own_key(self, monkeypatch):
+        """Resolved as the read tools resolve a field: an exact key first, then the longest
+        `_` suffix. An input named `price` must not read as the step's price."""
+        from toinflux.mcp_read import metadata_for
+
+        keys = ["reading", "price", "input_outside", "from_outside", "input_price", "from_price"]
+        described = self._described(monkeypatch, keys)
+        assert "'outside'" in metadata_for(described, "input_outside")["description"]
+        assert metadata_for(described, "from_outside")["kind"] == "state"
+        assert "'price'" in metadata_for(described, "input_price")["description"]
+        assert "plan.cost" in metadata_for(described, "price")["description"]
+
+    def test_inputs_x_and_x_from_are_told_apart(self, monkeypatch):
+        described = self._described(monkeypatch, ["input_x", "from_x", "input_x_from", "from_x_from"])
+        assert described["input_x_from"]["kind"] == "gauge" and "'x_from'" in described["input_x_from"]["description"]
+        assert described["from_x"]["kind"] == "state" and "'x'" in described["from_x"]["description"]
+
+    def test_a_failed_read_leaves_the_fixed_fields_and_raises_nothing(self, monkeypatch):
+        from toinflux.control_record import PlanRecord
+
+        described = self._described(monkeypatch, failure=OSError("connection refused"))
+        assert described == PlanRecord.MCP_FIELD_METADATA
+
+
+def _plan_fields(influx):
+    """Return each control_plan point's fields, values as written, in the order written.
+
+    Args:
+        influx (StubInflux): the database written to
+
+    Returns:
+        list: one dict per point
+    """
+    points = []
+    for body in _written(influx):
+        for line in body.splitlines():
+            if line.startswith("control_plan,"):
+                _series, fields, _stamp = line.rsplit(" ", 2)
+                points.append(dict(pair.split("=", 1) for pair in fields.split(",")))
+    return points
+
+
+class TestThePlanAsWritten:
+    @staticmethod
+    def _outlook(names):
+        from toinflux.lookahead import Outlook
+        from toinflux.plant_model import PlantModel
+        from toinflux.planner import Option, Step, make_plan
+
+        model = PlantModel(constant=0.0, self_rate=-1.0, devices={"heater": 10.0}, inputs={})
+        options = (Option(0, {"heater": 0.0}, 0.0), Option(1, {"heater": 1.0}, 2.0))
+        steps = [Step(1700000100.0 + index * 900.0, 900.0, {}, 5.0, None, 1.0, options) for index in range(3)]
+        sources = tuple({name: "fallback" for name in names} for _ in steps)
+        values = tuple({name: float(index) for index, name in enumerate(names)} for _ in steps)
+        return Outlook(plan=make_plan(model, 4.0, steps), sources=sources, values=values, horizon=1700002800.0)
+
+    def test_the_reading_at_a_step_is_the_one_expected_at_its_start(self, record, influx):
+        """The reading predicted at the step's start, which is the previous step's end, so the plan
+        lines up with what happened at the same time."""
+        outlook = self._outlook([])
+        record.write_plan(outlook, [])
+        readings = [float(fields["reading"]) for fields in _plan_fields(influx)]
+        assert readings == pytest.approx([planned.reading for planned in outlook.plan.steps[:-1]])
+
+    def test_a_step_that_holds_is_not_acting_and_shows_the_rung_left_in_place(self, record, influx):
+        from toinflux.planner import Step
+
+        outlook = self._outlook([])
+        held = outlook.plan.steps[2]
+        steps = outlook.plan.steps[:2] + (
+            type(held)(**{**vars(held), "step": Step(**{**vars(held.step), "holds": True})}),
+        )
+        record.write_plan(type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, steps)}), [])
+        last = _plan_fields(influx)[-1]
+        assert last["acting"] == "false"
+        assert float(last["rung"]) == float(held.option.rung)
+
+    def test_a_mix_is_written_as_its_fractional_rung(self, record, influx):
+        from toinflux.planner import Option
+
+        outlook = self._outlook([])
+        steps = list(outlook.plan.steps)
+        mixed = Option(0.5, {"heater": 0.5}, 1.0)
+        steps[1] = type(steps[1])(**{**vars(steps[1]), "option": mixed})
+        record.write_plan(
+            type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, tuple(steps))}), []
+        )
+        assert float(_plan_fields(influx)[0]["rung"]) == 0.5
+
+    def test_a_cost_on_the_reading_is_recorded_at_the_reading_the_step_starts_from(self, record, influx):
+        """Such a step's `price` is a placeholder and its `pricing` the real cost, so recording
+        `price` would write 0 for every step."""
+        from toinflux.planner import Step
+
+        outlook = self._outlook([])
+        steps = tuple(
+            type(planned)(
+                **{**vars(planned), "step": Step(**{**vars(planned.step), "price": 0.0, "pricing": lambda r: 2.0 * r})}
+            )
+            for planned in outlook.plan.steps
+        )
+        record.write_plan(type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, steps)}), [])
+        prices = [float(fields["price"]) for fields in _plan_fields(influx)]
+        assert prices == pytest.approx([2.0 * planned.reading for planned in outlook.plan.steps[:-1]])
+
+    def test_each_point_carries_the_limits_its_reading_was_held_to(self, record, influx):
+        """A step's limits bind on its end reading, which is the next point's reading, so each point
+        carries the limits of the step before it: reading and limit for the same moment."""
+        from toinflux.planner import Step
+
+        outlook = self._outlook([])
+        steps = tuple(
+            type(planned)(**{**vars(planned), "step": Step(**{**vars(planned.step), "lower": float(index)})})
+            for index, planned in enumerate(outlook.plan.steps)
+        )
+        record.write_plan(type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, steps)}), [])
+        lowers = [float(fields["lower"]) for fields in _plan_fields(influx)]
+        assert lowers == [float(index) for index in range(len(steps) - 1)]
+
+    def test_inputs_named_x_and_x_from_each_keep_their_own_fields(self, record, influx):
+        record.write_plan(self._outlook(["x", "x_from"]), ["x", "x_from"])
+        fields = _plan_fields(influx)[0]
+        assert (fields["input_x"], fields["input_x_from"]) == ("0.0", "1.0")
+        assert fields["from_x"] == fields["from_x_from"] == '"fallback"'

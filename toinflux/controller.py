@@ -42,7 +42,8 @@ class StepTerms:
 
     Attributes:
         input (float): the evaluated input rule
-        setpoint (float): the evaluated setpoint rule
+        setpoint (float): the setpoint in force: the plan's where one set it, otherwise the
+            evaluated setpoint rule
         demand (float): what the PID asked for, on the ladder's level scale
         p (float): the proportional term's contribution to the demand
         i (float): the integral, which is the integral term's contribution
@@ -86,6 +87,42 @@ _LOOP_IRRELEVANT_KEYS = frozenset({"name", "enabled", "timezone", "enable_when",
 #: binding or that value from the digest entirely, which is the opposite of what the exclusion
 #: is for. A control's own names share a namespace with nothing.
 _LOOP_IRRELEVANT_AT = (("inputs", "max_age"), ("inputs", "fallback"), ("devices", "min_transition_seconds"))
+
+
+def _with_text_keys(value):
+    """Return a value with every mapping's keys as text, so a digest can sort them.
+
+    A ``power`` table may key its points by number or by text that reads as one, and YAML gives
+    either (``1e3`` loads as text), so one table can hold both; ``json.dumps(sort_keys=True)``
+    cannot order an int beside a str and raised, stopping a valid control at every start.
+
+    Args:
+        value (object): part of a control document
+
+    Returns:
+        object: the same, with ``str()`` of every key
+    """
+    if isinstance(value, dict):
+        return {str(key): _with_text_keys(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_with_text_keys(item) for item in value]
+    return value
+
+
+def document_digest(document):
+    """Return a short digest of a whole control document.
+
+    Unlike :attr:`Controller.fingerprint`, nothing is left out: it answers "is this still the
+    document that was running", for a report a control wrote about itself.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        str: a short digest, stable across processes and Python versions
+    """
+    material = json.dumps(_with_text_keys(document), sort_keys=True, default=str)
+    return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
 def _loop_material(document):
@@ -163,15 +200,14 @@ class Controller:
         #: the loop can record them without this module knowing anything is recorded.
         self.last_step: "StepTerms | None" = None
         names = rule_names(document)
-        # The slots evaluated after the setpoint may read it - see `CONTROL_RULE_SLOTS`.
-        after_setpoint = names + (SETPOINT_NAME,)
+        # Only the starting output may read the setpoint - see `CONTROL_RULE_SLOTS`.
         tunings = document.get("pid") or {}
         self._setpoint_rule = _rule(tunings.get("setpoint"), names, "pid.setpoint")
         self._input_rule = _rule(tunings.get("input"), names, "pid.input")
         self._starting_rule = _rule(
-            tunings.get("starting_output"), after_setpoint, "pid.starting_output", optional=True
+            tunings.get("starting_output"), names + (SETPOINT_NAME,), "pid.starting_output", optional=True
         )
-        self._max_level_rule = _rule(output.get("max_level"), after_setpoint, "output.max_level", optional=True)
+        self._max_level_rule = _rule(output.get("max_level"), names, "output.max_level", optional=True)
         #: Whether the next step must decide what the integral starts from, because nothing
         #: was carried into it: true for a new controller, and after a hold too long to resume.
         self._start_pending = True
@@ -202,7 +238,41 @@ class Controller:
             time_fn=time_fn,
         )
 
-    def step(self, bindings, dt=None, frozen=frozenset(), states=None):
+    @property
+    def setpoint_rule(self):
+        """Return the parsed ``pid.setpoint`` rule, which a planned cycle records beside its own setpoint.
+
+        Returns:
+            Rule: the rule
+        """
+        return self._setpoint_rule
+
+    @property
+    def max_level_rule(self):
+        """Return the parsed ``output.max_level`` rule, or None, for a planner applying it ahead.
+
+        Returns:
+            Rule or None: the rule
+        """
+        return self._max_level_rule
+
+    def reading(self, bindings):
+        """Return the controlled reading, ``pid.input`` evaluated with this cycle's bindings.
+
+        For a caller that needs it before stepping, such as a planner planning from it.
+
+        Args:
+            bindings (dict): name -> value for every input and parameter the rules read
+
+        Returns:
+            float: the reading
+
+        Raises:
+            RuleEvaluationError: where it could not be evaluated, or is not a finite number
+        """
+        return finite(self._input_rule.evaluate(bindings), "pid.input")
+
+    def step(self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None, level=None):
         """Run one cycle and return how the window should be spent.
 
         Args:
@@ -213,6 +283,12 @@ class Controller:
                 the window may only use rungs that leave them where they are
             states (dict or None): device name to the state it is currently in, which is what
                 "leave them where they are" is measured against
+            setpoint (float or None): the setpoint a plan set, used in place of ``pid.setpoint``;
+                None to evaluate the rule
+            level (float or None): the level a plan commands for this window in place of the
+                PID's demand, where the devices are about to be left as they are; None to
+                follow the PID. The PID is still stepped, so its terms are recorded and it
+                resumes from where it was.
 
         Returns:
             tuple: Dwell, filling one cycle window
@@ -228,7 +304,7 @@ class Controller:
         # boundary. In production dt is measured from the clock, so an unusable one means the
         # clock moved oddly: this cycle, not this control, is what has failed.
         if dt is not None:
-            _finite(dt, "the interval since the last cycle")
+            finite(dt, "the interval since the last cycle")
             if dt <= 0:
                 raise RuleEvaluationError(f"the interval since the last cycle came out as {dt!r} seconds")
         # Everything else is evaluated and checked before the PID is touched at all, because one
@@ -236,19 +312,22 @@ class Controller:
         # integral, the integral is nan from then on, and every later cycle returns nan
         # however good the data becomes. A control that fails safe for ever after one bad
         # rule evaluation is worse than one that skips a cycle.
-        setpoint = _finite(self._setpoint_rule.evaluate(bindings), "pid.setpoint")
-        process_variable = _finite(self._input_rule.evaluate(bindings), "pid.input")
-        # The setpoint as a name, for the slots evaluated after it. Its value rather than its
-        # text, so a rule reading it cannot drift from the setpoint actually in force.
+        if setpoint is None:
+            setpoint = finite(self._setpoint_rule.evaluate(bindings), "pid.setpoint")
+        else:
+            setpoint = finite(setpoint, "the planned setpoint")
+        process_variable = finite(self._input_rule.evaluate(bindings), "pid.input")
+        # The setpoint as a name, for the starting output. Its value rather than its text, so a
+        # rule reading it cannot drift from the setpoint actually in force.
         later = {**bindings, SETPOINT_NAME: setpoint}
         starting = None
         if self._start_pending and self._starting_rule is not None:
-            starting = _finite(self._starting_rule.evaluate(later), "pid.starting_output")
+            starting = finite(self._starting_rule.evaluate(later), "pid.starting_output")
         self.started_now = False
         ladder = self.ladder
         limits = None
         if self._max_level_rule is not None:
-            cap = self._max_level_rule.evaluate(later)
+            cap = self._max_level_rule.evaluate(bindings)
             ladder = cap_ladder(self.ladder, cap)
             limits = (ladder[0].level, ladder[-1].level)
         # After the cap and deliberately *not* reflected in `limits` above. A cap is a
@@ -281,7 +360,10 @@ class Controller:
                 "the controller was stepped while it was held, so it has no demand to give - "
                 "call resume() before step() after a hold or a resume_from()"
             )
-        plan = plan_window(ladder, demand, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
+        # A planned level goes through the same window as a demand, so a cap or a device held by
+        # its minimum constrains it exactly as it would the PID.
+        commanded = demand if level is None else finite(level, "the planned level")
+        plan = plan_window(ladder, commanded, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
         # After the plan, so a step that raised leaves the previous terms rather than terms for
         # a demand nothing acted on.
         self.last_step = StepTerms(
@@ -301,11 +383,12 @@ class Controller:
         # to one that was met until you can see which rung was chosen.
         if logging.getLogger().isEnabledFor(logging.DEBUG):
             logging.debug(
-                "input=%.3f setpoint=%.3f demand=%.1f (p=%.1f i=%.1f d=%.1f) plan=%s%s",
+                "input=%.3f setpoint=%.3f demand=%.1f (p=%.1f i=%.1f d=%.1f)%s plan=%s%s",
                 process_variable,
                 setpoint,
                 demand,
                 *self.pid.components,
+                "" if level is None else f" planned level={level:g}",
                 ", ".join(f"level {dwell.stage.level:g} for {dwell.seconds:.0f}s" for dwell in plan),
                 f", held={render_values(sorted(frozen))}" if frozen else "",
             )
@@ -398,7 +481,7 @@ class Controller:
         Returns:
             str: a short digest, stable across processes and Python versions
         """
-        material = json.dumps(_loop_material(self._document), sort_keys=True, default=str)
+        material = json.dumps(_with_text_keys(_loop_material(self._document)), sort_keys=True, default=str)
         # sha256 rather than hash(): the built-in is salted per process, so a fingerprint
         # written by one control would never match the one that read it back.
         return hashlib.sha256(material.encode()).hexdigest()[:16]
@@ -604,7 +687,7 @@ class Controller:
         return float(integral) if isinstance(integral, (int, float)) and math.isfinite(integral) else None
 
 
-def _finite(value, where):
+def finite(value, where):
     """Return a rule's value, refusing one the PID cannot survive.
 
     The rule language produces non-finite numbers from finite inputs - ``1e400`` is inf and

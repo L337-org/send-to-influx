@@ -2409,6 +2409,17 @@ def test_resolve_schema_closes_the_session_when_schema_building_fails():
     handler.session.close.assert_called_once()
 
 
+class TestAPlanHasNoCurrentState:
+    """A plan's newest points are its last steps, hours ahead; like a forecast, it has no present."""
+
+    def test_current_state_is_refused_naming_query_history(self, installation):
+        installation.set_settings("controls", db="control_db")
+        with pytest.raises(ToolParamError) as raised:
+            current_state_result("controls_plan", installation.settings, installation.settings_file)
+        assert "holds each control's plan" in str(raised.value)
+        assert "query_history" in str(raised.value)
+
+
 class TestAForecastHasNoCurrentState:
     """The newest point of a forecast is a day or more ahead; reporting it as the present
     would be a wrong answer given with confidence."""

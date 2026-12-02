@@ -13,6 +13,7 @@ __license__ = "MIT"
 import datetime
 import unittest.mock
 import logging
+import math
 import os
 import selectors
 import signal
@@ -27,6 +28,8 @@ from tests.harness import faults, invariants
 from tests.harness.installation import conservatory, record_command
 from toinflux.controls import device_identity
 from toinflux.control_process import ControlProcess, command_devices, gather, heartbeat_writer, run_control
+from toinflux.controller import document_digest
+from toinflux.transitions import TransitionLog
 from toinflux.exceptions import ConfigError, SourceConnectionError, ToolParamError
 from toinflux.general import known_sources
 from toinflux.rules import RuleEvaluationError, parse_rule
@@ -934,20 +937,38 @@ class TestWhatRunControlAssertsBeforeItsFirstCycle:
         assert commands, "the control commanded nothing at all"
         return commands[0].state.get("on"), commands[-1].state.get("on")
 
-    # A window that is closed for all but six hours of the night, so "now" is outside it
-    # whenever this suite runs in daylight - and inside it whenever it does not, which is why
-    # the test below picks its own window rather than trusting the clock.
-    ALL_DAY = {"from": "00:00", "to": "23:59", "end_state": "unenergised"}
-    NEVER = {"from": "23:58", "to": "23:59", "end_state": "unenergised"}
+    @staticmethod
+    def _window(starts_in_hours, ends_in_hours):
+        """Return an active period placed relative to now in the control's zone.
+
+        Fixed windows such as 00:00-23:59 are outside "now" for the minute either side of
+        midnight, so a suite run then failed. A window built around the moment the test runs
+        holds whatever the clock says, and one that wraps midnight is a valid window.
+
+        Args:
+            starts_in_hours (int): hours from now to the window's start, negative for past
+            ends_in_hours (int): hours from now to its end
+
+        Returns:
+            dict: the active_period
+        """
+        from zoneinfo import ZoneInfo
+
+        now = datetime.datetime.now(ZoneInfo("Europe/London"))
+
+        def at(hours):
+            return (now + datetime.timedelta(hours=hours)).strftime("%H:%M")
+
+        return {"from": at(starts_in_hours), "to": at(ends_in_hours), "end_state": "unenergised"}
 
     def test_outside_its_window_it_starts_in_the_end_state(self, state_directory, bridge):
         """The defect: a pump with `safe_state: energised` restarted outside its window used
         to run in its failure state through normal scheduled downtime."""
-        first, _last = self._first_and_last(state_directory, "energised", self.NEVER)
+        first, _last = self._first_and_last(state_directory, "energised", self._window(2, 4))
         assert first is False, "it started in its safe state rather than its end state"
 
     def test_inside_its_window_it_starts_in_the_safe_state(self, state_directory, bridge):
-        first, _last = self._first_and_last(state_directory, "energised", self.ALL_DAY)
+        first, _last = self._first_and_last(state_directory, "energised", self._window(-2, 2))
         assert first is True, "it started in its end state while inside its window"
 
     def test_with_no_window_the_safe_state_is_the_only_answer(self, state_directory, bridge):
@@ -957,7 +978,7 @@ class TestWhatRunControlAssertsBeforeItsFirstCycle:
     def test_and_the_exit_half_still_applies_the_safe_state(self, state_directory, bridge):
         """Whatever the clock said on the way in. A process that is ending leaves nothing
         supervising the devices, which is what a safe state is for."""
-        first, last = self._first_and_last(state_directory, "energised", self.NEVER)
+        first, last = self._first_and_last(state_directory, "energised", self._window(2, 4))
         assert (first, last) == (False, True)
 
 
@@ -2086,3 +2107,512 @@ class TestAFieldNeverWritten:
             process.close()
         assert "NeverWrittenError" in caplog.text and "'solar_surplas' has never been written" in caplog.text
         assert bridge.energised() == {"far": False, "near": False}
+
+
+def _planning(**plan):
+    """Return the example conservatory with a plan, a model and each heater's draw.
+
+    No active period, so every cycle is one the plan runs in; no input read ahead, so nothing
+    needs a forecast and `horizon_hours` bounds the plan. The model holds a room losing heat
+    toward zero with a time constant of an hour, each heater able to lift it ten degrees.
+
+    Args:
+        **plan: keys to set in the plan section
+
+    Returns:
+        dict: the document
+    """
+    document = conservatory()
+    document.pop("active_period")
+    document["parameters"].update(
+        {"model_constant": 0.0, "model_self": -1.0, "model_device_far": 10.0, "model_device_near": 10.0}
+    )
+    document["devices"]["far"]["power"] = 1.0
+    document["devices"]["near"]["power"] = 1.0
+    document["plan"] = {"lower": "target", "cost": "10", "horizon_hours": 2, **plan}
+    return document
+
+
+@pytest.fixture
+def planning(state_directory):
+    """Yield a control with a plan and its history recorded.
+
+    Yields:
+        ControlProcess: the control, closed afterwards
+    """
+    state_directory.set_settings("controls", db="control_db")
+    state_directory.write_control(_planning())
+    process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+    try:
+        yield process
+    finally:
+        process.guard.close()
+        process.close()
+
+
+def _plan_points(influx):
+    """Return every point written to the ``control_plan`` measurement, as its lines.
+
+    Args:
+        influx (StubInflux): the database the control wrote to
+
+    Returns:
+        list: one line-protocol string per point
+    """
+    lines = []
+    for body in influx.writes:
+        text = body.decode() if isinstance(body, bytes) else body
+        lines.extend(line for line in text.splitlines() if line.startswith("control_plan,"))
+    return lines
+
+
+class TestACycleWithAPlan:
+    def test_the_setpoint_is_the_reading_the_plan_expects_at_the_next_cycle(self, planning, influx):
+        """16 degrees against a floor of 18: the plan heats, and the PID chases where the plan
+        expects the room to be a cycle from now, which is above 16."""
+        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        fields = _fields(_recorded_points(influx)[0])
+        assert fields["planned"] == "true"
+        assert float(fields["setpoint"]) == pytest.approx(float(fields["predicted"]))
+        assert 16.0 < float(fields["predicted"]) < 18.0
+        assert "prediction_error" not in fields
+
+    def test_the_rule_s_setpoint_is_recorded_beside_the_plan_s(self, planning, influx):
+        """So the two can be compared: setpoint is the plan's, rule_setpoint what pid.setpoint gave."""
+        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        fields = _fields(_recorded_points(influx)[0])
+        assert float(fields["rule_setpoint"]) == 18.0
+        assert float(fields["setpoint"]) != 18.0
+
+    def test_a_setpoint_rule_that_is_not_finite_is_left_out(self, state_directory, influx, caplog):
+        document = _planning()
+        document["pid"]["setpoint"] = "target * 1e400"
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.WARNING):
+                assert process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        fields = _fields(_recorded_points(influx)[0])
+        assert fields["planned"] == "true" and "rule_setpoint" not in fields
+        assert any("rule_setpoint is not recorded" in record.getMessage() for record in caplog.records)
+
+    def test_a_setpoint_rule_that_fails_is_left_out_and_said_once(self, state_directory, influx, caplog):
+        """The plan has a setpoint, so the cycle runs; the rule is what the control falls back to,
+        so its failing is worth a warning, but only once while it persists, and its mending is
+        said too."""
+        document = _planning()
+        document["pid"]["setpoint"] = "1 / (target - 18)"
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.INFO):
+                for index in range(2):
+                    assert process.cycle(
+                        dt=60, moment=NIGHT + datetime.timedelta(seconds=60 * index), sleep=_never_sleep
+                    )
+                # Mended in place, as an input coming back would mend a rule that reads it.
+                process.controller._setpoint_rule = parse_rule("target", allowed_names=("target",))
+                assert process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=120), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        points = [_fields(point) for point in _recorded_points(influx)]
+        assert [fields["planned"] for fields in points] == ["true"] * 3
+        assert [float(fields["rule_setpoint"]) if "rule_setpoint" in fields else None for fields in points] == [
+            None,
+            None,
+            18.0,
+        ]
+        messages = [record.getMessage() for record in caplog.records]
+        assert sum("rule_setpoint is not recorded" in message for message in messages) == 1
+        assert sum("can evaluate pid.setpoint again" in message for message in messages) == 1
+
+    def test_what_the_planner_did_is_kept_for_get_control_state(self, planning, influx):
+        """Read back through the tool too, so the digest the process wrote is shown to be the one
+        the tool computes from the stored document: were the two ever to differ, every report
+        would read as written under another document."""
+        from toinflux.mcp_controls import _control_state_result
+
+        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        assert _control_state_result("conservatory", planning.settings_file)["plan"]["matches_document"] is True
+        report = TransitionLog("conservatory", planning.settings_file).plan
+        now = NIGHT.timestamp()
+        assert report["planning"] is True and report["reason"] is None
+        assert report["since"] == report["last_planned_at"] == report["at"] == now
+        assert report["reaches"] == now + 2 * 3600
+        assert report["document"] == document_digest(planning.document)
+
+    def test_the_next_cycle_records_how_far_the_model_missed(self, state_directory, influx):
+        """Against what the model expected from what the heaters were actually told to do, read
+        here from the recorded device shares: the model in `_planning` loses toward zero with a
+        time constant of an hour and each heater lifts it ten degrees an hour at full. A gain high
+        enough that the heaters run in the first window, so what they did matters."""
+        document = _planning()
+        document["pid"]["kp"] = 100000.0
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            shares = {
+                device: float(fields["on_seconds"]) / float(fields["seconds"])
+                for device, fields in _device_points(influx)
+            }
+            assert sum(shares.values()) > 0, "the heaters must run for this to show anything"
+            reading = float(_fields(_recorded_points(influx)[0])["input"])
+            # model_self -1: the reading relaxes toward the heaters' drive over the minute, exactly.
+            drive = 10.0 * shares["far"] + 10.0 * shares["near"]
+            expected = drive + (reading - drive) * math.exp(-60 / 3600)
+            process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        second = _fields(_recorded_points(influx)[1])
+        assert float(second["prediction_error"]) == pytest.approx(float(second["input"]) - expected)
+
+    @pytest.mark.parametrize(
+        "end_state, to, cycle, heated",
+        [
+            ("leave_unchanged", "05:25", 60, True),
+            ("unenergised", "05:25", 60, False),
+            ("leave_unchanged", "05:32", 300, True),
+        ],
+        ids=["left", "switched-off", "left-closing-between-boundaries"],
+    )
+    def test_before_the_devices_are_left_unchanged_the_plan_s_rung_is_commanded(
+        self, state_directory, influx, bridge, caplog, end_state, to, cycle, heated
+    ):
+        """On the last cycle before the window closes, with a PID that asks for nothing: where the
+        devices are then left as they are, they are put at the rung the plan chose for the
+        stretch, which against a floor of 18 from 16 is both heaters; where they are switched
+        off anyway, the PID's demand stands. Closing at 05:32 with five-minute cycles, the cycle at
+        05:28 is the last: the step after its own, 05:30, does not hold, but the next cycle would
+        not act, so this is still the one to command it."""
+        document = _planning()
+        document["pid"].update({"kp": 0.0, "ki": 0.0})
+        document["active_period"] = {"from": "23:35", "to": to, "end_state": end_state}
+        document["output"]["cycle_seconds"] = cycle
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.INFO):
+                minute = 20 if cycle == 60 else 28
+                process.cycle(dt=cycle, moment=NIGHT.replace(hour=5, minute=minute), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        assert _fields(_recorded_points(influx)[0])["planned"] == "true"
+        assert bridge.energised() == {"far": heated, "near": heated}
+        assert ("the plan's choice for that stretch" in caplog.text) is heated
+
+    def test_the_model_s_error_is_recorded_on_cycles_without_a_plan_too(self, state_directory, influx, monkeypatch):
+        """Whether the model describes the plant does not depend on planning succeeding."""
+
+        def unreachable(*args, **kwargs):
+            raise SourceConnectionError("InfluxDB refused the connection")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(_planning())
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        second = _fields(_recorded_points(influx)[1])
+        assert second["planned"] == "false" and "prediction_error" in second
+
+    def test_a_late_cycle_is_not_compared_with_a_prediction_for_another_time(self, planning, influx):
+        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        planning.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=600), sleep=_never_sleep)
+        assert "prediction_error" not in _fields(_recorded_points(influx)[1])
+
+    def test_the_plan_is_recorded_at_the_times_its_steps_are_for(self, planning, influx):
+        """02:00 is a boundary, so the first step is whole and the rest follow every quarter
+        hour: two hours ahead is eight steps, of which all but the first are recorded."""
+        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        points = _plan_points(influx)
+        stamps = [int(point.rsplit(" ", 1)[1]) for point in points]
+        start = int(NIGHT.timestamp())
+        assert stamps == [start + index * 900 for index in range(1, 8)]
+        assert all(point.startswith("control_plan,control=conservatory ") for point in points)
+        fields = _fields(points[0])
+        assert set(fields) == {"reading", "price", "power", "acting", "rung", "lower"}
+        assert fields["acting"] == "true" and float(fields["lower"]) == 18.0 and float(fields["price"]) == 10.0
+
+    def test_a_step_where_the_control_may_not_act_writes_its_rung_as_minus_one(self, state_directory, influx):
+        """Written rather than left out, because a rewrite keeps a field the new point leaves
+        out, and a rung from an earlier plan would survive at a slot no longer acting."""
+        document = _planning()
+        document["active_period"] = {"from": "01:00", "to": "02:30", "end_state": "unenergised"}
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        rungs = {_fields(point)["acting"]: set() for point in _plan_points(influx)}
+        for point in _plan_points(influx):
+            rungs[_fields(point)["acting"]].add(_fields(point)["rung"])
+        assert rungs["false"] == {"-1"}
+        assert "-1" not in rungs["true"]
+
+    def test_a_second_cycle_rewrites_the_same_times(self, planning, influx):
+        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        planning.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)
+        stamps = [int(point.rsplit(" ", 1)[1]) for point in _plan_points(influx)]
+        assert len(set(stamps)) == 7 and len(stamps) == 14
+
+    def test_an_input_read_ahead_is_recorded_with_where_it_came_from(self, state_directory, influx):
+        document = _planning(lower="if(outside < 0, target + 1, target)")
+        document["inputs"]["outside"]["fallback"] = 5.0
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        fields = _fields(_plan_points(influx)[0])
+        assert float(fields["input_outside"]) == 5.0
+        assert fields["from_outside"] == '"fallback"'
+
+
+class TestWhenNoPlanCanBeMade:
+    """The control runs on its setpoint rule, exactly as one without a plan, and says so."""
+
+    def _run(self, state_directory, document, monkeypatch=None, cycles=1):
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            for index in range(cycles):
+                assert process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60 * index), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+
+    def _assert_on_the_rule(self, influx):
+        for point in _recorded_points(influx):
+            fields = _fields(point)
+            assert fields["state"] == '"active"'
+            assert fields["planned"] == "false"
+            assert float(fields["setpoint"]) == 18.0
+            assert "predicted" not in fields and "rule_setpoint" not in fields
+        assert _plan_points(influx) == []
+
+    def test_parameters_with_no_model(self, state_directory, influx, caplog):
+        document = _planning()
+        del document["parameters"]["model_self"]
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, document, cycles=3)
+        self._assert_on_the_rule(influx)
+        said = [record for record in caplog.records if "cannot plan" in record.getMessage()]
+        assert len(said) == 1, "said once, not every cycle"
+        assert "no usable model" in said[0].getMessage()
+
+    def test_planning_that_does_not_finish_in_time(self, state_directory, influx, monkeypatch):
+        monkeypatch.setattr("toinflux.control_process.PLANNING_SHARE", -1.0)
+        self._run(state_directory, _planning())
+        self._assert_on_the_rule(influx)
+
+    def test_forecasts_that_cannot_be_read(self, state_directory, influx, monkeypatch):
+        def unreachable(*args, **kwargs):
+            raise SourceConnectionError("InfluxDB refused the connection")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        self._run(state_directory, _planning())
+        self._assert_on_the_rule(influx)
+
+    def test_a_forecast_that_is_not_stored(self, state_directory, influx, monkeypatch):
+        """A forecast the installation collects but holds nothing ahead of now for."""
+        document = _planning(lower="if(outside < 0, target + 1, target)")
+        document["inputs"]["outside"]["fallback"] = 5.0
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", lambda *a, **k: {"outside": (0, {3: []})})
+        self._run(state_directory, document)
+        self._assert_on_the_rule(influx)
+
+    def test_a_reason_whose_numbers_move_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
+        """A plan out of time names how many steps it scored, which differs every cycle."""
+        from toinflux.planner import PlanningError
+
+        counts = iter(range(1, 10))
+
+        def slow(*args, **kwargs):
+            raise PlanningError(f"planning did not finish in time: {next(counts)} of 96 steps scored")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+
+    def test_a_timeout_whose_address_moves_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
+        """A connect timeout names the connection object's address, which differs every time."""
+        addresses = iter(["0x10f2a3b4d", "0x10f2a9c1e", "0x10f2b0f02"])
+
+        def unreachable(*args, **kwargs):
+            raise SourceConnectionError(
+                "InfluxDB read failed: ConnectTimeoutError(<HTTPConnection(host='influx', port=8086) "
+                f"at {next(addresses)}>)"
+            )
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+
+    def test_a_reason_naming_a_step_by_its_position_is_said_once(self, state_directory, influx, monkeypatch, caplog):
+        """A step's position moves as the plan's start moves against the data."""
+        from toinflux.planner import PlanningError
+
+        positions = iter([12, 11, 10])
+
+        def unpriced(*args, **kwargs):
+            raise PlanningError(f"step {next(positions)}'s price is nan, which is not a finite number")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unpriced)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+
+    def test_a_reason_naming_another_input_is_said_again(self, state_directory, influx, monkeypatch, caplog):
+        """Digits in an input's name are part of the reason, not detail that moves."""
+        from toinflux.planner import PlanningError
+
+        names = iter(["zone1", "zone2", "zone2"])
+
+        def missing(*args, **kwargs):
+            raise PlanningError(f"input {next(names)!r} has no stored forecast for 2026-12-01T03:00:00Z")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", missing)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 2
+
+    def test_reading_the_forecasts_counts_against_the_time_planning_may_take(
+        self, state_directory, influx, monkeypatch
+    ):
+        """The reads delay the window's first command as planning does; reads that use the whole
+        allowance leave no plan rather than a late one."""
+        import toinflux.control_process as control_process
+
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
+
+        def slow_reads(*args, **kwargs):
+            clock["now"] += 60 * control_process.PLANNING_SHARE + 1
+            return {}
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow_reads)
+        self._run(state_directory, _planning())
+        self._assert_on_the_rule(influx)
+
+    def test_planning_again_is_said_once(self, state_directory, influx, monkeypatch, caplog):
+        outcomes = iter([SourceConnectionError("down"), {}, {}])
+
+        def flaky(*args, **kwargs):
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", flaky)
+        with caplog.at_level(logging.INFO):
+            self._run(state_directory, _planning(), cycles=3)
+        assert [_fields(point)["planned"] for point in _recorded_points(influx)] == ["false", "true", "true"]
+        assert sum("planning its setpoint again" in record.getMessage() for record in caplog.records) == 1
+
+    def test_the_report_says_why_and_since_when(self, state_directory, influx, monkeypatch):
+        """Down twice, down for another reason, planning, then down again: `since` moves when the
+        state or the reason changes and not otherwise, and `last_planned_at` survives a failure."""
+        outcomes = iter(
+            [
+                SourceConnectionError("down"),
+                SourceConnectionError("down"),
+                SourceConnectionError("other"),
+                {},
+                SourceConnectionError("down"),
+            ]
+        )
+        reports = []
+
+        def flaky(*args, **kwargs):
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", flaky)
+        original = TransitionLog.note_plan
+
+        def kept(log, report, now=None):
+            reports.append(dict(report))
+            original(log, report, now=now)
+
+        monkeypatch.setattr(TransitionLog, "note_plan", kept)
+        self._run(state_directory, _planning(), cycles=5)
+        at = [NIGHT.timestamp() + 60 * index for index in range(5)]
+        assert [report["planning"] for report in reports] == [False, False, False, True, False]
+        assert [report["reason"] for report in reports] == ["down", "down", "other", None, "down"]
+        assert [report["since"] for report in reports] == [at[0], at[0], at[2], at[3], at[4]]
+        assert [report["last_planned_at"] for report in reports] == [None, None, None, at[3], at[3]]
+        assert [report["reaches"] is None for report in reports] == [True, True, True, False, True]
+
+
+class TestWhatTheModelExpectsNext:
+    """`_expect_next` on its own, against a stand-in process holding only a model, so each kind
+    of device and the missing-term case are pinned without a bridge to drive them."""
+
+    @staticmethod
+    def _expect(model, demand, before, driven, bindings=None):
+        from types import SimpleNamespace
+
+        process = SimpleNamespace(lookahead=SimpleNamespace(model=model), _expected=None)
+        ControlProcess._expect_next(process, 10.0, bindings or {}, NIGHT, demand, before, driven)
+        return process._expected
+
+    @staticmethod
+    def _dwell(states, seconds):
+        from types import MappingProxyType
+
+        from toinflux.staging import Dwell, Stage
+
+        return Dwell(Stage(level=0.0, declared=0, states=MappingProxyType(states)), seconds)
+
+    def test_a_driven_device_counts_at_the_value_it_was_set_to(self):
+        from toinflux.plant_model import PlantModel
+
+        model = PlantModel(constant=0.0, self_rate=0.0, devices={"lamp": 0.1}, inputs={})
+        demand = (self._dwell({"lamp": 40}, 1800.0), self._dwell({"lamp": 80}, 1800.0))
+        expected, due = self._expect(model, demand, {"lamp": 40}, {"lamp": "brightness_pct"})
+        # The value averaged over the hour is 60, and 0.1 an hour per unit lifts it 6.
+        assert expected == pytest.approx(16.0)
+        assert due == NIGHT.timestamp() + 3600
+
+    def test_a_switched_device_counts_at_its_share_of_the_window(self):
+        from toinflux.plant_model import PlantModel
+
+        model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={})
+        demand = (self._dwell({"heater": True}, 900.0), self._dwell({"heater": False}, 2700.0))
+        expected, _due = self._expect(model, demand, {"heater": False}, {})
+        assert expected == pytest.approx(10.5)
+
+    def test_a_term_the_window_does_not_give_leaves_no_expectation(self):
+        """An input the model reads that this cycle did not bind: no expectation, so no error
+        next cycle, rather than one worked out from a missing value."""
+        from toinflux.plant_model import PlantModel
+
+        model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={"outside": 0.5})
+        demand = (self._dwell({"heater": True}, 3600.0),)
+        assert self._expect(model, demand, {"heater": False}, {}) is None

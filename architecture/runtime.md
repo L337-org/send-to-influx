@@ -385,6 +385,20 @@ this is how it is wired and what must not change.
   `TestTheExitHandlersRunInTheRightOrder` now holds it.
 - **`i` is simple-pid's integral term**, in levels, not the accumulated error. That is what makes
   it usable later as a starting output, and `TestTheTermsOfTheLastStep` holds it.
+- **A control with a plan writes it to `control_plan`**, by `ControlRecord.write_plan()`, one
+  point per step stamped at the step's start, which is in the future. **Its own measurement, never
+  `control`**, for the reason forecasts have theirs: a future-stamped point in `control` would be
+  its newest, and every read of the present would take it for now. Only the steps that start on a
+  boundary are written, so each cycle overwrites the last cycle's points. **A rewrite keeps any
+  field the new point leaves out** (InfluxDB merges points at one series and time), so every
+  field a plan always has is always written, `rung` as -1 where the control may not act, or the
+  rung held where its devices are left unchanged, with `acting` false either way; a limit
+  or input the document stops having survives at slots already written. Each input the plan
+  read ahead is a pair of fields, `input_<name>` and `from_<name>`, prefixed so an input named
+  `price` cannot overwrite the step's own, and by two prefixes rather than a suffix so no two
+  inputs can make the same field; every such name is an identifier, because a rule or the model
+  reads it. The `control` point carries `planned`, `predicted`, `rule_setpoint` and
+  `prediction_error`, from the plan fields `ControlProcess._plan()` returns.
 
 ## The plant model (`toinflux/plant_model.py`)
 
@@ -398,12 +412,29 @@ plant", has the formula and what each value means; the MCP tool is `fit_control_
   `model_self`, `model_device_<device>`, `model_input_<input>`) are what a control document holds
   them as. A planner steps the same class a fit produced, so the two cannot disagree about what a
   number means. `TestTheParametersRoundTrip` in `tests/test_plant_model.py` holds the names.
+- **`PlantModel.step()` is the exact solution over the step**, the reading relaxing exponentially
+  toward where the rate is zero with the outputs and inputs held. Rejected: one straight-line
+  (forward-Euler) step from the starting rate, which overshoots once a step is long beside the
+  time constant and oscillates or diverges past twice it - a plan step is the user's choice, and
+  nothing bounded it against `model_self`. The fit still measures the rate between two cycles as
+  their difference over the gap, which over a cycle short beside the time constant is the same.
 - **A term per device, not per rung or per level.** A rung's level is on the author's own scale,
   not proportional to effect (a 500/750/1000 ladder of two unequal heaters), and a term per rung
   is unidentifiable where the recorded output is a time-weighted mix of two rungs. A device's
   output is its share of the cycle on (switched) or its value (driven), read from
   `control_device`; a rung's effect is the sum of its devices' terms. Rejected: one term on
   `delivered`, which is right only where level is proportional to effect.
+- **A rung's `suggested_level` (`plant_model._rungs()`) is where its rate falls between the lowest
+  and highest rungs', on their declared levels**, so the author's scale keeps its ends. The ends are
+  the earliest declared of each extreme, the rungs a level command lands on. Given only where every
+  device on the rung, and on both ends, has `evidence`: a scale pinned to a coefficient
+  indistinguishable from zero says nothing. **And only where the ends' rates differ by more than two
+  standard errors**, from the coefficients' covariance (`_sum_error()`), not their separate errors,
+  since they are correlated: two ends of different devices that do much the same each pass
+  `evidence`, and dividing by the noise between them suggests levels anywhere. Information only;
+  nothing applies it. Rejected: leaving the arithmetic to each client, which would each have to
+  rediscover the scaling and the evidence rule; and a field in InfluxDB, since a fit is asked for,
+  not run.
 - **Least squares by Householder QR in pure Python.** The reading and the constant are nearly
   collinear on a plant held near its setpoint, and the normal equations square the condition
   number that makes them so. No numpy: it is a compiled dependency, and the `.deb` is one
@@ -441,6 +472,213 @@ plant", has the formula and what each value means; the MCP tool is `fit_control_
   the SDK: `tests/test_plant_model.py::TestTheModuleStandsAlone`.
 - **Every series read is bounded** at `MAX_HISTORY_POINTS`, asking for one more and refusing
   where it arrives, because an InfluxDB read here has no size cap of its own.
+
+## The planner (`toinflux/planner.py`)
+
+Plans which rung each future step runs, from a `PlantModel`, the reading now, and the steps
+ahead: each `Step` carries its inputs, its limits, the price of power over it and the `Option`s
+open to it. Pure: it reads nothing, evaluates no rule and knows no device, so every case is
+tested on a synthetic plant in `tests/test_planner.py`. This is what must not change and why.
+
+- **Within the limits first, then cost, compared in that order rather than weighted.** A step's
+  excursion is how far its end reading lies outside the limits, times its hours. No single
+  weight between an excursion and a price suits every plant and tariff, and one small enough to
+  let cost matter is large enough for some price to buy an excursion.
+- **Whether the limits can be kept is worked out exactly, never on the grid** (`_keepable()`):
+  backward from the horizon, the set of readings at each step from which every later step can
+  end within its limits. The model is affine in the reading and the limits are intervals, so
+  each set is a union of intervals. Where an option keeps the limits, `_choose()` picks among
+  those by cost alone. **Rejected: comparing the grid's interpolated excursions.** Near the edge
+  of a limit, interpolation blurs a plan that holds it with one that misses by a fraction of the
+  spacing, and that blur outweighs any price, so a dearer plan wins.
+  `test_it_switches_off_where_that_keeps_the_limit_and_saves_cost` holds it. A tolerance scaled
+  to the grid was rejected too, because it trades a real breach of up to that size for a saving.
+- **Dynamic programming over one grid of readings per step**, each spanning exactly the readings
+  the plant can reach by then (`_envelope()`: the model is affine in the reading, so each
+  option's extremes are at the range's ends). A global grid wastes most of its points on
+  readings no plan can reach. The grid carries only the cost still to come; the forward pass
+  steps the model exactly from the actual reading, so the predicted trajectory is the model's
+  own and not rounded to the grid.
+- **Accepted: cost is optimal to within about one step's price.** The cost still to come is a
+  step function of the reading, and interpolating it can choose a plan one step dearer where the
+  cheapest turns on a threshold between two grid readings, deep in the horizon. Only the first
+  step is ever run before the plan is remade. `TestAgainstEveryPossiblePlan` holds the bound,
+  and that it never breaches more than the best plan, against exhaustive search.
+- **The options are whatever the caller offers**: the lookahead offers each rung and mixes of two
+  neighbouring rungs at the shares `lookahead.MIX_SHARES` names. The planner knows no ladder.
+- **A step's options and price may depend on the reading at its start** (`Step.allowed`,
+  `Step.pricing`), for a gate, cap or cost that reads the controlled reading. The exact limit
+  check then opens each option only from the readings where it is allowed, found by `_where()`:
+  sampled at `REGION_SAMPLES` readings across what the plant can reach, each change of answer
+  refined by bisection. A region narrower than the sampling spacing can be missed; a rule that is
+  a single comparison has one boundary and is exact.
+- **Steps where the control may not act offer one option**, the state its devices are left in,
+  costed like any other. That is how a plan learns to act before a window closes rather than
+  planning output it will never be allowed to deliver.
+- **No plan rather than part of one.** `make_plan()` raises `PlanningError` on no steps, a step
+  with no options, a model term no step gives a value, a price, limit or predicted reading that is
+  not finite (checked one by one, because `min` and `max` pass over a nan), a set of readings that
+  can keep the limits broken into more than `MAX_INTERVALS` pieces, or a deadline passed. A plan
+  cut short scores its last steps as though nothing followed, so it is a different and worse
+  answer, not a cheaper version of the right one; a caller should fall back on something that
+  needs no plan.
+- **A future step takes the shortest collected lead time whose series reaches it**
+  (`forecast_value()`): each lead's series holds, per slot, the last forecast made at least that
+  far ahead, so the shortest that covers a moment is the freshest. A slot covers from its stamp
+  to where the next would begin, by the series' smallest gap (`forecast_spacing()`), so a slot
+  the collector missed is a gap rather than a coarser series. A series of one point has no
+  spacing and is passed over. **A slot covering the moment at any lead comes before reading
+  across a gap**: a longer lead's real forecast is better than a line drawn across a shorter
+  lead's gap. Where no lead covers it, the shortest series with slots either side of a gap of at
+  most `MAX_GAP_SLOTS` is read across it, because one failed fetch leaves a slot unwritten in
+  every lead time, which no later fetch fills, and otherwise a gap near the longest reach leaves
+  no lead at all. A longer gap is an outage, left to no plan rather than filled with a straight
+  line recorded as a forecast.
+- **A driven device's draw is read off its own table, never extrapolated** (`draw()`): a value
+  outside the table is a `PlanningError`, because a guessed draw would be a guessed cost.
+- **Pure Python, as the fit is**, for the same reason: no compiled dependency for the `.deb`.
+  `TestTiming` holds a day of quarter-hours over four rungs as a regression bound on CI.
+- **Nothing from the MCP layer is imported**, so a control process can plan without the SDK:
+  `tests/test_planner.py::TestTheModuleStandsAlone`.
+
+## The steps ahead (`toinflux/lookahead.py`)
+
+Builds the `Step` list `make_plan()` plans over from a control document, this cycle's bindings
+and the stored forecasts, and records where each future value came from. `ControlProcess` builds
+one `Lookahead` per process from the document, reads with `stored_forecasts()` each cycle, and
+plans with `outlook()`, passing the controlled reading it has already evaluated. The lookahead
+parses only the plan's own three rule slots, which
+`test_the_rule_slot_table_describes_every_slot_the_runtime_parses` counts.
+
+- **Three sources for an input at a future step, and no others.** A collected forecast of the
+  input's field, through `planner.forecast_value()`; the clock, exactly, through
+  `schedule.clock_reading()`; or the input's `fallback`. The first step is the present and takes
+  this cycle's bindings as gathered, so a reactive signal counts only for the step it was seen
+  in. An input the plan reads with none of the three is a `PlanningError` naming it.
+- **Whether an input has a forecast is `forecast_of()`, one answer shared by the reads and by
+  validation** (`controls._check_plan_inputs()`). Only where its source both forecasts its field
+  and has forecasting switched on: a source reports which fields it would forecast whether or
+  not `forecast_hours` is set, so both lists are asked, the lead times first. A live field may
+  be forecast under another name, which the source declares in `FORECAST_OF`: carbon
+  intensity's measured `intensity_actual` is forecast as `intensity`. `TestStoredForecasts`
+  drives the real source classes rather than a stand-in, because that behaviour is the
+  classes' own.
+- **A `difference` input whose field is forecast takes the forecast's change** over the source's
+  collection `interval` (`planner.forecast_change()`: the slope between the slot covering the
+  moment and its neighbour, times the span), because its own points are written that far apart.
+- **Only inputs the plan reads are asked for future values** (`inputs_read()`, shared with
+  validation): the model's input terms, and every input read by `plan.lower`, `plan.upper`,
+  `plan.cost`, `enable_when`, `active_period.also_when` and `output.max_level` - less the input
+  `pid.input` names, which the plan predicts rather than reads. An input nothing there reads neither
+  shortens the horizon nor needs a fallback. Which names a rule reads is asked of the parser, by
+  `plant_model.rule_reads()`, shared with the fit.
+- **The gate and `output.max_level` are honoured at every step.** Rules that read nothing of the
+  controlled reading are worked out once per step; one that reads the input `pid.input` names is
+  worked out at each reading the plan considers, through the Step's `allowed` and `pricing`, with
+  the answer shared by every option at that reading. The cap is applied as `staging.cap_ladder()`
+  reads one: a rung above it is removed, and so is any mix that spends time on one. `max_level`
+  is the controller's parsed rule, handed to the lookahead, so the slot is not parsed twice; the
+  lookahead does not use `pid.setpoint`, which the process reads from the controller for
+  `rule_setpoint`. **Rejected:** leaving `max_level` out of the plan as a guard in the present. A
+  rule reading the controlled reading does have a value ahead, the predicted reading, and a plan
+  that ignored the cap could not plan around one on grid carbon.
+- **Steps after the first start on fixed boundaries**, multiples of the step length since the
+  epoch, so each cycle's recorded plan overwrites the last at the same timestamps rather than
+  adding a plan's worth of points every cycle. The first step runs from now to the first
+  boundary.
+- **An input naming a forecast field reads the base field's forecasts that lead time past each
+  step**: what it will read when the step arrives. Its series therefore reaches that much less
+  far, and the horizon accounts for it.
+- **The horizon is the soonest end among the forecast inputs the plan reads**, from what is
+  stored rather than what is configured, so a collector that has missed runs shortens it, and
+  one that stopped long enough ago that every series ends before now is a `PlanningError`.
+  `plan.horizon_hours` caps it, and is the only bound where the plan reads no forecast.
+- **The gate is asked about every step** through `Gate.would_act()`, on a `Gate` of the
+  lookahead's own, which reports and consumes no edge and leaves `extended` as it was: asked of
+  the running gate, it would report edges that never happened. A step where the control would
+  not act offers one option, its closing state (`commands_for(gate.closing_state())`), costed
+  from what the devices draw there. **A closing state of `leave_unchanged` holds the last
+  choice**: those steps are `Step(holds=True)`, and the planner treats a choosing step and the
+  holding steps after it as one block (`planner._blocks()`), scoring and keeping the limits
+  across the whole block, so the rung chosen before the control stops acting is the one that
+  runs through the stretch. That choosing step is offered only what can be left in place
+  (`Lookahead._can_be_left()`): whole rungs, and mixes whose stages differ only in driven
+  devices, and of either only those a level lands on through `staging.bracket()`, since the
+  choice is commanded as a level and of stages sharing one a level reaches only one. Which steps hold must be known before choosing, so where the gate
+  reads the controlled reading it is a `PlanningError` (`Lookahead._open_by_reading()`), and
+  `controls._check_plan_knows_what_is_held()` refuses that document first; both ask
+  `lookahead.gate_reads_reading()`, so they cannot disagree. A plan whose
+  first step holds has no choice to hold, and is a `PlanningError` too.
+- **A rung's draw is the sum of its devices'** `power`, through `planner.draw()`; a driven
+  device's value outside its table is a `PlanningError` naming the device.
+- **Nothing is fetched.** Forecasts come from `inputs.history_points()`, the read the fit uses,
+  one range query per input and collected lead time from three hours before now, bounded at
+  `MAX_FORECAST_POINTS` and refused past it rather than truncated.
+- **Nothing from the MCP layer is imported:** `tests/test_lookahead.py::TestTheModuleStandsAlone`.
+
+## A control's plan in its cycle (`toinflux/control_process.py`)
+
+Where a control has a `plan`, `ControlProcess._plan()` runs in `_spend_window()` after the inputs
+are gathered and before the controller steps. This is what must not change and why.
+
+- **No plan never means no control.** A `PlanningError` (no model, forecasts too short or ending
+  before now, the deadline passed) or a `SourceConnectionError` reading the forecasts leaves the
+  setpoint to `pid.setpoint`, exactly as a control without a plan, and records `planned` false.
+  A `RuleEvaluationError` from `pid.input` still fails the cycle, as it would without a plan, and
+  a `ConfigError` still stops the control.
+- **Said through the process's `RepeatingProblem`**, under one key: once when planning stops,
+  again when the reason changes, once when it resumes. Rejected: a text field holding the
+  reason in the record, which would be a log kept in InfluxDB.
+- **And kept for `get_control_state`** by `_report_plan()`, every cycle the planner runs, in the
+  `plan` section of the control's `TransitionLog` file, written with the loop state that follows
+  (so a cycle that fails between the two leaves the last report, its age showing it): `planning`, `reason`, `since` (when the state
+  or its reason last changed, by the same identity the log line uses), `last_planned_at`,
+  `reaches` and the `document_digest()` it was written under. Nothing in the control reads it
+  back. The MCP tool passes each value on only where it has the type written, and cuts a long
+  reason and says so, because the file is hand-editable and the result reaches a model; it
+  digests only a document that validates, since a hand-edited one can hold mixed key types the
+  digest cannot sort.
+- **`rule_setpoint` records `pid.setpoint` on a planned cycle**, so the plan's setpoint can be
+  compared with the rule's. Only there: unplanned, `setpoint` is the rule's. A rule that cannot
+  be evaluated leaves the field out and is said once through the `RepeatingProblem`, rather than
+  failing a cycle the plan has a setpoint for.
+- **The planned setpoint is the reading the plan expects at the next cycle**
+  (`Outlook.predicted_at(now + cycle_seconds)`), interpolated between the steps' ends, which the
+  PID chases through `Controller.step(setpoint=...)`; only `pid.starting_output` reads that
+  one. `output.max_level` may not read `setpoint` at all: a cap that moved with the setpoint
+  would be no cap, and a plan choosing the setpoint would be moving its own limit.
+- **Before a stretch the devices are left unchanged through, the plan's rung is commanded.**
+  `Lookahead.level_to_leave()` gives the level of the rung the step before the first holding one
+  chose, where that is the present step, or where the next cycle will not act
+  (`Lookahead.closes_before()`, with this cycle's bindings and every clock input at that moment,
+  as a plan step takes them) and that step has begun by then. The
+  second case exists because the gate is asked only at each step's start: a period ending at 20:32
+  holds from the 20:45 step, so a cycle at 20:27 is the last that acts though the step after its own
+  does not hold. In both cases `Controller.step(level=...)` builds the window from it in place of
+  the PID's demand, through the same `plan_window()`, so a cap or a device's minimum constrains it
+  as it would the PID. The PID is still stepped, so its terms are recorded and it resumes from where
+  it was, and the cycle says at INFO that it overrode the demand. **Rejected: leaving it to the
+  PID**, which chases a setpoint and does not know the stretch is coming, so the devices were left
+  wherever its last window ended rather than at the rung the plan had costed.
+- **`prediction_error` is the model's error alone.** After each window `_expect_next()` steps the
+  model from that cycle's reading and inputs with what the devices were actually told to do
+  (`staging.device_windows()`), and the next cycle records its reading minus that, only where it
+  lands within `PREDICTION_TOLERANCE` of a cycle of the time expected, so a late cycle is not
+  compared with an expectation for another moment. **Rejected: measuring against `predicted`**,
+  the plan's own expectation: the PID's demand is not the plan's rung, so that figure also
+  measured the loop not following the plan, was not zero for a perfect model, and refitting
+  would not remove it. Recorded on cycles without a plan too, wherever there is a model.
+- **Planning has `PLANNING_SHARE` of a cycle, the forecast reads included**, because both run
+  before the window's first command and delay it by as long as they take. The deadline is set
+  before the reads and checked before each read and through the planning, all on the process's
+  own clock, so reads or planning that use the allowance leave no plan rather than a late one. A
+  read under way cannot be stopped, so the delay can exceed the allowance by one read's request
+  timeout at most. Planning time grows in proportion to the number of
+  steps; `tests/test_planner.py::TestTiming` prints the figure for a day of quarter-hours.
+- **A planning failure's reason is said once while it lasts**, identified without what moves every
+  cycle: addresses and durations, as for every repeating problem (`without_moving_detail()`), and
+  the planner's own step times, step counts and reach (`_PLAN_MOVING`). Named one by one, because
+  any other number - a status code, a digit in an input's name - may be the reason itself.
 
 ## The control rule language (`toinflux/rules.py`)
 

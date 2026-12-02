@@ -30,7 +30,7 @@ background.
 | writing to InfluxDB: `toinflux/writer.py`, or `DataHandler.send_data()` | [architecture/collectors.md](architecture/collectors.md), "Writing to InfluxDB" |
 | reading from InfluxDB, or any query construction | `toinflux/influx.py`'s read half, and [architecture/collectors.md](architecture/collectors.md) |
 | `sendtoinflux.py`, `toinflux/general.py`, `toinflux/process.py`, `toinflux/controls.py`, `toinflux/rules.py` | [architecture/runtime.md](architecture/runtime.md) |
-| the control loop: `toinflux/supervision.py`, `control_process.py`, `controller.py`, `gating.py`, `schedule.py`, `staging.py`, `transitions.py`, `inputs.py`, `control_record.py`, `plant_model.py` | [CONTROLS.md](CONTROLS.md) for the document format, [architecture/runtime.md](architecture/runtime.md) for how it runs |
+| the control loop: `toinflux/supervision.py`, `control_process.py`, `controller.py`, `gating.py`, `schedule.py`, `staging.py`, `transitions.py`, `inputs.py`, `control_record.py`, `plant_model.py`, `planner.py`, `lookahead.py` | [CONTROLS.md](CONTROLS.md) for the document format, [architecture/runtime.md](architecture/runtime.md) for how it runs |
 | running an external command from anywhere | `toinflux.process.run_command`, and [architecture/runtime.md](architecture/runtime.md) |
 | `packaging/`, `toinflux/credentials.py`, `toinflux/credential_cli.py`, or adding a settings section | [architecture/packaging.md](architecture/packaging.md) |
 | adding a data source | the checklist in [CONTRIBUTING.md](CONTRIBUTING.md) |
@@ -125,6 +125,8 @@ Break one of these and the failure is silent or data-destroying.
   live measurement it would be the newest point, and the current-state and data-range reads would
   report it as the present. `FORECAST_HEADER` names a measurement of its own, and
   `tests/integration/test_forecasts_influxdb.py` fails if a forecast reaches the live one.
+  **A control's plan is the same**: `control_plan` is its own measurement, never `control`, and
+  `tests/test_control_process.py::TestACycleWithAPlan` holds which lines each goes to.
 - **A forecast failure is never the source's failure.** `get_forecast()` is separate from
   `get_data()`, which is also the live read for controls and MCP, and `collect_forecast()` logs a
   failure once per outage without backing off or marking the source unhealthy.
@@ -167,6 +169,9 @@ keeps these names honest, and each guard's docstring carries the reasoning.
   left out of `sources:`
 - `tests/test_plant_model.py::TestTheModuleStandsAlone` - the plant model imports nothing from
   the MCP layer, so a control process can step the model a fit produced
+- `tests/test_planner.py::TestTheModuleStandsAlone` - nor does the planner, which a control
+  process runs every cycle
+- `tests/test_lookahead.py::TestTheModuleStandsAlone` - nor does what builds the planner's steps
 - `tests/test_rules.py::TestTheLanguageHasNoWayOut` - a rule cannot reach an attribute, a
   string, an import or any call outside `FUNCTION_ARITY`
 
@@ -212,6 +217,7 @@ disabled capability is not registered at all rather than registered-and-refusing
   measurement and field keys are emitted data like any other. **Forecasts are read the same way**,
   through `<source>_forecast` and a `ForecastRecord`, offered only where `forecast_hours` is set,
   and refused by the current-state read (`MCP_FORECAST`), whose newest point would be in the future.
+  **So are the controls' plans**, through `controls_plan` and a `PlanRecord`, offered with the history.
 - **Grafana vocabulary stays in `toinflux/mcp_dashboards.py`.** `mcp_read` does not import it, so the
   leak is structurally impossible rather than merely avoided.
 - **The injection defence is split, and the split is the thing to get right.** Query construction

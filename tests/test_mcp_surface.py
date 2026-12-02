@@ -216,11 +216,14 @@ WRITE_EFFECT_PHRASES = {
 # is arithmetic a client would otherwise do by hand in context, without the held-out check. The
 # description carries the model's formula because the returned parameters mean nothing without
 # it; what the result keys mean is in CONTROLS.md.
+# `schema://controls_plan` is counted in the total: recorded data the read tools could not see
+# left an agent tuning a plan blind to what it intended. It has a schema resource and no state
+# resource, because its newest points are in the future.
 MAX_TOOL_BYTES = 22_200
 MAX_SINGLE_TOOL_BYTES = 2_100
 MAX_PROMPT_BYTES = 600
 MAX_BYTES_PER_RESOURCE = 400
-MAX_TOTAL_BYTES = 25_100
+MAX_TOTAL_BYTES = 25_500
 
 SETTINGS = {
     "sources": ["hue", "speedtest"],
@@ -309,6 +312,7 @@ class TestEverythingAdvertisedIsDescribed:
         assert {str(resource.uri) for resource in surface["resources"]} == {
             "docs://reference",
             "schema://controls",
+            "schema://controls_plan",
             "schema://hue",
             "schema://speedtest",
             "state://controls",
@@ -335,6 +339,7 @@ class TestEverythingAdvertisedIsDescribed:
         covering = {
             "docs://reference": "get_documentation",
             "schema://controls": "list_fields",
+            "schema://controls_plan": "list_fields",
             "schema://hue": "list_fields",
             "schema://speedtest": "list_fields",
             "state://controls": "get_current_state",
@@ -575,7 +580,7 @@ class TestEveryAdvertisedThingExplainsItsFailures:
         resources = registered._resource_manager.list_resources()
         templates = registered._resource_manager.list_templates()
         assert {tool.name for tool in tools} == set(SIBLINGS), "not every tool reached the tool manager"
-        assert len(resources) == 7, f"enumerated {len(resources)} resources, expected the fixture's 7"
+        assert len(resources) == 8, f"enumerated {len(resources)} resources, expected the fixture's 8"
         # No templated URIs today. Asserted rather than assumed: the moment one is added, this fails
         # and points at the guard above, which has to keep covering both kinds.
         assert not templates, f"a resource template appeared ({[t.uri_template for t in templates]}) - see above"

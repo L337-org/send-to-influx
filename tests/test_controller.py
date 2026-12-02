@@ -15,7 +15,7 @@ import math
 import pytest
 
 from toinflux.controls import DEFAULT_CYCLE_SECONDS
-from toinflux.controller import RESUMABLE_HOLD_SECONDS, Controller, first_order_plant, simulate
+from toinflux.controller import RESUMABLE_HOLD_SECONDS, Controller, document_digest, first_order_plant, simulate
 from toinflux.exceptions import ConfigError
 from toinflux.rules import RuleEvaluationError
 
@@ -91,6 +91,21 @@ class TestTheLoopControls:
         plant = _plant()
         hot = simulate(controller, plant, 20, lambda pv: {"inside": pv, "target": 18.0, "dew": 30.0}, dt=CYCLE)
         assert hot[-1][0] > 18.5, "a dew point of 30 should have lifted the setpoint well above target"
+
+
+class TestAPlannedLevel:
+    def test_it_replaces_the_demand_for_the_window(self):
+        """The PID still steps, so its demand is recorded, but the window is built from the
+        planned level: here a whole rung, so one dwell for the whole cycle."""
+        controller = Controller(_document())
+        window = controller.step({"inside": 10.0, "target": 18.0}, dt=CYCLE, level=750.0)
+        assert [(dwell.stage.level, dwell.seconds) for dwell in window] == [(750.0, controller.cycle_seconds)]
+        assert controller.last_step.demand != 750.0
+
+    def test_without_one_the_window_follows_the_demand(self):
+        controller = Controller(_document())
+        window = controller.step({"inside": 10.0, "target": 18.0}, dt=CYCLE)
+        assert {dwell.stage.level for dwell in window} != {750.0}
 
 
 class TestAntiWindup:
@@ -334,6 +349,11 @@ class TestBuildingOne:
 
     def test_max_level_is_optional(self):
         assert Controller(_document())._max_level_rule is None
+
+    def test_a_cap_reading_the_setpoint_is_refused_at_build_time(self):
+        """A cap that moved with the setpoint would be no cap, and a plan would move its own limit."""
+        with pytest.raises(ConfigError, match="setpoint"):
+            Controller(_document(output={"max_level": "if(inside > setpoint + 2, 0, 1500)"}))
 
     def test_a_rule_naming_an_undeclared_input_is_refused_at_build_time(self):
         """Not at three in the morning. The parser resolves names against what the control
@@ -833,9 +853,9 @@ class TestStartingOutput:
         assert controller.pid._integral == pytest.approx(1500)
         # simple-pid clamps the integral on its own, so the report is what this pins down.
         assert controller.starting_integral == pytest.approx(1500)
-        capped = self._controller(clock, starting_output=99999, max_level="setpoint * 50")
+        capped = self._controller(clock, starting_output=99999, max_level="900")
         self._step(capped, clock)
-        # setpoint 18 x 50 = 900 caps the ladder at its 750 rung
+        # 900 caps the ladder at its 750 rung
         assert capped.pid._integral == pytest.approx(750)
         # The report, because simple-pid would clamp the integral to the cap on its own.
         assert capped.starting_integral == pytest.approx(750)
@@ -936,3 +956,16 @@ class TestStartingOutput:
             == self._controller(clock, starting_output="setpoint - outside").fingerprint
             == self._controller(clock).fingerprint
         )
+
+
+class TestDigestingADocument:
+    def test_a_power_table_keyed_by_numbers_and_text_together_can_be_digested(self):
+        """A table may key its points by number or by text that reads as one, and YAML gives
+        either, so one table can hold both; sorting an int beside a str raised, which stopped a
+        valid control at every start."""
+        document = _document()
+        document["devices"] = {
+            name: {**spec, "power": {0: 0, "100": 2.0}} for name, spec in (document.get("devices") or {}).items()
+        } or {"heater": {"power": {0: 0, "100": 2.0}}}
+        assert Controller(document).fingerprint == Controller(document).fingerprint
+        assert document_digest(document) == document_digest(document)

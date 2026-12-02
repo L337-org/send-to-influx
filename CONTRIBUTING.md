@@ -40,6 +40,8 @@ isn't covered here, look in `architecture/`.
 │   ├── inputs.py           # reading a control's inputs: InfluxDB first, live fetch past max_age
 │   ├── control_record.py   # each control's PID history, one point per cycle, and how readers see it
 │   ├── plant_model.py      # the model of a control's plant: fitted from its history, stepped by a planner
+│   ├── planner.py          # planning a control's output ahead from the model, its limits and a cost
+│   ├── lookahead.py        # the steps a planner plans over: stored forecasts, the clock, fallbacks, the gate
 │   ├── credentials.py      # systemd-creds substitution into loaded settings
 │   ├── credential_cli.py   # send-to-influx-set-credential
 │   ├── influx.py           # DataHandler base class - owns send_data() (line protocol, handed to the writer)
@@ -166,7 +168,9 @@ Needed for the read tools, the resources and `suggest_dashboard_panels`, which a
 12. **Forecasts**, only if the far end publishes one: set `FORECAST_MAX_LEAD_HOURS` and
     `FORECAST_HEADER` (a measurement of its own, never the live one), implement
     `forecast_fields_for()` and `get_forecast()`, and give a forecast base name that is not a live
-    field its unit in `FORECAST_UNITS`. `forecast_hours` validation, collection, writing and the
+    field its unit in `FORECAST_UNITS`. Where a live field is forecast under another name, say so in
+    `FORECAST_OF`, or a control's plan cannot read that field ahead and takes its fallback instead.
+    `forecast_hours` validation, collection, writing and the
     read-only `<source>_forecast` MCP source then follow from the class. See
     `architecture/collectors.md`, "Forecasts".
 13. **`GRAFANA_UNITS`** (`toinflux/mcp_dashboards.py`) - map the unit to a real Grafana identifier,

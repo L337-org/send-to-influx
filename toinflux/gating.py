@@ -215,6 +215,31 @@ class Gate:
             return False, f"enable_when is false: {self._enable_when.source!r}"
         return True, None
 
+    def would_act(self, bindings, moment):
+        """Return whether the control would act at a moment, remembering nothing.
+
+        For a planner asking about moments ahead: no edge is reported or consumed, and
+        :attr:`extended` is left as the last real cycle set it.
+
+        Args:
+            bindings (dict): name -> value for the rules, as they are expected to be then
+            moment (datetime.datetime): an aware moment, for the active period
+
+        Returns:
+            bool: whether it would act
+
+        Raises:
+            RuleEvaluationError: where ``enable_when`` or ``active_period.also_when`` could
+                not be evaluated with those bindings
+            ConfigError: where the moment is naive
+        """
+        require_aware(moment)
+        extended = self.extended
+        try:
+            return self._assess(bindings, moment)[0]
+        finally:
+            self.extended = extended
+
     def starting_state(self, moment):
         """Return the state this control's devices should be in as it starts.
 

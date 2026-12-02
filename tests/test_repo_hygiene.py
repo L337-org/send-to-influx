@@ -1904,7 +1904,7 @@ def test_the_rule_slot_table_describes_every_slot_the_runtime_parses():
 
     found = 0
     unreadable = []
-    for relative in ("toinflux/controller.py", "toinflux/gating.py"):
+    for relative in ("toinflux/controller.py", "toinflux/gating.py", "toinflux/lookahead.py"):
         sites, reason = _rule_call_sites(relative)
         found += sites
         if reason:
@@ -2454,3 +2454,24 @@ def test_the_tuning_note_quotes_a_ratio_the_examples_bear_out():
         f"uses, so copying an example and following the note disagree: quoted {stray}, "
         f"examples span kp/{ratios[0]:.0f} to kp/{ratios[-1]:.0f}"
     )
+
+
+def test_the_controls_guide_says_which_rule_slots_may_read_the_setpoint():
+    """CONTROLS.md keeps a hand-written table of the rule slots and whether each may read
+    `setpoint`. It drifted once, still saying yes for `output.max_level` after validation
+    refused it, so an operator writing from it got a document `--check-config` rejects.
+    """
+    from toinflux.controls import CONTROL_RULE_SLOTS
+
+    text = (REPO_ROOT / "CONTROLS.md").read_text(encoding="utf-8")
+    header = "| Slot | | May read `setpoint` |"
+    assert header in text, f"CONTROLS.md no longer has the table headed {header!r}, so this guard checks nothing"
+    table = {}
+    for line in text.split(header, 1)[1].splitlines()[2:]:
+        if not line.startswith("|"):
+            break
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        for slot in re.findall(r"`([^`]+)`", cells[0]):
+            table[slot] = cells[-1]
+    expected = {where: "yes" if reads else "no" for _path, where, _optional, reads in CONTROL_RULE_SLOTS}
+    assert table == expected

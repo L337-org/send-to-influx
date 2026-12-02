@@ -118,7 +118,8 @@ def bracket(ladder, demand):
     and the caller spends the whole window at 1500 rather than pretending otherwise.
 
     Where several rungs share the level being landed on, the earliest declared wins, which is
-    what ``build_ladder`` ordered them for.
+    what ``build_ladder`` ordered them for - at the top of the ladder too, so the stage a level
+    lands on does not change when a cap makes its level the top.
 
     Args:
         ladder (tuple): Stage in ladder order
@@ -130,7 +131,8 @@ def bracket(ladder, demand):
     if demand <= ladder[0].level:
         return ladder[0], ladder[0]
     if demand >= ladder[-1].level:
-        return ladder[-1], ladder[-1]
+        top = next(rung for rung in ladder if rung.level == ladder[-1].level)
+        return top, top
     lower = ladder[0]
     for rung in ladder:
         # An exact landing collapses, like either end of the ladder does. Returning the next
@@ -247,6 +249,25 @@ def interpolated(lower, upper, demand, driven):
             continue
         values[device] = low + (high - low) * share
     return values
+
+
+def first_at_each_level(ladder):
+    """Return the ladder with only the earliest declared stage at each level.
+
+    The stages a level commands, as :func:`bracket` lands on them, which a planner choosing
+    among levels must work from: offered a later stage at a shared level, it would cost and
+    predict one no level runs, and a mix with it would hide the mix a level between the levels
+    either side does run. The exception is a cycle in which the earliest would switch a device
+    still inside its minimum, where :func:`reachable_ladder` drops it and a later one at that
+    level runs instead; a plan steps whole steps ahead of that and cannot know it.
+
+    Args:
+        ladder (tuple): Stage, from :func:`build_ladder`
+
+    Returns:
+        tuple: Stage, in ladder order
+    """
+    return tuple(stage for index, stage in enumerate(ladder) if index == 0 or stage.level != ladder[index - 1].level)
 
 
 def reachable_ladder(ladder, frozen, states):

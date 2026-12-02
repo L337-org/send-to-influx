@@ -1619,8 +1619,8 @@ class TestAnUnquotedClockTime:
 
 
 class TestStartingOutputAndTheSetpointName:
-    """`pid.starting_output` takes a number or a rule, and it and `output.max_level` may read
-    `setpoint` - the setpoint as evaluated that cycle. The name is reserved, so no input or
+    """`pid.starting_output` takes a number or a rule, and it alone may read `setpoint` - the
+    setpoint as evaluated that cycle. The name is reserved, so no input or
     parameter may take it, and a slot evaluated before the setpoint exists may not read it.
     """
 
@@ -1643,18 +1643,23 @@ class TestStartingOutputAndTheSetpointName:
         errors = validate_control("conservatory", self._with(starting_output="k_env * outside"))
         assert any(error.startswith("pid.starting_output:") and "k_env" in error for error in errors), errors
 
-    def test_max_level_may_read_the_setpoint(self):
+    def test_max_level_may_not_and_says_why(self):
+        """A cap that moves with the setpoint is no cap, and a plan would move its own limit."""
         document = a_valid_control()
         document["output"]["max_level"] = "if(inside > setpoint + 1, 0, 2250)"
-        assert validate_control("conservatory", document) == []
+        errors = validate_control("conservatory", document)
+        assert any(
+            error.startswith("output.max_level: reads 'setpoint', which only pid.starting_output can read")
+            and "no cap" in error
+            for error in errors
+        ), errors
 
     def test_enable_when_may_not_and_says_why(self):
         document = a_valid_control()
         document["enable_when"] = "inside < setpoint"
         errors = validate_control("conservatory", document)
         assert any(
-            error.startswith("enable_when:") and "only pid.starting_output, output.max_level" in error
-            for error in errors
+            error.startswith("enable_when:") and "only pid.starting_output can read" in error for error in errors
         ), errors
 
     def test_the_input_may_not_and_is_given_its_own_reason(self):
@@ -1882,3 +1887,309 @@ class TestAFallbackInput:
         before = Controller(document).fingerprint
         document["inputs"]["grid_co2"]["fallback"] = 300
         assert Controller(document).fingerprint == before
+
+
+def a_planning_control(**plan):
+    """Return the example control with a plan, a model and each device's draw.
+
+    Args:
+        **plan: keys to set in the plan section
+
+    Returns:
+        dict: a document
+    """
+    document = a_valid_control()
+    document["plan"] = {"lower": "if(minute_of_day >= 1410 or minute_of_day < 480, dew + 3, 0)", "cost": "10", **plan}
+    document["inputs"]["minute_of_day"] = {"source": "clock", "field": "minute_of_day"}
+    # The cap reads it, and the plan applies the cap ahead; no forecast of it is collected here.
+    document["inputs"]["grid_co2"]["fallback"] = 300
+    document["parameters"].update({"model_constant": 0.0, "model_self": -1.0, "model_device_heater_far": 1.0})
+    for spec in document["devices"].values():
+        spec["power"] = 0.75
+    return document
+
+
+#: Settings under which Open-Meteo forecasts its fields and carbon intensity does not.
+FORECASTING = {
+    "openmeteo": {
+        "latitude": 1,
+        "longitude": 1,
+        "fields": ["temperature_2m", "dew_point_2m"],
+        "forecast_hours": [3, 24],
+    },
+    "carbonintensity": {},
+}
+
+
+def _plan_errors(errors):
+    return [error for error in errors if "plan" in error or "power" in error]
+
+
+class TestThePlanSection:
+    def test_a_sound_plan_is_accepted(self):
+        assert _plan_errors(validate_control("conservatory", a_planning_control())) == []
+
+    def test_a_plan_with_no_limit_is_refused(self):
+        document = a_planning_control()
+        del document["plan"]["lower"]
+        assert any("needs lower, upper or both" in error for error in validate_control_structure("c", document))
+
+    @pytest.mark.parametrize("key", ["step_minutes", "horizon_hours"])
+    def test_a_step_or_horizon_that_is_not_a_positive_number(self, key):
+        document = a_planning_control(**{key: 0})
+        assert any(
+            f"plan.{key}: must be a positive number" in error for error in validate_control_structure("c", document)
+        )
+
+    def test_a_step_shorter_than_a_cycle(self):
+        document = a_planning_control(step_minutes=2)
+        assert any("shorter than output.cycle_seconds" in error for error in validate_control_structure("c", document))
+
+    @pytest.mark.parametrize("hours, refused", [(0.2, True), (0.45, True), (0.5, False)])
+    def test_a_horizon_shorter_than_two_steps(self, hours, refused):
+        """A plan needs a whole step after the next boundary, up to a step away, so two steps."""
+        document = a_planning_control(horizon_hours=hours)
+        errors = validate_control_structure("c", document)
+        assert any("shorter than two 15-minute steps" in error for error in errors) is refused
+
+    @pytest.mark.parametrize("planning", [False, True], ids=["no-plan", "plan"])
+    @pytest.mark.parametrize("value", ["x", ["x"], 5], ids=["string", "list", "number"])
+    def test_no_section_of_any_shape_crashes_validation(self, planning, value):
+        """Every top-level key, each replaced by a value of the wrong kind: validation reports,
+        never raises, whatever the key and whether a plan is there to be checked too."""
+        template = a_planning_control() if planning else a_valid_control()
+        for key in template:
+            if key == "safe_state" and value == 5:
+                continue  # a number is a safe state: 5% for a dimmer, on for a switch
+            document = copy.deepcopy(template)
+            document[key] = value
+            assert validate_control(template["name"], document), f"{key}={value!r} passed validation"
+
+    @pytest.mark.parametrize(
+        "key, value, planning",
+        [
+            ("active_period", "nightly", True),
+            ("output", ["x"], True),
+            ("pid", "inside", False),
+            ("output", ["x"], False),
+        ],
+        ids=["period-with-plan", "output-with-plan", "pid", "output"],
+    )
+    def test_a_section_that_is_not_a_mapping_is_reported_not_a_crash(self, key, value, planning):
+        """Every check that reads a section reaches it through `section()`, so a string or a list
+        is the structural check's to report, not an AttributeError on the way to it."""
+        document = a_planning_control() if planning else a_valid_control()
+        document[key] = value
+        errors = validate_control(document["name"], document)
+        assert any(error.startswith(f"{key}: must be a mapping") for error in errors), errors
+        control_warnings(document)
+
+    @pytest.mark.parametrize("pid", ["x", ["x"]])
+    def test_a_pid_that_is_not_a_mapping_is_reported_not_a_crash(self, pid):
+        document = a_planning_control()
+        document["pid"] = pid
+        errors = validate_control_structure("c", document)
+        assert any(error.startswith("pid: must be a mapping") for error in errors), errors
+
+    def test_a_model_term_for_the_controlled_input(self):
+        """The plan predicts that input, so it has no future value for the term to read."""
+        document = a_planning_control()
+        document["parameters"]["model_input_inside"] = 0.1
+        errors = validate_control_structure("c", document)
+        assert any(error.startswith("parameters.model_input_inside: ") for error in errors), errors
+
+    def test_an_unknown_key(self):
+        document = a_planning_control(horizon=6)
+        assert any(error.startswith("plan: unknown key") for error in validate_control_structure("c", document))
+
+    def test_a_rule_that_does_not_parse_is_named_by_its_slot(self):
+        document = a_planning_control(upper="max_temp +")
+        assert any(error.startswith("plan.upper:") for error in validate_control_rules(document))
+
+    def test_a_limit_may_not_read_the_setpoint(self):
+        document = a_planning_control(upper="setpoint + 2")
+        assert any("plan.upper" in error and "setpoint" in error for error in validate_control_rules(document))
+
+    def test_a_field_that_is_not_a_string_is_reported_rather_than_crashing_the_check(self):
+        document = a_planning_control()
+        document["inputs"]["dew"]["field"] = ["dew_point_2m"]
+        errors = validate_control("conservatory", document, FORECASTING)
+        assert any("inputs['dew']: field is required" in error for error in errors)
+
+    def test_devices_left_unchanged_with_no_window_or_gate_can_be_planned(self):
+        """Such a control always acts, so the plan never meets a step it may not act in, and
+        safe_state governs only startup, failure and shutdown."""
+        document = a_planning_control()
+        del document["active_period"], document["enable_when"]
+        document["safe_state"] = "leave_unchanged"
+        assert not any("left unchanged" in error for error in validate_control_structure("c", document))
+
+    def test_devices_left_unchanged_by_a_window_can_be_planned(self):
+        """The plan chooses what to leave them at, knowing the window's steps in advance."""
+        document = a_planning_control()
+        document["active_period"]["end_state"] = "leave_unchanged"
+        assert not any("left unchanged" in error for error in validate_control_structure("c", document))
+
+    def test_devices_left_unchanged_by_a_gate_on_the_reading_cannot_be_planned(self):
+        document = a_planning_control()
+        document["active_period"]["end_state"] = "leave_unchanged"
+        document["enable_when"] = "inside < 25"
+        assert any("left unchanged" in error for error in validate_control_structure("c", document))
+
+    def test_devices_left_unchanged_by_also_when_on_the_reading_cannot_be_planned(self):
+        document = a_planning_control()
+        document["active_period"]["end_state"] = "leave_unchanged"
+        document["active_period"]["also_when"] = "inside < 5"
+        assert any("left unchanged" in error for error in validate_control_structure("c", document))
+
+
+class TestRulesOnTheReading:
+    def test_a_limit_that_reads_the_controlled_input_is_refused(self):
+        document = a_planning_control(upper="inside + 1")
+        errors = validate_control_rules(document)
+        assert any(error.startswith("plan.upper: reads 'inside', which pid.input reads") for error in errors)
+
+    def test_a_gate_cap_or_cost_on_the_controlled_input_is_accepted(self):
+        document = a_planning_control(cost="inside")
+        document["enable_when"] = "inside < 25"
+        document["output"]["max_level"] = "if(inside > 20, 0, 1500)"
+        assert validate_control_rules(document) == []
+
+    def test_where_pid_input_combines_inputs_no_rule_ahead_may_read_one(self):
+        document = a_planning_control()
+        document["inputs"]["inside_two"] = {"source": "hue", "field": "temperature_two", "instance": "bridge1"}
+        document["pid"]["input"] = "(inside + inside_two) / 2"
+        document["enable_when"] = "inside < 25"
+        errors = validate_control_rules(document)
+        assert any(error.startswith("enable_when: reads 'inside', which pid.input combines") for error in errors)
+
+
+class TestPower:
+    def test_every_device_needs_one_where_there_is_a_plan(self):
+        document = a_planning_control()
+        del document["devices"]["heater_near"]["power"]
+        assert any(
+            "devices['heater_near'].power: is required" in error for error in validate_control_structure("c", document)
+        )
+
+    def test_none_is_needed_without_a_plan(self):
+        assert validate_control_structure("conservatory", a_valid_control()) == []
+
+    def test_a_switched_devices_is_a_number(self):
+        document = a_planning_control()
+        document["devices"]["heater_near"]["power"] = {0: 0, 1: 1}
+        assert any("must be a number of at least zero" in error for error in validate_control_structure("c", document))
+
+    def test_a_driven_devices_is_a_table_covering_every_value_it_is_set_to(self):
+        document = a_planning_control()
+        document["devices"]["heater_near"].update(parameter="brightness_pct", power={0: 0, 50: 0.02})
+        for stage, value in zip(document["output"]["stages"], (0, 0, 100)):
+            stage["set"]["heater_near"] = value
+        assert any("runs 0 to 50" in error and "100" in error for error in validate_control_structure("c", document))
+        document["devices"]["heater_near"]["power"] = {0: 0, 100: 0.04}
+        assert _plan_errors(validate_control_structure("c", document)) == []
+
+    def test_a_named_end_state_counts_as_the_value_it_commands(self):
+        """`unenergised` sets a driven device to 0, so a table starting above 0 does not cover it."""
+        document = a_planning_control()
+        document["devices"]["heater_near"].update(parameter="brightness_pct", power={10: 0.01, 100: 0.04})
+        for stage, value in zip(document["output"]["stages"], (10, 10, 100)):
+            stage["set"]["heater_near"] = value
+        assert any("runs 10 to 100" in error and "0" in error for error in validate_control_structure("c", document))
+
+    def test_a_table_sent_as_json_is_accepted(self):
+        """JSON object keys are always strings, so a table saved over MCP, or read and saved
+        back, arrives with its values as text."""
+        import json
+
+        document = a_planning_control()
+        document["devices"]["heater_near"].update(parameter="brightness_pct", power={0: 0, 100: 0.04})
+        for stage, value in zip(document["output"]["stages"], (0, 50, 100)):
+            stage["set"]["heater_near"] = value
+        sent = json.loads(json.dumps(document))
+        assert not any("power" in error for error in validate_control_structure("c", sent))
+        sent["devices"]["heater_near"]["power"] = {"0": 0, "fifty": 0.02}
+        assert any("power" in error for error in validate_control_structure("c", sent))
+
+    def test_a_state_the_plan_never_costs_is_not_checked(self):
+        """With an active period the plan costs its end state; safe_state's 0 is never planned."""
+        document = a_planning_control()
+        document["devices"]["heater_near"].update(parameter="brightness_pct", power={10: 0.01, 100: 0.04})
+        for stage, value in zip(document["output"]["stages"], (10, 10, 100)):
+            stage["set"]["heater_near"] = value
+        document["active_period"]["end_state"] = 10
+        assert not any("power" in error for error in validate_control_structure("c", document))
+
+    def test_changing_it_keeps_what_the_device_has_done(self):
+        """A draw says nothing about what a recorded state means, so editing it must not
+        discard the transition record the minimums are kept by."""
+        from toinflux.controls import device_identity
+
+        plain = {"source": "hue", "device": "far"}
+        assert device_identity(plain) == device_identity({**plain, "power": 1.5})
+
+
+class TestWhatAPlanReadsAhead:
+    def test_an_input_with_a_collected_forecast_needs_nothing_more(self):
+        assert _plan_errors(validate_control_sources(a_planning_control(), FORECASTING)) == []
+
+    def test_an_input_with_no_forecast_here_needs_a_fallback(self):
+        settings = {**FORECASTING, "openmeteo": {"latitude": 1, "longitude": 1}}
+        errors = validate_control_sources(a_planning_control(horizon_hours=12), settings)
+        assert any("inputs['dew']: the plan reads it at future steps" in error for error in errors)
+        assert any("inputs['outside']" in error for error in errors), "enable_when reads it ahead"
+
+    def test_a_fallback_answers_it(self):
+        settings = {**FORECASTING, "openmeteo": {"latitude": 1, "longitude": 1}}
+        document = a_planning_control(horizon_hours=12)
+        for name in ("dew", "outside"):
+            document["inputs"][name]["fallback"] = 5
+        assert _plan_errors(validate_control_sources(document, settings)) == []
+
+    def test_a_difference_input_whose_field_is_forecast_needs_no_fallback(self):
+        """It takes the forecast's change ahead."""
+        document = a_planning_control()
+        document["inputs"]["dew"]["difference"] = True
+        errors = validate_control_sources(document, FORECASTING)
+        assert not any("inputs['dew']: the plan reads it" in error for error in errors)
+
+    def test_with_nothing_forecast_horizon_hours_is_required(self):
+        settings = {**FORECASTING, "openmeteo": {"latitude": 1, "longitude": 1}}
+        document = a_planning_control()
+        for name in ("dew", "outside"):
+            document["inputs"][name]["fallback"] = 5
+        assert any("plan.horizon_hours: is required" in error for error in validate_control_sources(document, settings))
+
+    def test_an_input_only_the_cap_reads_is_read_ahead(self):
+        """`grid_co2` is read by `output.max_level` alone, and the plan applies the cap ahead."""
+        document = a_planning_control()
+        del document["inputs"]["grid_co2"]["fallback"]
+        errors = validate_control_sources(document, FORECASTING)
+        assert any("inputs['grid_co2']: the plan reads it at future steps" in error for error in errors)
+
+    def test_the_controlled_input_needs_no_value_ahead(self):
+        """The plan predicts it. A gate on it is worked out at the reading predicted, so a
+        control with one can be saved: before, it was asked for a fallback the loop refuses."""
+        document = a_planning_control()
+        document["enable_when"] = "inside < 25"
+        errors = validate_control("conservatory", document, FORECASTING)
+        assert not any("inputs['inside']" in error and ("plan" in error or "fallback" in error) for error in errors)
+
+
+class TestWhatIsSaidAboutAPlan:
+    def test_a_plan_with_no_model_yet(self):
+        document = a_planning_control()
+        del document["parameters"]["model_self"]
+        assert any("hold no model" in warning for warning in control_warnings(document))
+
+    def test_a_limit_that_applies_where_the_control_can_never_act(self):
+        document = a_planning_control(lower="dew + 3")
+        assert any(warning.startswith("plan.lower: applies around the clock") for warning in control_warnings(document))
+
+    def test_a_limit_written_with_the_clock_is_not_warned_about(self):
+        assert not any(warning.startswith("plan.") for warning in control_warnings(a_planning_control()))
+
+    def test_a_window_that_can_widen_is_not_warned_about(self):
+        document = a_planning_control(lower="dew + 3")
+        document["active_period"]["also_when"] = "outside < -5"
+        assert not any(warning.startswith("plan.lower") for warning in control_warnings(document))

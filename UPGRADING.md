@@ -4,6 +4,42 @@ Version-specific steps needed when moving between releases. Anything not listed 
 with no action: `settings.yaml` is never rewritten by an upgrade, and new configuration is
 optional with a safe default.
 
+## 6.3 to 6.4
+
+### `output.max_level` can no longer read `setpoint`
+
+**Who this affects:** anyone running controls whose `output.max_level` rule reads `setpoint`.
+If none does, skip this section.
+
+From 6.2 a cap could read `setpoint`. A cap that moves with the setpoint is no cap, because the
+setpoint can rise to any value, and a control that plans ahead chooses its own setpoint, so it
+would be moving its own limit. From 6.4 only `pid.starting_output` can read `setpoint`.
+
+**What happens if you do nothing:** `--check-config` reports the control as invalid
+(`output.max_level: reads 'setpoint', which only pid.starting_output can read ...`), and the
+service does not start that control. Everything else starts and runs as before.
+
+**What to do:** write the cap against a parameter rather than the setpoint, for example
+`if(inside >= max_temp, 0, 3)` with `max_temp` in `parameters`, then restart the service.
+
+### Of two stages at the top level, the first declared now runs
+
+**Who this affects:** anyone whose ladder has two or more stages sharing its highest `level`
+(say "far heater on" and "near heater on", both at the top). If no two stages share the top
+level, skip this section.
+
+Of stages sharing a level, the earliest declared is the one a demand at that level runs, so you
+can choose which does the steady work - except that at the very top of the ladder 6.3 ran the
+last declared instead. From 6.4 the top follows the same rule as everywhere else, so where a cap
+or the ladder's end puts the demand at a shared top level, the first declared of those stages
+runs where the last did before.
+
+**What happens if you do nothing:** at full demand the control switches the first declared of
+those stages rather than the last. Nothing fails.
+
+**What to do:** if the last declared is the one you want running, move it before the others in
+`output.stages`.
+
 ## 6.1 to 6.2
 
 ### `setpoint` is a reserved name in a control
@@ -12,7 +48,8 @@ optional with a safe default.
 `setpoint`. If none is, skip this section.
 
 From 6.2 a rule in `pid.starting_output` or `output.max_level` can read `setpoint`, which is
-the value `pid.setpoint` produced that cycle. A declared name spelt the same would make the
+the value `pid.setpoint` produced that cycle (6.4 withdrew it from `output.max_level`; see
+above). A declared name spelt the same would make the
 one word mean two things, so it is refused.
 
 **What happens if you do nothing:** `--check-config` reports the control as invalid

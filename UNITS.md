@@ -272,12 +272,15 @@ for tuning.
 
 | Field | Unit | Notes |
 |---|---|---|
-| `input`, `setpoint` | - | In whatever units the control's `pid.input` and `pid.setpoint` rules produce |
+| `input`, `setpoint` | - | In whatever units the control's `pid.input` and `pid.setpoint` rules produce; `setpoint` is the plan's where `planned` is true |
+| `rule_setpoint` | - | A control with a plan, on a planned cycle: what the `pid.setpoint` rule gave, in `input`'s units |
 | `demand`, `delivered` | - | On the control's own level scale, the `level` of its stages |
 | `p`, `i`, `d` | - | Each term's share of `demand`, on the same level scale; `i` is the integral |
 | `kp` | - | Levels per unit of input error |
 | `ki` | - | Levels per unit of input error per second |
 | `kd` | - | Levels per unit of input change per second |
+| `planned` | - | A control with a plan: whether the setpoint came from it (true) or from `pid.setpoint` (false) |
+| `predicted`, `prediction_error` | - | A control with a plan: the reading the plan expects at the next cycle, and this cycle's `input` minus what the model expected from what the devices were actually told to do, both in `input`'s units |
 
 Each cycle also writes one point per device to the `control_device` measurement, tagged `control`,
 `device` and, for a driven device, `parameter`:
@@ -289,3 +292,21 @@ Each cycle also writes one point per device to the `control_device` measurement,
 | `changes` | count | Commands that changed the device's state this window |
 | `held` | bool | Whether `min_transition_seconds` had not run out, so it was not allowed to change |
 | `state` | - | `active` or `fail_safe`, as a string |
+
+## Control plans (`controls_plan`)
+
+Written by a control with a plan, to the `control_plan` measurement, tagged `control`, one point per
+step stamped at the step's start, which is in the future. Steps start on fixed boundaries, so each
+cycle overwrites the last cycle's points; a past point holds the last plan made for it. A
+field a later plan leaves out - a limit or an input the document no longer has - survives at the
+slots already written, because InfluxDB merges a point into one at the same time.
+
+| Field | Unit | Notes |
+|---|---|---|
+| `reading` | - | The reading the plan expects at the step's start, in `input`'s units |
+| `lower`, `upper` | - | The plan's limits for the step, where it has them, in the same units |
+| `price` | - | The value of `plan.cost` at the step: the author's cost of a unit of power for an hour |
+| `power` | - | What the planned rung or state draws, in the unit the devices' `power` is given in |
+| `acting` | - | Whether the control may act at the step; where it may not, the devices are in their end state |
+| `rung` | - | Where the plan runs on the ladder, its stages ordered by level and counted from 0, one per level (the earliest declared where stages share one, as a level runs only that): a fraction is a mix, so 1.25 is a quarter of the step at the stage above 1; where `acting` is false, -1, or the rung left in place where the end state is `leave_unchanged` |
+| `input_<name>`, `from_<name>` | - | Each input the plan read ahead: its value, and where it came from (`clock`, `fallback` or `forecast <N>h`) |
