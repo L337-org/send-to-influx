@@ -937,20 +937,38 @@ class TestWhatRunControlAssertsBeforeItsFirstCycle:
         assert commands, "the control commanded nothing at all"
         return commands[0].state.get("on"), commands[-1].state.get("on")
 
-    # A window that is closed for all but six hours of the night, so "now" is outside it
-    # whenever this suite runs in daylight - and inside it whenever it does not, which is why
-    # the test below picks its own window rather than trusting the clock.
-    ALL_DAY = {"from": "00:00", "to": "23:59", "end_state": "unenergised"}
-    NEVER = {"from": "23:58", "to": "23:59", "end_state": "unenergised"}
+    @staticmethod
+    def _window(starts_in_hours, ends_in_hours):
+        """Return an active period placed relative to now in the control's zone.
+
+        Fixed windows such as 00:00-23:59 are outside "now" for the minute either side of
+        midnight, so a suite run then failed. A window built around the moment the test runs
+        holds whatever the clock says, and one that wraps midnight is a valid window.
+
+        Args:
+            starts_in_hours (int): hours from now to the window's start, negative for past
+            ends_in_hours (int): hours from now to its end
+
+        Returns:
+            dict: the active_period
+        """
+        from zoneinfo import ZoneInfo
+
+        now = datetime.datetime.now(ZoneInfo("Europe/London"))
+
+        def at(hours):
+            return (now + datetime.timedelta(hours=hours)).strftime("%H:%M")
+
+        return {"from": at(starts_in_hours), "to": at(ends_in_hours), "end_state": "unenergised"}
 
     def test_outside_its_window_it_starts_in_the_end_state(self, state_directory, bridge):
         """The defect: a pump with `safe_state: energised` restarted outside its window used
         to run in its failure state through normal scheduled downtime."""
-        first, _last = self._first_and_last(state_directory, "energised", self.NEVER)
+        first, _last = self._first_and_last(state_directory, "energised", self._window(2, 4))
         assert first is False, "it started in its safe state rather than its end state"
 
     def test_inside_its_window_it_starts_in_the_safe_state(self, state_directory, bridge):
-        first, _last = self._first_and_last(state_directory, "energised", self.ALL_DAY)
+        first, _last = self._first_and_last(state_directory, "energised", self._window(-2, 2))
         assert first is True, "it started in its end state while inside its window"
 
     def test_with_no_window_the_safe_state_is_the_only_answer(self, state_directory, bridge):
@@ -960,7 +978,7 @@ class TestWhatRunControlAssertsBeforeItsFirstCycle:
     def test_and_the_exit_half_still_applies_the_safe_state(self, state_directory, bridge):
         """Whatever the clock said on the way in. A process that is ending leaves nothing
         supervising the devices, which is what a safe state is for."""
-        first, last = self._first_and_last(state_directory, "energised", self.NEVER)
+        first, last = self._first_and_last(state_directory, "energised", self._window(2, 4))
         assert (first, last) == (False, True)
 
 
