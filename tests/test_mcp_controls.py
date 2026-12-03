@@ -1184,6 +1184,15 @@ class TestReportingWhatAControlHasWorkedOut:
         loop = _control_state_result(self._ran(state_directory), state_directory.settings_file)["loop"]
         assert (loop["started_from"], loop["starting_integral"]) == ("zero", 0.0)
 
+    def test_a_start_from_a_plan_is_passed_on(self, state_directory, bridge):
+        from toinflux.transitions import TransitionLog
+
+        name = self._ran(state_directory)
+        log = TransitionLog(name, state_directory.settings_file)
+        log.record_loop({**log.loop, "started_from": "plan", "starting_integral": 750.0}, "f")
+        loop = _control_state_result(name, state_directory.settings_file)["loop"]
+        assert (loop["started_from"], loop["starting_integral"]) == ("plan", 750.0)
+
     def test_a_start_it_did_not_write_is_not_passed_on(self, state_directory, bridge):
         from toinflux.transitions import TransitionLog
 

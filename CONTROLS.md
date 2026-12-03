@@ -1522,8 +1522,9 @@ of the plan's first step, and worked out afresh each cycle.
   Where it would drift past a limit later in the horizon, the target is the least reading from
   which it can coast to the end without crossing it.
 * **Where the plan heats, or would have to heat later for every degree lower it lets the room
-  go**, the target is where the plan's own heating takes the reading: being lower would give
-  something up. Heating ahead of a dear stretch is this case.
+  go**, the target is where the plan's own choice takes the reading - its heating, or its coasting
+  where it coasts now and heats later: being lower would give something up. Heating ahead of a
+  dear stretch, and coasting through it, are this case.
 * **It is never past the plan's own predicted reading** the way the devices push, so a setpoint
   from a plan never asks for more than the plan does.
 
@@ -1534,6 +1535,12 @@ nothing, a mix's level between its two stages'. `pid.starting_output` estimates 
 setpoint, which suits a setpoint the reading is to be held at; the plan has already chosen what
 to run. `starting_output` still applies on a cycle the plan cannot be made, with `pid.setpoint`,
 and `get_control_state` reports `started_from` `plan` or `starting_output`.
+
+**While the plan's first step draws nothing, the integral is held no higher than that step's
+level**, so an integral built while the plan heated does not run the devices through a stretch
+it chose to coast, where the target sits only a little below the reading. The proportional term
+still answers a reading that falls short of the target, which is how a model that is wrong gets
+corrected; the integral builds again once the plan runs something.
 
 **Where there is no one way to drift** - devices whose model terms push the reading both ways -
 or where the plan cannot keep its limits and offers only its best effort, the target is the

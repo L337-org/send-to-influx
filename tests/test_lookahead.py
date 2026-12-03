@@ -187,6 +187,13 @@ class TestTheStepsLandOnFixedBoundaries:
     def test_on_a_boundary_the_first_step_is_whole(self):
         assert self.starts(NOW)[0] == (NOW, 15 * 60)
 
+    def test_the_integral_is_held_to_the_first_step_s_level_only_where_that_step_draws_nothing(self):
+        lookahead = Lookahead(heating())
+        outlook = lookahead.outlook(READING, BINDINGS, NOW, outside_forecast())
+        first = outlook.plan.steps[0].option
+        expected = lookahead._level_of(first.rung) if first.power == 0 else None
+        assert lookahead.coasting_level(outlook) == expected
+
     def test_the_integral_starts_from_the_level_of_the_first_step_s_rung(self):
         """A mix's level lies between its two stages', as for the level left in place."""
         lookahead = Lookahead(heating())

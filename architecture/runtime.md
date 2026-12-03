@@ -741,6 +741,15 @@ are gathered and before the controller steps. This is what must not change and w
   rule estimates what holds a setpoint, which a plan's target is not always meant to be held at,
   and in 7.0 it was evaluated against the plan's expected reading, so it estimated what held the
   room where it already was. Where no plan is made the rule applies, as for a control without one.
+- **While the plan's first step draws nothing, the integral is capped at that step's level**
+  (`Lookahead.coasting_level()`, passed as `Controller.step(ceiling=...)`). Where the plan coasts
+  now and must heat later, the target is where coasting takes the reading, a step's drift below
+  it, so an integral built while the plan heated (pre-heating ahead of a dear stretch) would
+  outweigh that small error and keep the devices running through the stretch the plan chose to
+  coast, draining only at `ki` times the error: the overnight fault again, mid-stretch, where the
+  seed does not reach. Only the integral is capped, so the proportional term still corrects a
+  reading that falls short. **Rejected: capping it at the plan's level whatever it runs**, which
+  would end integral action wherever the plan heats, the case where it corrects the model.
 - **Before a stretch the devices are left unchanged through, the plan's rung is commanded.**
   `Lookahead.level_to_leave()` gives the level of the rung the step before the first holding one
   chose, where that is the present step, or where the next cycle will not act

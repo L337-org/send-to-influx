@@ -732,6 +732,7 @@ class ControlProcess:
         before = self.transitions.states()
         planned_setpoint, plan_fields, outlook = self._plan(bindings, moment)
         starting = None if outlook is None else self.lookahead.starting_level(outlook)
+        ceiling = None if outlook is None else self.lookahead.coasting_level(outlook)
         level = None
         if outlook is not None and self.lookahead.leaves_unchanged:
             following = moment.timestamp() + self.cycle_seconds
@@ -754,6 +755,7 @@ class ControlProcess:
             setpoint=planned_setpoint,
             level=level,
             starting=starting,
+            ceiling=ceiling,
         )
         if self.controller.started_now:
             # Once per stretch of control, because it decides how the first hour goes and is

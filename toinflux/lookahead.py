@@ -593,6 +593,19 @@ class Lookahead:
         rung = outlook.plan.steps[0].option.rung
         return None if rung is None else self._level_of(rung)
 
+    def coasting_level(self, outlook):
+        """Return the level the PID's integral may not exceed, where the plan's first step draws nothing.
+
+        Args:
+            outlook (Outlook): this cycle's plan
+
+        Returns:
+            float or None: the first step's level where it draws nothing; None where it draws
+            something, or runs the state the devices are left in
+        """
+        option = outlook.plan.steps[0].option
+        return None if option.rung is None or option.power != 0 else self._level_of(option.rung)
+
     def closes_before(self, bindings, moment):
         """Return whether the control will not act at a moment, judged with this cycle's bindings.
 

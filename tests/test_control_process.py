@@ -1827,6 +1827,19 @@ class TestItSaysWhatTheLoopStartedFrom:
         assert "started from pid.starting_output (integral 600)" in caplog.text
         assert process.transitions.loop["started_from"] == "starting_output"
 
+    def test_a_start_from_the_plan_is_named(self, state_directory, influx, bridge, caplog):
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(_planning())
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.INFO):
+                process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        assert "started from its plan's first step (integral 1.5e+03)" in caplog.text
+        assert process.transitions.loop["started_from"] == "plan"
+
 
 class TestAFallback:
     """An input with a `fallback` gives the rules that number instead of failing the cycle.
@@ -2215,6 +2228,33 @@ class TestACycleWithAPlan:
         fields = _fields(_recorded_points(influx)[0])
         assert fields["planned"] == "true"
         assert float(fields["setpoint"]) == pytest.approx(10.0)
+        assert bridge.energised() == {"far": False, "near": False}
+
+    def test_an_integral_built_while_heating_does_not_run_the_devices_through_a_stretch_the_plan_coasts(
+        self, state_directory, influx, bridge
+    ):
+        """Part way through a stretch, the integral at the top of the ladder from heating earlier;
+        the room at 24 cooling toward 0 against a floor of 10, so the plan coasts now and heats
+        later, and its target is where coasting takes the room, a little below 24. Without a
+        ceiling the integral outweighs that small error and runs a heater; the plan's first step
+        draws nothing, so the integral may hold no more than its level, 0."""
+        document = _planning(lower="10")
+        influx.write_reading("conservatory_temperature", 24.0)
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        process.controller._start_pending = False
+        process.controller.pid._integral = 1500.0
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        fields = _fields(_recorded_points(influx)[0])
+        assert fields["planned"] == "true"
+        assert 10.0 < float(fields["setpoint"]) < 24.0
+        assert float(fields["i"]) <= 0.0 + 1e-9
+        assert float(fields["delivered"]) == 0.0
         assert bridge.energised() == {"far": False, "near": False}
 
     def test_where_no_plan_can_be_made_the_integral_starts_from_pid_starting_output(self, state_directory, influx):

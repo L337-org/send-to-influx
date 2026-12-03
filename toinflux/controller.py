@@ -273,7 +273,9 @@ class Controller:
         """
         return finite(self._input_rule.evaluate(bindings), "pid.input")
 
-    def step(self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None, level=None, starting=None):
+    def step(
+        self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None, level=None, starting=None, ceiling=None
+    ):
         """Run one cycle and return how the window should be spent.
 
         Args:
@@ -294,6 +296,10 @@ class Controller:
                 begin from, used in place of ``pid.starting_output`` where this step decides
                 the start; None to evaluate that rule, or start from zero without one. Ignored
                 on any other step.
+            ceiling (float or None): the most the integral may hold this cycle, where a plan
+                runs a step that draws nothing: an integral built while the plan heated must not
+                keep the devices running through a stretch it chose to coast. None for no limit
+                beyond the ladder's.
 
         Returns:
             tuple: Dwell, filling one cycle window
@@ -351,6 +357,10 @@ class Controller:
             self.pid.output_limits = limits
         if self._start_pending:
             self._start(starting, source)
+        if ceiling is not None and (self.pid._integral or 0.0) > ceiling:
+            # Only the integral: the proportional term still answers a reading that falls short
+            # of the setpoint, which is how a model that is wrong gets corrected.
+            self.pid._integral = finite(ceiling, "the planned integral ceiling")
         demand = self.pid(process_variable, dt=dt)
         if demand is None:
             # Held, and stepped anyway. simple-pid answers with its last output while manual,
