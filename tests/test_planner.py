@@ -278,6 +278,87 @@ class TestAgainstEveryPossiblePlan:
         assert plan.cost == pytest.approx(22.25)
 
 
+class TestTheTarget:
+    """The reading a plan has the PID aim for: the one that gives up nothing, furthest the way
+    the plant drifts without its devices - not the plan's own predicted reading, which starts
+    from the reading now and so only follows it."""
+
+    def test_a_room_that_coasts_above_its_floor_aims_at_the_floor_not_at_where_it_is(self):
+        """Settling at 10 with nothing on, against a floor of 5: nothing need ever run, so the
+        target is the floor, wherever the room is now."""
+        model = PlantModel(constant=2.5, self_rate=-0.25, devices={"unit": 2.0}, inputs={})
+        for reading in (12.0, 15.0, 18.0):
+            plan = make_plan(model, reading, steps(16, 10.0, lower=5.0))
+            assert not any(runs(plan))
+            assert plan.target == pytest.approx(5.0)
+
+    def test_a_room_that_must_not_coast_below_its_floor_later_aims_at_the_least_that_reaches_the_end(self):
+        """Cooling toward 0 with nothing on: from 20 it clears a floor of 5 for the two hours
+        without heat, and the lowest reading after the first quarter that still does is the
+        floor taken back up the seven quarters left."""
+        plan = make_plan(heater(), 20.0, steps(8, 10.0, lower=5.0))
+        assert not any(runs(plan))
+        assert plan.target == pytest.approx(5.0 * math.exp(0.25 * 7 * QUARTER / 3600.0))
+        assert plan.target < plan.steps[0].reading
+
+    def test_where_the_plan_heats_ahead_of_a_dear_stretch_it_aims_where_the_plan_goes(self):
+        """Anything lower would be paid for at the dear price later, so it gives something up."""
+        prices = lambda index: 1.0 if index < 8 else 30.0  # noqa: E731
+        plan = make_plan(heater(), 6.0, steps(32, prices, lower=5.0))
+        assert runs(plan)[0]
+        assert plan.target == plan.steps[0].reading
+
+    def test_a_store_its_device_cools_aims_at_its_ceiling(self):
+        """Settling at 2 with nothing on, against a ceiling of 4: the drift is upward, so the
+        target is the highest reading that gives up nothing."""
+        model = PlantModel(constant=0.4, self_rate=-0.2, devices={"unit": -4.5}, inputs={})
+        plan = make_plan(model, 1.0, steps(16, 10.0, upper=4.0))
+        assert not any(runs(plan))
+        assert plan.target == pytest.approx(4.0)
+
+    def test_devices_that_push_both_ways_aim_where_the_plan_goes(self):
+        """No one way is "without them", so there is no drift to aim along."""
+        model = PlantModel(constant=2.5, self_rate=-0.25, devices={"up": 2.0, "down": -2.0}, inputs={})
+        off = Option(rung=0, outputs={"up": 0.0, "down": 0.0}, power=0.0)
+        up = Option(rung=1, outputs={"up": 1.0, "down": 0.0}, power=1.0)
+        plan = make_plan(model, 15.0, steps(8, 10.0, lower=5.0, options=(off, up)))
+        assert plan.target == plan.steps[0].reading
+
+    def test_where_the_limits_cannot_be_kept_it_aims_where_the_plan_goes(self):
+        plan = make_plan(heater(), 6.0, steps(16, 50.0, lower=10.0))
+        assert plan.excursion > 0.0
+        assert plan.target == plan.steps[0].reading
+
+    def test_without_a_limit_on_the_drift_s_side_it_aims_no_further_than_it_can_reach(self):
+        """A heater with only a ceiling has no floor to coast to: the target is the lowest it
+        can reach by the step's end, not an unbounded one."""
+        plan = make_plan(heater(), 6.0, steps(8, 10.0, upper=9.0))
+        assert math.isfinite(plan.target)
+        assert plan.target == pytest.approx(plan.steps[0].reading)
+
+    @pytest.mark.parametrize("kind", TestAgainstEveryPossiblePlan.KINDS)
+    def test_from_the_target_the_rest_keeps_the_limits_at_no_more_cost(self, kind):
+        """Against exhaustive search: from the target, the steps after the first keep every limit
+        and cost no more than from the plan's own reading, within the step's price the planner's
+        grid allows itself. And it never lies past the plan's reading the way the devices push."""
+        checked = 0
+        for model, reading, horizon in TestAgainstEveryPossiblePlan().cases(kind):
+            plan = make_plan(model, reading, horizon)
+            if plan.excursion > 1e-9:
+                continue
+            push = math.copysign(1.0, model.devices["unit"])
+            assert (plan.target - plan.steps[0].reading) * push <= 1e-9
+            rest = horizon[1:]
+            low, high = planner._limits(horizon[0])
+            assert low - 1e-9 <= plan.target <= high + 1e-9
+            excursion, cost = exhaustive(model, plan.target, rest)
+            _, planned_cost = exhaustive(model, plan.steps[0].reading, rest)
+            assert excursion <= 1e-9
+            assert cost <= planned_cost + max(abs(step.price) for step in rest) * QUARTER / 3600.0 + 1e-9
+            checked += 1
+        assert checked >= 30, "too few cases keep the limits to show anything"
+
+
 class TestOptionsThatDependOnTheReading:
     """A gate or cap that reads the controlled reading: which options are open at a step depends
     on the reading the plan predicts there, and the planner works that out at every reading it

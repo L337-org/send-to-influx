@@ -398,7 +398,7 @@ def plan_window(ladder, demand, cycle_seconds, min_transition_for, driven=None, 
     share = (demand - lower.level) / (upper.level - lower.level)
     upper_seconds = float(cycle_seconds) * share
     lower_seconds = float(cycle_seconds) - upper_seconds
-    minimum = _minimum_transition(lower, upper, min_transition_for, driven or {})
+    minimum = minimum_transition(lower, upper, min_transition_for, driven or {})
     if lower_seconds < minimum or upper_seconds < minimum:
         nearer = upper if share >= 0.5 else lower
         # The rung, not the demand: the switched devices are what this collapse gives up, and
@@ -541,7 +541,7 @@ def _carried(stage, curve, driven, level):
     return any(math.isclose(fit, level, rel_tol=1e-9, abs_tol=_ON_CURVE) for fit in exact)
 
 
-def _minimum_transition(lower, upper, min_transition_for, driven):
+def minimum_transition(lower, upper, min_transition_for, driven):
     """Return the longest minimum transition among the devices changing between two rungs.
 
     Driven devices are excluded: they hold one interpolated value across both dwells, so

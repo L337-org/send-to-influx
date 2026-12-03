@@ -109,7 +109,7 @@ PID_KEYS = frozenset({"input", "setpoint", "kp", "ki", "kd", "starting_output"})
 OUTPUT_KEYS = frozenset({"cycle_seconds", "min_transition_seconds", "max_level", "stages"})
 STAGE_KEYS = frozenset({"level", "set"})
 ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state", "also_when"})
-PLAN_KEYS = frozenset({"step_minutes", "horizon_hours", "lower", "upper", "cost"})
+PLAN_KEYS = frozenset({"step_minutes", "horizon_hours", "lower", "upper", "cost", "bias_hours"})
 
 #: The plan's step length where the document names none, in minutes. Short against most plants'
 #: time constants, which is what a step must be to see the reading move within it, and half a
@@ -191,15 +191,18 @@ CONTROL_KEY_HELP = {
         "returns to end_state when it stops holding"
     ),
     "plan": (
-        "{lower, upper, cost, step_minutes, horizon_hours}: plan the setpoint ahead from the model "
-        "in parameters and stored forecasts. lower and upper are rules on the reading, held at every "
-        "step where the plant can; write them with the clock for the hours they matter. cost is a rule "
-        "pricing a unit of power for an hour at each step; without one the plan draws least. "
+        "{lower, upper, cost, step_minutes, horizon_hours, bias_hours}: drive the devices from a plan made "
+        "ahead from the model in parameters and stored forecasts; each cycle commands the plan's first step, "
+        "and the pid section runs only on a cycle no plan can be made. lower and upper are rules on the "
+        "reading, held at every step where the plant can; write them with the clock for the hours they "
+        "matter. cost is a rule pricing a unit of power for an hour at each step; without one the plan "
+        "draws least. "
         f"step_minutes is {DEFAULT_PLAN_STEP_MINUTES} where absent and no shorter than output.cycle_seconds. "
-        "Every input the plan "
+        "bias_hours is how quickly the plan corrects a model that is consistently off, the model's own "
+        "time constant where absent. Every input the plan "
         "reads ahead but the one pid.input names, including what the gate and cap read, needs a forecast "
         "this installation collects, to be the clock, or a fallback. Without a usable model or stored "
-        "forecasts the control runs on pid.setpoint. The gate and output.max_level are honoured at every "
+        "forecasts the control runs on its pid section. The gate and output.max_level are honoured at every "
         "step; one that reads the input pid.input names is worked out at the reading the plan predicts, "
         "and lower and upper may not read it. Where the devices are left unchanged while the control may "
         "not act (leave_unchanged), the plan decides what they are left at, and commands it before the "
@@ -371,6 +374,9 @@ STARTING_OUTPUT_NOTES = [
     "nothing to resume - a fresh start, a stored integral that failed its age or document test, or "
     f"a hold longer than {RESUMABLE_HOLD_MINUTES:g} minutes such as the active period closing. A "
     "stored integral that passes its tests is always used instead",
+    "a control with a `plan` runs its PID only on a cycle the plan cannot be made, and then starts it "
+    "from the level the plan last commanded where that was the cycle before; starting_output applies "
+    "there only where the PID starts with no plan to take over from",
     "on the ladder's level scale, and clamped to the ladder after any max_level cap",
     "the value to aim for is the integral `i` once `input` has sat on `setpoint` long enough to "
     "settle: that is the output needed to hold it. Read `i` from the control's history with "
@@ -1225,7 +1231,7 @@ def _check_plan(document, devices, errors) -> None:
         errors.append(f"plan: must be a mapping, got {type(plan).__name__}")
         return
     _check_no_unknown_keys("plan", plan, PLAN_KEYS, errors)
-    for field in ("step_minutes", "horizon_hours"):
+    for field in ("step_minutes", "horizon_hours", "bias_hours"):
         if field in plan and not (_is_number(plan[field]) and 0 < plan[field] < math.inf):
             errors.append(f"plan.{field}: must be a positive number, got {plan[field]!r}")
     for field in ("lower", "upper", "cost"):

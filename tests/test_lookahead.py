@@ -7,6 +7,7 @@ range reads from a stand-in handler and canned series.
 
 import contextlib
 import copy
+import dataclasses
 import datetime
 import types
 
@@ -187,12 +188,11 @@ class TestTheStepsLandOnFixedBoundaries:
     def test_on_a_boundary_the_first_step_is_whole(self):
         assert self.starts(NOW)[0] == (NOW, 15 * 60)
 
-    def test_the_reading_expected_between_step_ends_is_interpolated(self):
-        outlook = Lookahead(heating()).outlook(READING, BINDINGS, NOW, outside_forecast())
-        first, second = outlook.plan.steps[0], outlook.plan.steps[1]
-        assert outlook.predicted_at(NOW) == pytest.approx(READING)
-        assert outlook.predicted_at(NOW + 15 * 60) == pytest.approx(first.reading)
-        assert outlook.predicted_at(NOW + 22.5 * 60) == pytest.approx((first.reading + second.reading) / 2)
+    def test_the_level_commanded_is_the_first_step_s_rung(self):
+        """A mix's level lies between its two stages', as for the level left in place."""
+        lookahead = Lookahead(heating())
+        outlook = lookahead.outlook(READING, BINDINGS, NOW, outside_forecast())
+        assert lookahead.first_level(outlook) == lookahead._level_of(outlook.plan.steps[0].option.rung)
 
 
 class TestWhereEachStepsValuesComeFrom:
@@ -948,3 +948,73 @@ class TestTheModuleStandsAlone:
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "[]"
+
+
+class TestThePlanOffersOnlyWhatTheDevicesCanDo:
+    """A mix is time-shared within each cycle, so one shorter than a changing device's minimum is
+    never run, and a device still inside its minimum keeps its state for this cycle."""
+
+    @staticmethod
+    def mixes(lookahead):
+        return sorted(option.rung for option in lookahead._rungs() if option.rung != int(option.rung))
+
+    def test_with_no_minimum_every_mix_is_offered(self):
+        assert self.mixes(Lookahead(heating())) == [0.25, 0.5, 0.75, 1.25, 1.5, 1.75]
+
+    def test_a_mix_whose_share_the_minimum_would_collapse_is_not_offered(self):
+        """Five-minute cycles: a quarter is 75 s and a half 150 s. A 100 s minimum on the near
+        heater leaves only the half between the rungs that switch it, and the far heater's
+        mixes alone."""
+        document = heating()
+        document["devices"]["near"]["min_transition_seconds"] = 100
+        assert self.mixes(Lookahead(document)) == [0.25, 0.5, 0.75, 1.5]
+
+    def test_a_minimum_longer_than_half_a_cycle_leaves_only_whole_rungs_for_that_device(self):
+        document = heating()
+        document["output"]["min_transition_seconds"] = 600
+        assert self.mixes(Lookahead(document)) == []
+
+    def test_a_driven_device_s_minimum_does_not_constrain_a_mix(self):
+        """A dimmer holds one value across the window rather than switching within it."""
+        document = heating()
+        document["devices"]["near"].update({"parameter": "brightness_pct", "power": {"0": 0.0, "100": 1.5}})
+        document["devices"]["near"]["min_transition_seconds"] = 600
+        for stage, value in zip(document["output"]["stages"], (0, 0, 100)):
+            stage["set"]["near"] = value
+        assert 1.5 in self.mixes(Lookahead(document))
+
+    def outlook(self, frozen, states, reading=6.0):
+        lookahead = Lookahead(heating())
+        bindings = {**BINDINGS, "inside": reading}
+        return lookahead.outlook(reading, bindings, NOW, outside_forecast(), frozen=frozen, states=states)
+
+    def test_a_device_still_inside_its_minimum_is_not_moved_by_the_first_step(self):
+        """Below the floor, so the plan would heat at once; the far heater may not switch on yet,
+        so the first step runs only what leaves it off - nothing, on this ladder - and the
+        steps after it are free."""
+        free = self.outlook(frozenset(), {"far": False, "near": False})
+        held = self.outlook(frozenset({"far"}), {"far": False, "near": False})
+        assert free.plan.steps[0].option.rung > 0
+        assert held.plan.steps[0].option.rung == 0
+        assert any(planned.option.rung > 0 for planned in held.plan.steps[1:])
+
+    def test_a_device_held_where_it_already_is_constrains_nothing_it_would_not(self):
+        """Held on, below the floor: the plan heats anyway, and every rung it can use keeps it on."""
+        held = self.outlook(frozenset({"far"}), {"far": True, "near": False})
+        assert held.plan.steps[0].option.rung >= 1
+
+    def test_devices_in_a_state_the_ladder_does_not_describe_are_not_held(self):
+        """Near on and far off is on no rung, so nothing can keep them there: as the window does,
+        the plan is left free rather than left with nothing."""
+        free = self.outlook(frozenset(), {"far": False, "near": True})
+        held = self.outlook(frozenset({"far", "near"}), {"far": False, "near": True})
+        assert held.plan.steps[0].option.rung == free.plan.steps[0].option.rung
+
+    def test_the_model_planned_with_can_be_corrected(self):
+        """A bias that says the room loses heat faster is what the plan predicts with."""
+        lookahead = Lookahead(heating())
+        corrected = dataclasses.replace(lookahead.model, constant=lookahead.model.constant - 0.5)
+        plain = lookahead.outlook(READING, BINDINGS, NOW, outside_forecast())
+        colder = lookahead.outlook(READING, BINDINGS, NOW, outside_forecast(), model=corrected)
+        assert plain.plan.steps[0].option == colder.plan.steps[0].option
+        assert colder.plan.steps[0].reading < plain.plan.steps[0].reading

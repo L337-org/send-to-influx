@@ -2178,15 +2178,67 @@ def _plan_points(influx):
 
 
 class TestACycleWithAPlan:
-    def test_the_setpoint_is_the_reading_the_plan_expects_at_the_next_cycle(self, planning, influx):
-        """16 degrees against a floor of 18: the plan heats, and the PID chases where the plan
-        expects the room to be a cycle from now, which is above 16."""
+    def test_where_the_plan_heats_its_level_is_commanded_and_its_target_recorded(self, planning, influx, bridge):
+        """16 degrees against a floor of 18: the plan heats, and its first step's level is what
+        the devices are commanded to, from the first cycle. The setpoint recorded is its target,
+        where its heating takes the room by the end of the step, above 16 and no further than 18.
+        The PID was not stepped, so none of its terms is written, and it waits at the plan's
+        level to take over."""
         planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         fields = _fields(_recorded_points(influx)[0])
         assert fields["planned"] == "true"
-        assert float(fields["setpoint"]) == pytest.approx(float(fields["predicted"]))
-        assert 16.0 < float(fields["predicted"]) < 18.0
-        assert "prediction_error" not in fields
+        assert float(fields["demand"]) == 1500.0
+        assert bridge.energised() == {"far": True, "near": True}
+        assert 16.0 < float(fields["setpoint"]) <= 18.0 + 1e-6
+        assert not {"predicted", "prediction_error", "p", "i", "d", "kp", "ki", "kd"} & set(fields)
+        assert float(fields["model_bias"]) == 0.0
+        assert 0.0 <= float(fields["planning_share"]) < 1.0
+        assert (planning.controller.started_from, planning.controller.starting_integral) == ("plan", 1500.0)
+
+    @pytest.mark.parametrize("inside", [24.0, 22.0])
+    def test_where_the_plan_runs_nothing_the_setpoint_is_the_floor_and_nothing_runs(
+        self, state_directory, influx, bridge, inside
+    ):
+        """A room that settles at 20 with nothing on, against a floor of 10: the plan runs
+        nothing all night, so nothing runs, however high a pid.starting_output would have started
+        the PID, and the setpoint recorded is the floor whatever the room reads now."""
+        document = _planning(lower="10")
+        document["parameters"]["model_constant"] = 20.0
+        document["pid"]["starting_output"] = "1500"
+        influx.write_reading("conservatory_temperature", inside)
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            assert (process.controller.started_from, process.controller.starting_integral) == ("plan", 0.0)
+        finally:
+            process.guard.close()
+            process.close()
+        fields = _fields(_recorded_points(influx)[0])
+        assert fields["planned"] == "true"
+        assert float(fields["setpoint"]) == pytest.approx(10.0)
+        assert bridge.energised() == {"far": False, "near": False}
+
+    def test_where_no_plan_can_be_made_the_integral_starts_from_pid_starting_output(self, state_directory, influx):
+        """With the model gone the control runs on pid.setpoint, and starts as it would without
+        a plan."""
+        document = _planning()
+        del document["parameters"]["model_self"]
+        document["pid"]["starting_output"] = "750"
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            assert (process.controller.started_from, process.controller.starting_integral) == (
+                "starting_output",
+                750.0,
+            )
+        finally:
+            process.guard.close()
+            process.close()
+        assert _fields(_recorded_points(influx)[0])["planned"] == "false"
 
     def test_the_rule_s_setpoint_is_recorded_beside_the_plan_s(self, planning, influx):
         """So the two can be compared: setpoint is the plan's, rule_setpoint what pid.setpoint gave."""
@@ -2287,23 +2339,23 @@ class TestACycleWithAPlan:
         assert float(second["prediction_error"]) == pytest.approx(float(second["input"]) - expected)
 
     @pytest.mark.parametrize(
-        "end_state, to, cycle, heated",
+        "end_state, to, cycle",
         [
-            ("leave_unchanged", "05:25", 60, True),
-            ("unenergised", "05:25", 60, False),
-            ("leave_unchanged", "05:32", 300, True),
+            ("leave_unchanged", "05:25", 60),
+            ("unenergised", "05:25", 60),
+            ("leave_unchanged", "05:32", 300),
         ],
         ids=["left", "switched-off", "left-closing-between-boundaries"],
     )
-    def test_before_the_devices_are_left_unchanged_the_plan_s_rung_is_commanded(
-        self, state_directory, influx, bridge, caplog, end_state, to, cycle, heated
+    def test_before_the_window_closes_the_plan_s_rung_is_commanded(
+        self, state_directory, influx, bridge, end_state, to, cycle
     ):
-        """On the last cycle before the window closes, with a PID that asks for nothing: where the
-        devices are then left as they are, they are put at the rung the plan chose for the
-        stretch, which against a floor of 18 from 16 is both heaters; where they are switched
-        off anyway, the PID's demand stands. Closing at 05:32 with five-minute cycles, the cycle at
-        05:28 is the last: the step after its own, 05:30, does not hold, but the next cycle would
-        not act, so this is still the one to command it."""
+        """On the last cycle before the window closes, with a PID that would ask for nothing: the
+        plan decides, so the devices are put at the rung it chose, which against a floor of 18
+        from 16 is both heaters, whether they are then left as they are or switched off. Closing
+        at 05:32 with five-minute cycles, the cycle at 05:28 is the last: the step after its own,
+        05:30, does not hold, but the next cycle would not act, so this is still the one to
+        command the stretch's choice."""
         document = _planning()
         document["pid"].update({"kp": 0.0, "ki": 0.0})
         document["active_period"] = {"from": "23:35", "to": to, "end_state": end_state}
@@ -2311,16 +2363,15 @@ class TestACycleWithAPlan:
         state_directory.set_settings("controls", db="control_db")
         state_directory.write_control(document)
         process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        process.controller._start_pending = False
         try:
-            with caplog.at_level(logging.INFO):
-                minute = 20 if cycle == 60 else 28
-                process.cycle(dt=cycle, moment=NIGHT.replace(hour=5, minute=minute), sleep=_never_sleep)
+            minute = 20 if cycle == 60 else 28
+            process.cycle(dt=cycle, moment=NIGHT.replace(hour=5, minute=minute), sleep=_never_sleep)
         finally:
             process.guard.close()
             process.close()
         assert _fields(_recorded_points(influx)[0])["planned"] == "true"
-        assert bridge.energised() == {"far": heated, "near": heated}
-        assert ("the plan's choice for that stretch" in caplog.text) is heated
+        assert bridge.energised() == {"far": True, "near": True}
 
     def test_the_model_s_error_is_recorded_on_cycles_without_a_plan_too(self, state_directory, influx, monkeypatch):
         """Whether the model describes the plant does not depend on planning succeeding."""
@@ -2542,7 +2593,7 @@ class TestWhenNoPlanCanBeMade:
         with caplog.at_level(logging.INFO):
             self._run(state_directory, _planning(), cycles=3)
         assert [_fields(point)["planned"] for point in _recorded_points(influx)] == ["false", "true", "true"]
-        assert sum("planning its setpoint again" in record.getMessage() for record in caplog.records) == 1
+        assert sum("is planning again" in record.getMessage() for record in caplog.records) == 1
 
     def test_the_report_says_why_and_since_when(self, state_directory, influx, monkeypatch):
         """Down twice, down for another reason, planning, then down again: `since` moves when the
@@ -2581,6 +2632,187 @@ class TestWhenNoPlanCanBeMade:
         assert [report["reaches"] is None for report in reports] == [True, True, True, False, True]
 
 
+class TestThePlanHandsOverToThePID:
+    """A planned cycle commands the plan's level; a cycle that cannot plan hands the output to the PID,
+    which carries on from where the plan had it rather than from nothing."""
+
+    def _run(self, state_directory, document, plans, monkeypatch, caplog=None):
+        """Run one cycle per entry of ``plans``, planning where it is True and failing where False."""
+        import toinflux.control_process as control_process
+
+        real = control_process.stored_forecasts
+        outcomes = iter(plans)
+
+        def forecasts(*args, **kwargs):
+            if not next(outcomes):
+                raise SourceConnectionError("InfluxDB refused the connection")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", forecasts)
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            for index in range(len(plans)):
+                process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60 * index), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        return process
+
+    def test_the_pid_takes_over_from_the_level_the_plan_last_commanded(
+        self, state_directory, influx, bridge, monkeypatch, caplog
+    ):
+        """Planned at both heaters, then planning fails: the PID starts its integral at 1500, the
+        plan's level, so the heaters stay on rather than starting from pid.starting_output's 0,
+        and the log says it took over from the plan."""
+        document = _planning()
+        document["pid"].update({"kp": 0.0, "ki": 0.0, "starting_output": "0"})
+        with caplog.at_level(logging.INFO):
+            process = self._run(state_directory, document, [True, False], monkeypatch)
+        first, second = (_fields(point) for point in _recorded_points(influx))
+        assert (first["planned"], second["planned"]) == ("true", "false")
+        assert float(second["i"]) == 1500.0 and float(second["demand"]) == 1500.0
+        assert bridge.energised() == {"far": True, "near": True}
+        assert (process.controller.started_from, process.controller.starting_integral) == ("plan", 1500.0)
+        took = [record for record in caplog.records if "took over from its plan" in record.getMessage()]
+        assert len(took) == 1
+
+    def test_a_planned_cycle_does_not_announce_a_start(self, state_directory, influx, monkeypatch, caplog):
+        """The PID is held at the plan's level every planned cycle, so nothing starts there."""
+        with caplog.at_level(logging.INFO):
+            self._run(state_directory, _planning(), [True, True, True], monkeypatch)
+        assert not [record for record in caplog.records if "started from" in record.getMessage()]
+        assert not [record for record in caplog.records if "took over" in record.getMessage()]
+
+    @staticmethod
+    def _free(document):
+        document["output"].pop("min_transition_seconds", None)
+        for spec in document["devices"].values():
+            spec.pop("min_transition_seconds", None)
+        return document
+
+    def test_the_plan_takes_the_output_back_when_it_can_plan_again(self, state_directory, influx, monkeypatch):
+        document = self._free(_planning())
+        document["pid"].update({"kp": 0.0, "ki": 0.0, "starting_output": "0"})
+        self._run(state_directory, document, [False, True], monkeypatch)
+        first, second = (_fields(point) for point in _recorded_points(influx))
+        assert (first["planned"], float(first["demand"])) == ("false", 0.0)
+        assert (second["planned"], float(second["demand"])) == ("true", 1500.0)
+
+    def test_the_plan_does_not_move_a_device_still_inside_its_minimum(
+        self, state_directory, influx, bridge, monkeypatch
+    ):
+        """The PID has just switched both heaters off, and they may not switch again for a while:
+        the plan's first step may only run what leaves them off, so it plans and commands that
+        rather than a level the window would refuse."""
+        document = _planning()
+        document["output"]["min_transition_seconds"] = 600
+        document["pid"].update({"kp": 0.0, "ki": 0.0, "starting_output": "0"})
+        self._run(state_directory, document, [False, True], monkeypatch)
+        second = _fields(_recorded_points(influx)[1])
+        assert (second["planned"], float(second["demand"])) == ("true", 0.0)
+        assert bridge.energised() == {"far": False, "near": False}
+
+
+class TestTheModelSBias:
+    """How far the model is off the plant, learned from each prediction error and planned with."""
+
+    def _process(self, state_directory, document=None):
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document or _planning())
+        return ControlProcess("conservatory", settings_file=state_directory.settings_file)
+
+    def _cycles(self, process, influx, readings, start=NIGHT):
+        try:
+            for index, reading in enumerate(readings):
+                influx.write_reading("conservatory_temperature", reading)
+                process.cycle(dt=60, moment=start + datetime.timedelta(seconds=60 * index), sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+
+    def test_a_room_colder_than_expected_moves_the_bias_down_and_is_recorded(self, state_directory, influx):
+        """Both heaters on from 16 the model says lifts the room, and the room stays at 16: the
+        error is negative every cycle, so the bias falls, and the next point records it."""
+        process = self._process(state_directory)
+        self._cycles(process, influx, [16.0, 16.0, 16.0])
+        biases = [float(_fields(point)["model_bias"]) for point in _recorded_points(influx)]
+        assert biases[0] == 0.0
+        assert biases[2] < biases[1] < 0.0
+        assert process.bias.value == pytest.approx(biases[2])
+
+    def test_the_bias_never_passes_what_the_devices_can_answer(self, state_directory, influx):
+        process = self._process(state_directory)
+        self._cycles(process, influx, [16.0] + [0.0] * 6)
+        assert process.bias.value >= -20.0 - 1e-9
+
+    def test_it_survives_a_restart_however_long_ago_it_was_learned(self, state_directory, influx):
+        """Kept through any idle gap, so a restart in one must keep it too: a day later, restored."""
+        first = self._process(state_directory)
+        self._cycles(first, influx, [16.0, 16.0, 16.0])
+        learned = first.bias.value
+        assert learned < 0
+        second = self._process(state_directory)
+        second.transitions._clock = lambda: NIGHT.timestamp() + 86400
+        try:
+            assert second.bias.value == pytest.approx(learned)
+        finally:
+            second.guard.close()
+            second.close()
+
+    def test_an_edit_that_cannot_change_it_keeps_it(self, state_directory, influx):
+        """New gains, a new setpoint rule and new limits change what is chased, not the plant."""
+        first = self._process(state_directory)
+        self._cycles(first, influx, [16.0, 16.0, 16.0])
+        learned = first.bias.value
+        edited = _planning(lower="19", cost="5", bias_hours=2)
+        edited["pid"].update({"kp": 3.0, "ki": 0.1, "setpoint": "target + 1"})
+        second = self._process(state_directory, edited)
+        try:
+            assert second.bias.value == pytest.approx(learned)
+        finally:
+            second.guard.close()
+            second.close()
+
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            lambda document: document["parameters"].update({"model_device_far": 8.0}),
+            lambda document: document["devices"]["far"].update({"device": "another lamp"}),
+            lambda document: document["pid"].update({"input": "inside + 0"}),
+        ],
+        ids=["model", "device", "reading"],
+    )
+    def test_an_edit_to_the_model_or_the_plant_starts_it_afresh(self, state_directory, influx, caplog, edit):
+        first = self._process(state_directory)
+        self._cycles(first, influx, [16.0, 16.0, 16.0])
+        assert first.bias.value < 0
+        document = _planning()
+        edit(document)
+        with caplog.at_level(logging.INFO):
+            second = self._process(state_directory, document)
+        try:
+            assert second.bias.value == 0.0
+            assert "did not resume its model's bias" in caplog.text
+        finally:
+            second.guard.close()
+            second.close()
+
+    def test_it_is_learned_on_a_cycle_the_pid_decides_too(self, state_directory, influx, monkeypatch):
+        """Whether the model describes the plant does not depend on planning succeeding."""
+
+        def unreachable(*args, **kwargs):
+            raise SourceConnectionError("InfluxDB refused the connection")
+
+        process = self._process(state_directory)
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        self._cycles(process, influx, [16.0, 16.0, 16.0])
+        fields = [_fields(point) for point in _recorded_points(influx)]
+        assert [point["planned"] for point in fields] == ["false"] * 3
+        assert float(fields[2]["model_bias"]) != 0.0
+
+
 class TestWhatTheModelExpectsNext:
     """`_expect_next` on its own, against a stand-in process holding only a model, so each kind
     of device and the missing-term case are pinned without a bridge to drive them."""
@@ -2589,7 +2821,7 @@ class TestWhatTheModelExpectsNext:
     def _expect(model, demand, before, driven, bindings=None):
         from types import SimpleNamespace
 
-        process = SimpleNamespace(lookahead=SimpleNamespace(model=model), _expected=None)
+        process = SimpleNamespace(_planning_model=lambda: model, _expected=None)
         ControlProcess._expect_next(process, 10.0, bindings or {}, NIGHT, demand, before, driven)
         return process._expected
 
@@ -2606,17 +2838,18 @@ class TestWhatTheModelExpectsNext:
 
         model = PlantModel(constant=0.0, self_rate=0.0, devices={"lamp": 0.1}, inputs={})
         demand = (self._dwell({"lamp": 40}, 1800.0), self._dwell({"lamp": 80}, 1800.0))
-        expected, due = self._expect(model, demand, {"lamp": 40}, {"lamp": "brightness_pct"})
+        expected, due, seconds = self._expect(model, demand, {"lamp": 40}, {"lamp": "brightness_pct"})
         # The value averaged over the hour is 60, and 0.1 an hour per unit lifts it 6.
         assert expected == pytest.approx(16.0)
         assert due == NIGHT.timestamp() + 3600
+        assert seconds == 3600
 
     def test_a_switched_device_counts_at_its_share_of_the_window(self):
         from toinflux.plant_model import PlantModel
 
         model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={})
         demand = (self._dwell({"heater": True}, 900.0), self._dwell({"heater": False}, 2700.0))
-        expected, _due = self._expect(model, demand, {"heater": False}, {})
+        expected, _due, _seconds = self._expect(model, demand, {"heater": False}, {})
         assert expected == pytest.approx(10.5)
 
     def test_a_term_the_window_does_not_give_leaves_no_expectation(self):

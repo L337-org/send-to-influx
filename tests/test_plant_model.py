@@ -852,3 +852,74 @@ class TestTheModuleStandsAlone:
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "[]"
+
+
+class TestTheBiasEstimate:
+    """How far a model is off its plant, learned from prediction errors and planned with."""
+
+    @pytest.mark.parametrize("self_rate", [-1.5, -0.2, 0.0, 0.3])
+    @pytest.mark.parametrize("seconds", [60.0, 300.0, 1800.0])
+    def test_the_offset_explains_the_error_it_came_from(self, self_rate, seconds):
+        """Added to the constant, the rate moves the model's step by exactly the error."""
+        model = plant_model.PlantModel(constant=1.0, self_rate=self_rate, devices={"heater": 4.0}, inputs={})
+        offset = plant_model.rate_offset(model, -0.37, seconds)
+        corrected = plant_model.PlantModel(1.0 + offset, self_rate, {"heater": 4.0}, {})
+        moved = corrected.step(12.0, {"heater": 0.5}, {}, seconds) - model.step(12.0, {"heater": 0.5}, {}, seconds)
+        assert moved == pytest.approx(-0.37)
+
+    def test_a_step_with_no_length_explains_nothing(self):
+        model = plant_model.PlantModel(1.0, -1.0, {}, {})
+        assert plant_model.rate_offset(model, 1.0, 0.0) == 0.0
+
+    def test_the_time_constant_is_the_plant_s_own_unless_overridden(self):
+        settles = plant_model.PlantModel(0.0, -0.5, {}, {})
+        assert plant_model.bias_hours(settles) == pytest.approx(2.0)
+        assert plant_model.bias_hours(settles, override=0.25) == 0.25
+        drifts = plant_model.PlantModel(0.0, 0.0, {}, {})
+        assert plant_model.bias_hours(drifts) == plant_model.DEFAULT_BIAS_HOURS
+
+    def test_the_bound_is_what_the_devices_can_answer(self):
+        model = plant_model.PlantModel(0.0, -1.0, {"heater": 3.0, "fan": -1.5}, {"outside": 9.0})
+        assert plant_model.bias_bound(model) == 4.5
+
+    def test_a_steady_error_is_learned_at_the_time_constant(self):
+        """With no correction fed back, each cycle adds its share of the offset: a twelfth an hour
+        for five-minute cycles at a one-hour constant."""
+        model = plant_model.PlantModel(0.0, -1.0, {"heater": 10.0}, {})
+        estimate = plant_model.BiasEstimate(hours=1.0, bound=10.0)
+        offset = plant_model.rate_offset(model, -0.1, 300.0)
+        estimate.learn(model, -0.1, 300.0)
+        assert estimate.value == pytest.approx(offset / 12)
+
+    def test_it_settles_where_the_corrected_model_predicts_the_plant(self):
+        """The plant loses 2 an hour more than its model; fed back through the corrected model,
+        the estimate converges on -2 and the error it learns from falls to nothing."""
+        model = plant_model.PlantModel(5.0, -1.0, {"heater": 10.0}, {})
+        plant = plant_model.PlantModel(3.0, -1.0, {"heater": 10.0}, {})
+        estimate = plant_model.BiasEstimate(hours=1.0, bound=10.0)
+        reading, error = 10.0, None
+        for _ in range(200):
+            expected = estimate.applied_to(model).step(reading, {"heater": 0.3}, {}, 300.0)
+            reading = plant.step(reading, {"heater": 0.3}, {}, 300.0)
+            error = reading - expected
+            estimate.learn(model, error, 300.0)
+        assert estimate.value == pytest.approx(-2.0, abs=1e-3)
+        assert abs(error) < 1e-4
+
+    def test_it_never_passes_its_bound(self):
+        model = plant_model.PlantModel(0.0, -1.0, {"heater": 1.0}, {})
+        estimate = plant_model.BiasEstimate(hours=0.01, bound=1.0)
+        for _ in range(10):
+            estimate.learn(model, -50.0, 300.0)
+        assert estimate.value == -1.0
+
+    def test_a_non_finite_error_changes_nothing(self):
+        model = plant_model.PlantModel(0.0, -1.0, {"heater": 1.0}, {})
+        estimate = plant_model.BiasEstimate(hours=1.0, bound=1.0, value=0.2)
+        estimate.learn(model, math.nan, 300.0)
+        assert estimate.value == 0.2
+
+    def test_the_model_planned_with_carries_it_on_its_constant(self):
+        model = plant_model.PlantModel(5.0, -1.0, {"heater": 10.0}, {})
+        assert plant_model.BiasEstimate(1.0, 10.0).applied_to(model) is model
+        assert plant_model.BiasEstimate(1.0, 10.0, value=-0.5).applied_to(model).constant == 4.5

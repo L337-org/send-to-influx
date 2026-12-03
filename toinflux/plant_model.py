@@ -28,6 +28,7 @@ __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
 import bisect
+import dataclasses
 import datetime
 import functools
 import math
@@ -205,6 +206,132 @@ class PlantModel:
             devices={name: number(DEVICE_PREFIX + name) for name in devices if DEVICE_PREFIX + name in parameters},
             inputs={name: number(INPUT_PREFIX + name) for name in inputs if INPUT_PREFIX + name in parameters},
         )
+
+
+#: The bias estimate's time constant, in hours, where the model has no time constant of its own
+#: to take it from: a ``model_self`` of zero or above, a plant that does not settle by itself.
+DEFAULT_BIAS_HOURS = 1.0
+
+
+def rate_offset(model, error, seconds):
+    """Return the constant rate that, added to the model, would have explained a prediction error.
+
+    The inverse of what a change to ``model_constant`` does to :meth:`PlantModel.step`: a rate
+    ``r`` added to the constant moves the reading at the end of a step by ``r`` times the step's
+    response to a unit of drive, which is ``expm1(self x hours) / self``, or the hours themselves
+    where ``model_self`` is zero. Only ``model_self`` enters, so the model the error was measured
+    against and the model before its bias give the same answer.
+
+    Args:
+        model (PlantModel): the model
+        error (float): the reading minus what the model expected, after one step
+        seconds (float): the step's length
+
+    Returns:
+        float: the rate, in the reading's units per hour; zero where the step has no length or
+        the response cannot be worked out
+    """
+    hours = seconds / SECONDS_PER_HOUR
+    if not hours > 0:
+        return 0.0
+    exponent = model.self_rate * hours
+    try:
+        response = hours if exponent == 0.0 else math.expm1(exponent) / model.self_rate
+    except OverflowError:
+        return 0.0
+    if not math.isfinite(response) or response <= 0:
+        return 0.0
+    return error / response
+
+
+def bias_hours(model, override=None):
+    """Return the bias estimate's time constant, in hours.
+
+    **The plant's own time constant unless the document says otherwise**: ``1 / |model_self|``,
+    how long the plant takes to settle by itself. A fast plant then learns its bias in minutes
+    and a slow one over hours, with nothing to set, and a document whose plant needs something
+    else can say so (``plan.bias_hours``).
+
+    Args:
+        model (PlantModel): the model
+        override (float or None): the document's own figure, or None
+
+    Returns:
+        float: hours, positive
+    """
+    if override is not None:
+        return float(override)
+    if model.self_rate < 0:
+        return -1.0 / model.self_rate
+    return DEFAULT_BIAS_HOURS
+
+
+def bias_bound(model):
+    """Return how large a bias estimate may grow, either way, in the reading's units per hour.
+
+    **What every device at full output could move the reading by.** A bias beyond that would
+    say the plant drifts faster than the devices can answer, which no plan can keep its limits
+    against, and is far more likely a model that no longer describes the plant - a refit, not
+    a correction, is what it wants. Bounded by the devices rather than by ``model_constant``,
+    which may be near zero in a model that carries the drift on an input instead.
+
+    Args:
+        model (PlantModel): the model
+
+    Returns:
+        float: the bound, zero where the model gives the devices no effect
+    """
+    return sum(abs(coefficient) for coefficient in model.devices.values())
+
+
+@dataclass
+class BiasEstimate:
+    """How far a planned control's model is off its plant, as a rate added to ``model_constant``.
+
+    **The planned control's integral action.** Re-planning from the measured reading every
+    cycle corrects for anything the plan can see; a model that is consistently wrong is not
+    one of those, and would leave the reading sitting off its limit. Each prediction error is
+    turned into the rate that would have explained it and folded in with a first-order filter,
+    so a persistent error moves the estimate and noise mostly does not. The estimate feeds the
+    model that produces the next expectation, so what it integrates is what is left
+    unexplained, and it settles where the corrected model predicts the plant.
+
+    Attributes:
+        hours (float): the time constant, from :func:`bias_hours`
+        bound (float): the largest it may be either way, from :func:`bias_bound`
+        value (float): the estimate, in the reading's units per hour
+    """
+
+    hours: float
+    bound: float
+    value: float = 0.0
+
+    def learn(self, model, error, seconds) -> None:
+        """Fold one cycle's prediction error into the estimate.
+
+        Args:
+            model (PlantModel): the model the error was measured against
+            error (float): the reading minus what that model expected
+            seconds (float): how long the step it was expected over lasted
+        """
+        if not (math.isfinite(error) and seconds > 0):
+            return
+        weight = min(1.0, (seconds / SECONDS_PER_HOUR) / self.hours)
+        moved = self.value + weight * rate_offset(model, error, seconds)
+        self.value = max(-self.bound, min(self.bound, moved)) if math.isfinite(moved) else self.value
+
+    def applied_to(self, model):
+        """Return the model with the estimate added to its constant.
+
+        Args:
+            model (PlantModel): the document's model
+
+        Returns:
+            PlantModel: the model to plan and predict with
+        """
+        if not self.value:
+            return model
+        return dataclasses.replace(model, constant=model.constant + self.value)
 
 
 @dataclass(frozen=True)

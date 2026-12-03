@@ -15,7 +15,14 @@ import math
 import pytest
 
 from toinflux.controls import DEFAULT_CYCLE_SECONDS
-from toinflux.controller import RESUMABLE_HOLD_SECONDS, Controller, document_digest, first_order_plant, simulate
+from toinflux.controller import (
+    RESUMABLE_HOLD_SECONDS,
+    Controller,
+    bias_fingerprint,
+    document_digest,
+    first_order_plant,
+    simulate,
+)
 from toinflux.exceptions import ConfigError
 from toinflux.rules import RuleEvaluationError
 
@@ -91,21 +98,6 @@ class TestTheLoopControls:
         plant = _plant()
         hot = simulate(controller, plant, 20, lambda pv: {"inside": pv, "target": 18.0, "dew": 30.0}, dt=CYCLE)
         assert hot[-1][0] > 18.5, "a dew point of 30 should have lifted the setpoint well above target"
-
-
-class TestAPlannedLevel:
-    def test_it_replaces_the_demand_for_the_window(self):
-        """The PID still steps, so its demand is recorded, but the window is built from the
-        planned level: here a whole rung, so one dwell for the whole cycle."""
-        controller = Controller(_document())
-        window = controller.step({"inside": 10.0, "target": 18.0}, dt=CYCLE, level=750.0)
-        assert [(dwell.stage.level, dwell.seconds) for dwell in window] == [(750.0, controller.cycle_seconds)]
-        assert controller.last_step.demand != 750.0
-
-    def test_without_one_the_window_follows_the_demand(self):
-        controller = Controller(_document())
-        window = controller.step({"inside": 10.0, "target": 18.0}, dt=CYCLE)
-        assert {dwell.stage.level for dwell in window} != {750.0}
 
 
 class TestAntiWindup:
@@ -969,3 +961,112 @@ class TestDigestingADocument:
         } or {"heater": {"power": {0: 0, "100": 2.0}}}
         assert Controller(document).fingerprint == Controller(document).fingerprint
         assert document_digest(document) == document_digest(document)
+
+
+class TestAPlannedCycle:
+    """The plan's level is commanded and the PID is not stepped; it waits at that level to take over."""
+
+    BINDINGS = {"inside": 15.0, "target": 18.0}
+
+    def _controller(self, clock, **overrides):
+        return Controller(_document(**overrides), time_fn=lambda: clock[0])
+
+    def test_the_plan_s_level_is_what_the_window_runs(self):
+        controller = self._controller([0.0])
+        plan = controller.follow(self.BINDINGS, 1125.0, 16.5)
+        assert [(dwell.stage.level, dwell.seconds) for dwell in plan] == [(750, CYCLE / 2), (1500, CYCLE / 2)]
+        terms = controller.last_step
+        assert (terms.input, terms.setpoint, terms.demand) == (15.0, 16.5, 1125.0)
+        assert (terms.p, terms.i, terms.d, terms.kp, terms.ki, terms.kd) == (None,) * 6
+
+    def test_the_pid_integrates_nothing_on_a_planned_cycle(self):
+        """Fifty cycles a long way below target: a stepped PID would have wound its integral up."""
+        controller = self._controller([0.0])
+        for _ in range(50):
+            controller.resume()
+            controller.follow(self.BINDINGS, 0.0, 16.5)
+        assert controller.pid._integral == 0.0
+
+    def test_a_cap_bounds_the_level_it_waits_at(self):
+        controller = self._controller([0.0], output={"max_level": "750"})
+        controller.follow(self.BINDINGS, 1500.0, 16.5)
+        assert controller.pid._integral == 750.0
+
+    def test_the_next_pid_step_carries_on_from_the_plan_s_level(self):
+        clock = [0.0]
+        controller = self._controller(clock, pid={"kp": 0.0, "ki": 0.0, "starting_output": "0"})
+        controller.resume()
+        controller.follow(self.BINDINGS, 1125.0, 16.5)
+        clock[0] += CYCLE
+        controller.resume()
+        controller.step(self.BINDINGS, dt=CYCLE)
+        assert controller.last_step.i == 1125.0
+        assert (controller.started_from, controller.starting_integral, controller.started_now) == (
+            "plan",
+            1125.0,
+            True,
+        )
+
+    def test_a_plan_that_stopped_long_ago_hands_over_nothing(self):
+        """Held through a closed window longer than a hold may be resumed from: the PID starts as
+        it would with no plan, from pid.starting_output."""
+        clock = [0.0]
+        controller = self._controller(clock, pid={"kp": 0.0, "ki": 0.0, "starting_output": "300"})
+        controller.resume()
+        controller.follow(self.BINDINGS, 1125.0, 16.5)
+        controller.hold()
+        clock[0] += RESUMABLE_HOLD_SECONDS + 1
+        controller.resume()
+        controller.step(self.BINDINGS, dt=CYCLE)
+        assert (controller.started_from, controller.last_step.i) == ("starting_output", 300.0)
+
+    def test_a_level_that_is_not_a_number_fails_the_cycle_and_changes_nothing(self):
+        controller = self._controller([0.0])
+        with pytest.raises(RuleEvaluationError):
+            controller.follow(self.BINDINGS, math.nan, 16.5)
+        assert controller.last_step is None
+
+
+class TestTheBiasFingerprint:
+    """The bias is about the model and the plant, so only an edit to those starts it afresh."""
+
+    @staticmethod
+    def _planned(**overrides):
+        document = _document(**overrides)
+        document["parameters"].update({"model_constant": 1.0, "model_self": -1.0, "model_device_far": 5.0})
+        document.setdefault("plan", {"lower": "target", "horizon_hours": 2})
+        return document
+
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            lambda document: document["pid"].update({"kp": 1.0, "ki": 0.5, "setpoint": "target + 1"}),
+            lambda document: document["pid"].update({"starting_output": "100"}),
+            lambda document: document["plan"].update({"lower": "19", "cost": "3", "bias_hours": 4}),
+            lambda document: document.update({"enable_when": "inside < 30", "safe_state": "leave_unchanged"}),
+            lambda document: document["devices"]["far"].update({"min_transition_seconds": 600}),
+        ],
+        ids=["gains-and-setpoint", "starting-output", "plan", "gating", "minimum"],
+    )
+    def test_an_edit_that_cannot_change_the_model_s_error_keeps_it(self, edit):
+        document = self._planned()
+        edited = self._planned()
+        edit(edited)
+        assert bias_fingerprint(edited) == bias_fingerprint(document)
+
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            lambda document: document["parameters"].update({"model_self": -0.5}),
+            lambda document: document["devices"]["far"].update({"device": "Another heater"}),
+            lambda document: document["inputs"]["inside"].update({"field": "temperature_hall"}),
+            lambda document: document["pid"].update({"input": "inside + 1"}),
+            lambda document: document["output"].update({"stages": STAGES[:2]}),
+        ],
+        ids=["model", "device", "input", "reading", "ladder"],
+    )
+    def test_an_edit_to_the_model_or_the_plant_changes_it(self, edit):
+        document = self._planned()
+        edited = self._planned()
+        edit(edited)
+        assert bias_fingerprint(edited) != bias_fingerprint(document)

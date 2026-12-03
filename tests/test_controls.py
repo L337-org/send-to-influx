@@ -1953,12 +1953,16 @@ class TestThePlanSection:
         del document["plan"]["lower"]
         assert any("needs lower, upper or both" in error for error in validate_control_structure("c", document))
 
-    @pytest.mark.parametrize("key", ["step_minutes", "horizon_hours"])
-    def test_a_step_or_horizon_that_is_not_a_positive_number(self, key):
+    @pytest.mark.parametrize("key", ["step_minutes", "horizon_hours", "bias_hours"])
+    def test_a_step_horizon_or_bias_time_that_is_not_a_positive_number(self, key):
         document = a_planning_control(**{key: 0})
         assert any(
             f"plan.{key}: must be a positive number" in error for error in validate_control_structure("c", document)
         )
+
+    def test_a_bias_time_constant_is_accepted(self):
+        document = a_planning_control(bias_hours=0.5)
+        assert not any("bias_hours" in error for error in validate_control_structure("c", document))
 
     def test_a_step_shorter_than_a_cycle(self):
         document = a_planning_control(step_minutes=2)

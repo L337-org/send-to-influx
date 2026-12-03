@@ -336,15 +336,17 @@ for tuning.
 
 | Field | Unit | Notes |
 |---|---|---|
-| `input`, `setpoint` | - | In whatever units the control's `pid.input` and `pid.setpoint` rules produce; `setpoint` is the plan's where `planned` is true |
+| `input`, `setpoint` | - | In whatever units the control's `pid.input` and `pid.setpoint` rules produce; `setpoint` is the plan's target where `planned` is true |
 | `rule_setpoint` | - | A control with a plan, on a planned cycle: what the `pid.setpoint` rule gave, in `input`'s units |
-| `demand`, `delivered` | - | On the control's own level scale, the `level` of its stages |
-| `p`, `i`, `d` | - | Each term's share of `demand`, on the same level scale; `i` is the integral |
+| `demand`, `delivered` | - | On the control's own level scale, the `level` of its stages; `demand` is the plan's first step's where `planned` is true |
+| `p`, `i`, `d` | - | Each term's share of `demand`, on the same level scale; `i` is the integral. Absent, with the gains, where `planned` is true |
 | `kp` | - | Levels per unit of input error |
 | `ki` | - | Levels per unit of input error per second |
 | `kd` | - | Levels per unit of input change per second |
-| `planned` | - | A control with a plan: whether the setpoint came from it (true) or from `pid.setpoint` (false) |
-| `predicted`, `prediction_error` | - | A control with a plan: the reading the plan expects at the next cycle, and this cycle's `input` minus what the model expected from what the devices were actually told to do, both in `input`'s units |
+| `planned` | - | A control with a plan: whether the plan decided this cycle's level (true) or the PID did, towards `pid.setpoint` (false) |
+| `prediction_error` | - | A control with a plan and a model: this cycle's `input` minus what the model, corrected by `model_bias`, expected from what the devices were actually told to do, in `input`'s units |
+| `model_bias` | - | A control with a plan and a model: how far the model is off the plant, in `input`'s units per hour, added to `model_constant` for planning |
+| `planning_share` | - | Where `planned` is true: the share of its time allowance planning took, 0 to 1 |
 
 Each cycle also writes one point per device to the `control_device` measurement, tagged `control`,
 `device` and, for a driven device, `parameter`:

@@ -40,17 +40,22 @@ from toinflux.staging import build_ladder, cap_ladder, plan_window, reachable_la
 class StepTerms:
     """What one step of the loop worked from and arrived at, for the record of it.
 
+    **The PID's terms only where the PID decided.** A planned cycle commands its plan's level and
+    does not step the PID, so its terms and gains are None there: a shadow PID's numbers beside a
+    level it did not choose would mislead anybody tuning it.
+
     Attributes:
         input (float): the evaluated input rule
-        setpoint (float): the setpoint in force: the plan's where one set it, otherwise the
-            evaluated setpoint rule
-        demand (float): what the PID asked for, on the ladder's level scale
-        p (float): the proportional term's contribution to the demand
-        i (float): the integral, which is the integral term's contribution
-        d (float): the derivative term's contribution
-        kp (float): the proportional gain in effect
-        ki (float): the integral gain in effect
-        kd (float): the derivative gain in effect
+        setpoint (float): the setpoint in force: on a planned cycle the plan's target, the
+            reading that gives up nothing; otherwise the evaluated setpoint rule
+        demand (float): the level asked of the ladder: the plan's first step on a planned cycle,
+            otherwise what the PID asked for
+        p (float or None): the proportional term's contribution to the demand
+        i (float or None): the integral, which is the integral term's contribution
+        d (float or None): the derivative term's contribution
+        kp (float or None): the proportional gain in effect
+        ki (float or None): the integral gain in effect
+        kd (float or None): the derivative gain in effect
         curve (tuple): Stage, the ladder as capped for this step, which a driven device's
             value was read off and which ``delivered`` is read back against
     """
@@ -58,12 +63,12 @@ class StepTerms:
     input: float
     setpoint: float
     demand: float
-    p: float
-    i: float
-    d: float
-    kp: float
-    ki: float
-    kd: float
+    p: "float | None"
+    i: "float | None"
+    d: "float | None"
+    kp: "float | None"
+    ki: "float | None"
+    kd: "float | None"
     curve: tuple
 
 
@@ -154,6 +159,32 @@ def _loop_material(document):
     return material
 
 
+def bias_fingerprint(document):
+    """Return what a planned control's bias estimate is only meaningful against.
+
+    **The loop's own fingerprint, less what cannot change how far the model is off the plant.**
+    Built the same way, everything less a named few, for the reason :attr:`Controller.fingerprint`
+    gives: a missed exclusion costs some re-learning, a missed inclusion resumes from an
+    estimate about another plant. Its few are the loop's, and the PID's section bar the reading
+    it names, and the plan's own section: gains, a setpoint rule, limits, cost, step, horizon and
+    the bias's own time constant change what is chased or how quickly, not what the model gets
+    wrong. The model, the devices, what each input reads, the controlled reading and the ladder
+    are all still in it.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        str: a short digest, stable across processes and Python versions
+    """
+    material = {key: value for key, value in _loop_material(document).items() if key != "plan"}
+    pid = material.get("pid")
+    if isinstance(pid, dict):
+        material["pid"] = {key: value for key, value in pid.items() if key == "input"}
+    encoded = json.dumps(_with_text_keys(material), sort_keys=True, default=str)
+    return hashlib.sha256(encoded.encode()).hexdigest()[:16]
+
+
 class Controller:
     """The PID and ladder for one control, stepped once per cycle window.
 
@@ -212,7 +243,8 @@ class Controller:
         #: was carried into it: true for a new controller, and after a hold too long to resume.
         self._start_pending = True
         #: How the integral began the current stretch of control: ``resumed`` (a stored
-        #: integral that passed its tests), ``starting_output`` or ``zero``. None before the
+        #: integral that passed its tests), ``plan`` (the level a plan commanded the cycle
+        #: before, on a planned control), ``starting_output`` or ``zero``. None before the
         #: first step. Reported by `get_control_state`, because which one happened is
         #: otherwise invisible and is the first question when a loop opens high or low.
         self.started_from: "str | None" = None
@@ -221,6 +253,9 @@ class Controller:
         #: Whether the step just taken was the one that decided the start, so the process,
         #: which knows the control's name, can say so once.
         self.started_now = False
+        #: Whether the PID has just been handed the output by a plan, so the next PID step
+        #: says so: see :meth:`resume`.
+        self._handed_over = False
         self.pid = PID(
             Kp=float(tunings.get("kp", 0.0)),
             Ki=float(tunings.get("ki", 0.0)),
@@ -272,7 +307,7 @@ class Controller:
         """
         return finite(self._input_rule.evaluate(bindings), "pid.input")
 
-    def step(self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None, level=None):
+    def step(self, bindings, dt=None, frozen=frozenset(), states=None):
         """Run one cycle and return how the window should be spent.
 
         Args:
@@ -283,12 +318,6 @@ class Controller:
                 the window may only use rungs that leave them where they are
             states (dict or None): device name to the state it is currently in, which is what
                 "leave them where they are" is measured against
-            setpoint (float or None): the setpoint a plan set, used in place of ``pid.setpoint``;
-                None to evaluate the rule
-            level (float or None): the level a plan commands for this window in place of the
-                PID's demand, where the devices are about to be left as they are; None to
-                follow the PID. The PID is still stepped, so its terms are recorded and it
-                resumes from where it was.
 
         Returns:
             tuple: Dwell, filling one cycle window
@@ -312,10 +341,7 @@ class Controller:
         # integral, the integral is nan from then on, and every later cycle returns nan
         # however good the data becomes. A control that fails safe for ever after one bad
         # rule evaluation is worse than one that skips a cycle.
-        if setpoint is None:
-            setpoint = finite(self._setpoint_rule.evaluate(bindings), "pid.setpoint")
-        else:
-            setpoint = finite(setpoint, "the planned setpoint")
+        setpoint = finite(self._setpoint_rule.evaluate(bindings), "pid.setpoint")
         process_variable = finite(self._input_rule.evaluate(bindings), "pid.input")
         # The setpoint as a name, for the starting output. Its value rather than its text, so a
         # rule reading it cannot drift from the setpoint actually in force.
@@ -323,29 +349,10 @@ class Controller:
         starting = None
         if self._start_pending and self._starting_rule is not None:
             starting = finite(self._starting_rule.evaluate(later), "pid.starting_output")
-        self.started_now = False
-        ladder = self.ladder
-        limits = None
-        if self._max_level_rule is not None:
-            cap = self._max_level_rule.evaluate(bindings)
-            ladder = cap_ladder(self.ladder, cap)
-            limits = (ladder[0].level, ladder[-1].level)
-        # After the cap and deliberately *not* reflected in `limits` above. A cap is a
-        # standing instruction and the integral should stop winding towards what it forbids;
-        # a frozen device is a wait of a window or two, and narrowing the limits for it would
-        # have the PID forget the demand it is part way through building and pay it back as
-        # overshoot the moment the device came free.
-        # Kept before the freeze narrows it: `plan_window` picks rungs from the reachable
-        # ladder and reads a driven device's value off this one, because a frozen device
-        # constrains what may be switched rather than what another device should hold.
-        curve = ladder
-        ladder = reachable_ladder(ladder, frozen, states or {})
+        # Said by the first PID step after a plan handed over, as a start this step decided is.
+        self.started_now, self._handed_over = self._handed_over, False
+        ladder, curve = self._ladders(bindings, frozen, states)
         self.pid.setpoint = setpoint
-        if limits is not None:
-            # The limits follow the cap. Left at the full ladder's range, the integral would
-            # keep accumulating towards a level the cap has just forbidden, and every cycle
-            # spent capped would be paid back as overshoot the moment it lifted.
-            self.pid.output_limits = limits
         if self._start_pending:
             self._start(starting)
         demand = self.pid(process_variable, dt=dt)
@@ -360,10 +367,7 @@ class Controller:
                 "the controller was stepped while it was held, so it has no demand to give - "
                 "call resume() before step() after a hold or a resume_from()"
             )
-        # A planned level goes through the same window as a demand, so a cap or a device held by
-        # its minimum constrains it exactly as it would the PID.
-        commanded = demand if level is None else finite(level, "the planned level")
-        plan = plan_window(ladder, commanded, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
+        plan = plan_window(ladder, demand, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
         # After the plan, so a step that raised leaves the previous terms rather than terms for
         # a demand nothing acted on.
         self.last_step = StepTerms(
@@ -383,12 +387,100 @@ class Controller:
         # to one that was met until you can see which rung was chosen.
         if logging.getLogger().isEnabledFor(logging.DEBUG):
             logging.debug(
-                "input=%.3f setpoint=%.3f demand=%.1f (p=%.1f i=%.1f d=%.1f)%s plan=%s%s",
+                "input=%.3f setpoint=%.3f demand=%.1f (p=%.1f i=%.1f d=%.1f) plan=%s%s",
                 process_variable,
                 setpoint,
                 demand,
                 *self.pid.components,
-                "" if level is None else f" planned level={level:g}",
+                ", ".join(f"level {dwell.stage.level:g} for {dwell.seconds:.0f}s" for dwell in plan),
+                f", held={render_values(sorted(frozen))}" if frozen else "",
+            )
+        return plan
+
+    def _ladders(self, bindings, frozen, states):
+        """Return this cycle's ladder to choose rungs from, and the curve to read values off.
+
+        Moves the PID's output limits to follow any cap, so the integral, whoever sets it,
+        stays within what the ladder may deliver this cycle.
+
+        Args:
+            bindings (dict): this cycle's bindings
+            frozen (frozenset): switched devices that may not change this cycle
+            states (dict or None): device name -> the state it is in now
+
+        Returns:
+            tuple: (the reachable ladder, the capped curve), Stage each
+
+        Raises:
+            RuleEvaluationError: where the cap cannot be evaluated
+        """
+        ladder = self.ladder
+        if self._max_level_rule is not None:
+            cap = self._max_level_rule.evaluate(bindings)
+            ladder = cap_ladder(self.ladder, cap)
+            # The limits follow the cap. Left at the full ladder's range, the integral would
+            # keep accumulating towards a level the cap has just forbidden, and every cycle
+            # spent capped would be paid back as overshoot the moment it lifted.
+            self.pid.output_limits = (ladder[0].level, ladder[-1].level)
+        # After the cap and deliberately *not* reflected in the limits above. A cap is a
+        # standing instruction and the integral should stop winding towards what it forbids;
+        # a frozen device is a wait of a window or two, and narrowing the limits for it would
+        # have the PID forget the demand it is part way through building and pay it back as
+        # overshoot the moment the device came free.
+        # Kept before the freeze narrows it: `plan_window` picks rungs from the reachable
+        # ladder and reads a driven device's value off this one, because a frozen device
+        # constrains what may be switched rather than what another device should hold.
+        return reachable_ladder(ladder, frozen, states or {}), ladder
+
+    def follow(self, bindings, level, setpoint, frozen=frozenset(), states=None):
+        """Run one planned cycle: command the level the plan's first step runs, not the PID's.
+
+        **The plan drives; the PID waits to take over.** It is not stepped, so nothing it would
+        integrate against a target it is not chasing accumulates, and it is left held at the
+        level commanded: where the next cycle cannot plan, :meth:`resume` hands it that level
+        as its integral, so the device output carries on from where the plan had it rather
+        than from zero or a rule's estimate. The level goes through the same window as a demand,
+        so a cap or a device held by its minimum constrains it exactly as it would the PID.
+
+        Args:
+            bindings (dict): name -> value for every input and parameter the rules read
+            level (float): the level the plan's first step runs
+            setpoint (float): the plan's target, the reading that gives up nothing, recorded as
+                the setpoint
+            frozen (frozenset): devices whose ``min_transition_seconds`` has not elapsed
+            states (dict or None): device name to the state it is currently in
+
+        Returns:
+            tuple: Dwell, filling one cycle window
+
+        Raises:
+            RuleEvaluationError: where the reading, the cap, the level or the target is not a
+                finite number. The controller is left untouched
+            ConfigError: where the cycle window or the cap is unusable
+        """
+        level = finite(level, "the planned level")
+        setpoint = finite(setpoint, "the plan's target")
+        process_variable = finite(self._input_rule.evaluate(bindings), "pid.input")
+        ladder, curve = self._ladders(bindings, frozen, states)
+        plan = plan_window(ladder, level, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
+        low, high = self.pid.output_limits
+        handover = min(high, level) if high is not None else level
+        handover = max(low, handover) if low is not None else handover
+        self.pid.set_auto_mode(False)
+        self.pid._integral = handover
+        # Fresh every planned cycle, so the hand-over is judged by how long ago the plan last
+        # commanded, as any hold is, and a plan that stopped hours ago hands over nothing.
+        self._held = {"integral": handover, "at": self._clock(), "plan": True}
+        self._start_pending = False
+        self.started_now = self._handed_over = False
+        self.started_from, self.starting_integral = "plan", handover
+        self.last_step = StepTerms(process_variable, setpoint, level, None, None, None, None, None, None, curve=curve)
+        if logging.getLogger().isEnabledFor(logging.DEBUG):
+            logging.debug(
+                "input=%.3f target=%.3f planned level=%g plan=%s%s",
+                process_variable,
+                setpoint,
+                level,
                 ", ".join(f"level {dwell.stage.level:g} for {dwell.seconds:.0f}s" for dwell in plan),
                 f", held={render_values(sorted(frozen))}" if frozen else "",
             )
@@ -655,8 +747,15 @@ class Controller:
         for name, value in carried.items():
             if value is not None:
                 setattr(self.pid, name, value)
+        handed = brief and bool((self._held or {}).get("plan")) and not restored
         if starting:
-            if restored or explicit:
+            if handed:
+                # A plan commanded this level a moment ago, and a cycle that cannot plan carries on
+                # from it. Said by the next PID step, since a planned cycle sets this every time.
+                self._start_pending = False
+                self.started_from, self.starting_integral = "plan", float(last_output)
+                self._handed_over = True
+            elif restored or explicit:
                 # A stored integral put back by `resume_from`, or a caller's own value: the
                 # start is decided, and `pid.starting_output` must not overwrite it.
                 self._start_pending = False

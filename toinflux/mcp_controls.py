@@ -521,11 +521,11 @@ def _control_state_result(name, settings_file=None, supervisor=None):
             # The question a reader actually has: would a restart keep this, or start over?
             "matches_document": fingerprint is not None and stored.get("fingerprint") == fingerprint,
             # How the integral began the current stretch of control, and from what. Passed
-            # through only where it is one of the three the controller writes, because this
+            # through only where it is one of the values the controller writes, because this
             # is a hand-editable file and the value reaches a model.
             "started_from": (
                 stored.get("started_from")
-                if stored.get("started_from") in ("resumed", "starting_output", "zero")
+                if stored.get("started_from") in ("resumed", "plan", "starting_output", "zero")
                 else None
             ),
             "starting_integral": (

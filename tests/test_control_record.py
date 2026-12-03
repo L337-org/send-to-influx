@@ -9,6 +9,7 @@ __author__ = "Gavin Lucas"
 __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
+import dataclasses
 import logging
 
 import pytest
@@ -110,11 +111,26 @@ class TestAPoint:
     def test_every_field_it_writes_is_described_to_readers(self, record, influx):
         """An agent tuning the loop reads the meanings from here; a field written with none
         would reach it as a bare name."""
-        plan = {"planned": True, "predicted": 9.5, "rule_setpoint": 8.0, "prediction_error": -0.1}
+        plan = {
+            "planned": True,
+            "rule_setpoint": 8.0,
+            "prediction_error": -0.1,
+            "model_bias": -0.2,
+            "planning_share": 0.05,
+        }
         record.write(ACTIVE, TERMS, delivered=750.0, timestamp=1700000000, plan=plan)
         _series, fields, _stamp = _written(influx)[0].rsplit(" ", 2)
         written = {pair.split("=", 1)[0] for pair in fields.split(",")}
         assert written == set(ControlRecord.MCP_FIELD_METADATA)
+
+    def test_a_planned_cycle_writes_no_pid_terms(self, record, influx):
+        """The plan decided and the PID was not stepped, so a gain or a term beside the plan's
+        level would describe a decision nobody made."""
+        planned = dataclasses.replace(TERMS, p=None, i=None, d=None, kp=None, ki=None, kd=None)
+        record.write(ACTIVE, planned, delivered=750.0, timestamp=1700000000, plan={"planned": True})
+        _series, fields, _stamp = _written(influx)[0].rsplit(" ", 2)
+        written = {pair.split("=", 1)[0] for pair in fields.split(",")}
+        assert written == {"input", "setpoint", "demand", "delivered", "planned", "state"}
 
 
 class TestADevicePoint:

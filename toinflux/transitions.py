@@ -133,8 +133,9 @@ def _usable_identity(value):
 
 #: The file's only top-level keys, and all the reader looks at. See `TransitionLog._sections`.
 #: ``plan`` is what the control's planner last reported, for `get_control_state`; nothing the
-#: control does reads it back.
-SECTIONS = ("devices", "pid", "plan")
+#: control does reads it back. ``bias`` is a planned control's estimate of how far its model is
+#: off its plant, which it does read back - see `TransitionLog.bias_state`.
+SECTIONS = ("devices", "pid", "plan", "bias")
 
 
 def _empty_sections():
@@ -241,6 +242,7 @@ class TransitionLog:
         self.entries = _usable_entries(sections["devices"])
         self._pid = sections["pid"]
         self._plan = sections["plan"]
+        self._bias = sections["bias"]
 
     def _load(self):
         """Return both stored sections, from a single read of the file.
@@ -314,7 +316,8 @@ class TransitionLog:
             stored (dict): the parsed file, already known to be a mapping
 
         Returns:
-            dict: ``{"devices": mapping, "pid": mapping, "plan": mapping}``, any possibly empty
+            dict: ``{"devices": mapping, "pid": mapping, "plan": mapping, "bias": mapping}``, any
+            possibly empty
         """
         # **Each section is read from its own key, and no value decides how another is read.**
         # The writer emits exactly these keys. Anything else at the top of the file - a
@@ -450,6 +453,74 @@ class TransitionLog:
             now (float or None): epoch seconds; read from the clock when None
         """
         self._plan = {**report, "at": float(self._clock() if now is None else now)}
+
+    @property
+    def bias(self):
+        """Return the stored bias estimate as written, without judging it.
+
+        Returns:
+            dict: the stored entry, empty where there is none
+        """
+        return dict(self._bias)
+
+    def bias_state(self, fingerprint):
+        """Return the bias estimate worth resuming from, or None to start from zero.
+
+        **No age limit, unlike the loop's integral.** An integral is a demand, right for the
+        stretch it was earned in, and a stale one drives the devices directly; the bias is how
+        far the model is off this plant, which mostly holds from one night to the next, and a
+        stale one only nudges a plan that still starts from the measured reading and still keeps
+        its limits. It is kept through any idle gap, so it must survive a restart in one too.
+        The fingerprint is the guard that matters: a different model, devices, inputs or
+        reading make it about another plant.
+
+        Args:
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            float or None: the estimate, or None
+        """
+        entry = self._bias
+        if not entry or entry.get("fingerprint") != fingerprint or not usable_number(entry.get("value")):
+            return None
+        return float(entry["value"])
+
+    def note_bias(self, value, fingerprint, expected=None, now=None) -> None:
+        """Note the bias estimate, written with the loop's state rather than on its own.
+
+        Args:
+            value (float): the estimate
+            fingerprint (str): what the current document's model and plant hash to
+            expected (tuple or None): what the model expects the reading to be at the next
+                cycle - (reading, unix seconds it is for, seconds it was stepped over) - so a
+                restart between the two cycles still learns from the error
+            now (float or None): epoch seconds; read from the clock when None
+        """
+        self._bias = {
+            "value": float(value),
+            "fingerprint": fingerprint,
+            "at": float(self._clock() if now is None else now),
+        }
+        if expected is not None:
+            self._bias["expected"] = [float(part) for part in expected]
+
+    def expected_state(self, fingerprint):
+        """Return what the model expected the next reading to be, where it is about this plant.
+
+        Not judged for age here: the cycle compares when it was for with when the cycle
+        begins, as it does for one carried in memory, and refuses one that is not this cycle's.
+
+        Args:
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            tuple or None: (reading, unix seconds it is for, seconds it was stepped over), or None
+        """
+        entry = self._bias
+        expected = entry.get("expected") if entry and entry.get("fingerprint") == fingerprint else None
+        if not isinstance(expected, list) or len(expected) != 3 or not all(usable_number(part) for part in expected):
+            return None
+        return tuple(float(part) for part in expected)
 
     def states(self):
         """Return what each device was last commanded to.
@@ -631,7 +702,9 @@ class TransitionLog:
             )
             try:
                 with handle:
-                    json.dump({"devices": self.entries, "pid": self._pid, "plan": self._plan}, handle)
+                    json.dump(
+                        {"devices": self.entries, "pid": self._pid, "plan": self._plan, "bias": self._bias}, handle
+                    )
                 os.chmod(handle.name, stat.S_IRUSR | stat.S_IWUSR)
                 os.replace(handle.name, self.path)
             except BaseException:
