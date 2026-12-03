@@ -839,6 +839,28 @@ class TestStartingOutput:
         assert (controller.started_from, controller.starting_integral) == ("starting_output", 600)
         assert controller.started_now
 
+    def test_a_plan_s_start_is_used_in_place_of_the_rule(self):
+        clock = [0.0]
+        controller = self._controller(clock, starting_output=600)
+        clock[0] += CYCLE
+        controller.step({"inside": 15.0, "outside": 5.0, "target": 18.0}, dt=CYCLE, starting=0.0)
+        assert controller.pid._integral == pytest.approx(0.0)
+        assert (controller.started_from, controller.starting_integral) == ("plan", 0.0)
+
+    def test_a_ceiling_below_the_integral_lowers_it_and_none_leaves_it(self):
+        clock = [0.0]
+        controller = self._controller(clock, starting_output=600)
+        self._step(controller, clock)
+        clock[0] += CYCLE
+        controller.step({"inside": 15.0, "outside": 5.0, "target": 18.0}, dt=CYCLE, ceiling=None)
+        assert controller.pid._integral == pytest.approx(600)
+        clock[0] += CYCLE
+        controller.step({"inside": 15.0, "outside": 5.0, "target": 18.0}, dt=CYCLE, ceiling=1000.0)
+        assert controller.pid._integral == pytest.approx(600)
+        clock[0] += CYCLE
+        controller.step({"inside": 15.0, "outside": 5.0, "target": 18.0}, dt=CYCLE, ceiling=0.0)
+        assert controller.pid._integral == pytest.approx(0.0)
+
     def test_a_number_and_a_rule_reading_the_setpoint_both_work(self):
         clock = [0.0]
         controller = self._controller(clock, starting_output="50 * (setpoint - outside)")
