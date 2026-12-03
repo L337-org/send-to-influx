@@ -279,9 +279,9 @@ class TestAgainstEveryPossiblePlan:
 
 
 class TestTheTarget:
-    """The reading a plan has the PID aim for: the one that gives up nothing, furthest the way
-    the plant drifts without its devices - not the plan's own predicted reading, which starts
-    from the reading now and so only follows it."""
+    """The plan's target, recorded as its setpoint: the reading that gives up nothing, furthest
+    the way the plant drifts without its devices - not the plan's own predicted reading, which
+    starts from the reading now and so only follows it."""
 
     def test_a_room_that_coasts_above_its_floor_aims_at_the_floor_not_at_where_it_is(self):
         """Settling at 10 with nothing on, against a floor of 5: nothing need ever run, so the

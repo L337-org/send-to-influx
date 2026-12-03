@@ -483,7 +483,11 @@ class ControlProcess:
         self._bias_fingerprint = None
         if self.lookahead is not None and self.lookahead.model is not None:
             model = self.lookahead.model
-            self.bias = BiasEstimate(hours=bias_hours(model, self.lookahead.bias_hours), bound=bias_bound(model))
+            stages = (self.document.get("output") or {}).get("stages") or []
+            self.bias = BiasEstimate(
+                hours=bias_hours(model, self.lookahead.bias_hours),
+                bound=bias_bound(model, stages, self.controller.driven),
+            )
             self._bias_fingerprint = bias_fingerprint(self.document)
             self._resume_the_bias()
         #: The planner's last report, in memory, so ``since`` carries from one cycle to the next.
@@ -739,8 +743,7 @@ class ControlProcess:
         # this window's changes against it.
         before = self.transitions.states()
         switched_frozen = frozenset(frozen - set(driven))
-        target, plan_fields, outlook = self._plan(bindings, moment, frozen=switched_frozen, states=before)
-        level = self._planned_level(outlook, bindings, moment, plan_fields)
+        target, plan_fields, outlook, level = self._plan(bindings, moment, frozen=switched_frozen, states=before)
         if level is not None:
             demand = self.controller.follow(bindings, level, target, frozen=switched_frozen, states=before)
         else:
@@ -828,25 +831,22 @@ class ControlProcess:
                 windows, held_by_minimum(frozen, driven, before), driven, timestamp=self._stamp(moment)
             )
 
-    def _planned_level(self, outlook, bindings, moment, fields):
-        """Return the level this cycle's plan commands, or None where the PID decides.
+    def _planned_level(self, outlook, bindings, moment):
+        """Return the level this cycle's plan commands, or None where it has none to command.
 
         **The plan drives.** Its first step's level is commanded, unless this is the cycle that
         chooses what the devices are left at for a stretch they are left unchanged, in which case
         it is that stretch's choice.
 
         Args:
-            outlook (Outlook or None): this cycle's plan, or None where none was made
+            outlook (Outlook): this cycle's plan
             bindings (dict): this cycle's bindings
             moment (datetime.datetime): when the cycle began
-            fields (dict or None): the plan's fields for this cycle's point, corrected here where
-                the plan turns out to have nothing to command
 
         Returns:
-            float or None: the level
+            float or None: the level; None where the first step runs the state the devices are
+            put in while the control may not act, which is no level on the ladder
         """
-        if outlook is None:
-            return None
         level = None
         if self.lookahead.leaves_unchanged:
             following = moment.timestamp() + self.cycle_seconds
@@ -854,13 +854,6 @@ class ControlProcess:
             level = self.lookahead.level_to_leave(outlook, closing=closing)
         if level is None:
             level = self.lookahead.first_level(outlook)
-        if level is None:
-            # The first step runs the state the devices are put in while the control may not act,
-            # which only a gate reading the reading can lead to while this cycle acts: nothing on
-            # the ladder to command, so the PID decides this cycle.
-            fields["planned"] = False
-            fields.pop("planning_share", None)
-            fields.pop("rule_setpoint", None)
         return level
 
     def _resume_the_loop(self) -> None:
@@ -897,8 +890,8 @@ class ControlProcess:
         if stored is None:
             if self.transitions.bias:
                 logging.info(
-                    "Control %r did not resume its model's bias estimate, because its model, devices, inputs or "
-                    "ladder have changed since it was learned, so it starts from zero",
+                    "Control %r did not resume its model's bias estimate, because its model, devices, inputs, "
+                    "pid.input or ladder have changed since it was learned, so it starts from zero",
                     self.name,
                 )
             return
@@ -1031,14 +1024,15 @@ class ControlProcess:
 
         Returns:
             tuple: (the plan's target or None, the fields for the cycle's point or None, the
-            Outlook or None)
+            Outlook or None, the level the plan commands or None). Every element but the fields
+            is None where the PID decides this cycle
 
         Raises:
             RuleEvaluationError: where ``pid.input`` cannot be evaluated, which fails the cycle
                 whether or not there is a plan
         """
         if self.lookahead is None:
-            return None, None, None
+            return None, None, None, None
         now = moment.timestamp()
         reading = self.controller.reading(bindings)
         fields = {}
@@ -1084,23 +1078,19 @@ class ControlProcess:
                 states=states,
             )
         except (PlanningError, SourceConnectionError) as exc:
-            # Tolerated, and said once per reason rather than every cycle: the PID carries on
-            # under its setpoint rule, which is what the control did before it had a plan.
-            reason = render_external(exc)
-            self._problems.report(
-                "plan",
-                logging.WARNING,
-                "Control %r cannot plan, so its PID drives the devices towards pid.setpoint: %s",
-                self.name,
-                reason,
-                # The reason without what moves every cycle - addresses and durations, as for every
-                # repeating problem, and the planner's own step times and counts - so a reason
-                # that persists is said once, and a different one is said again.
-                identity=without_moving_detail(_PLAN_MOVING.sub("#", reason)),
+            return self._cannot_plan(now, fields, render_external(exc))
+        level = self._planned_level(outlook, bindings, moment)
+        if level is None:
+            # Only a gate that reads the reading can lead here while this cycle acts: the plan
+            # expects the control not to be acting over its first step, so has nothing on the
+            # ladder for it to run. Said as a reason like any other, so the log, the point and
+            # `get_control_state` all say the PID decided and why.
+            return self._cannot_plan(
+                now,
+                fields,
+                "its first step leaves the devices as the control leaves them while it may not act, "
+                "so it has no level to command",
             )
-            fields["planned"] = False
-            self._report_plan(now, reason=reason)
-            return None, fields, None
         self._problems.cleared("plan", "Control %r is planning again, so its plan drives the devices", self.name)
         fields["planned"] = True
         # How much of its allowance planning took, reads included, so a plan close to running out
@@ -1110,7 +1100,36 @@ class ControlProcess:
         if rule is not None:
             fields["rule_setpoint"] = rule
         self._report_plan(now, reaches=outlook.horizon)
-        return outlook.plan.target, fields, outlook
+        return outlook.plan.target, fields, outlook, level
+
+    def _cannot_plan(self, now, fields, reason):
+        """Say that this cycle has no plan to drive the devices, and return what `_plan` returns.
+
+        Tolerated, and said once per reason rather than every cycle: the PID carries on under its
+        setpoint rule, which is what the control did before it had a plan.
+
+        Args:
+            now (float): unix seconds, the start of this cycle
+            fields (dict): the plan's fields so far for this cycle's point
+            reason (str): why, for the log and `get_control_state`
+
+        Returns:
+            tuple: (None, the fields, None, None)
+        """
+        self._problems.report(
+            "plan",
+            logging.WARNING,
+            "Control %r cannot plan, so its PID drives the devices towards pid.setpoint: %s",
+            self.name,
+            reason,
+            # The reason without what moves every cycle - addresses and durations, as for every
+            # repeating problem, and the planner's own step times and counts - so a reason that
+            # persists is said once, and a different one is said again.
+            identity=without_moving_detail(_PLAN_MOVING.sub("#", reason)),
+        )
+        fields["planned"] = False
+        self._report_plan(now, reason=reason)
+        return None, fields, None, None
 
     def _rule_setpoint(self, bindings):
         """Return what ``pid.setpoint`` gives this cycle, to record beside the plan's target.
@@ -1209,8 +1228,10 @@ class ControlProcess:
             reason,
         )
         self.controller.hold()
-        # What the model expected assumed the window ran as planned; it did not.
+        # What the model expected assumed the window ran as planned; it did not. On disk too,
+        # since it was written before the window ran.
         self._expected = None
+        self.transitions.forget_expectation()
         try:
             self._apply_safe(commands_for(self.guard.safe_state, self.document.get("devices") or {}))
         except (SourceConnectionError, ConfigError) as exc:

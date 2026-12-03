@@ -504,6 +504,16 @@ class TransitionLog:
         if expected is not None:
             self._bias["expected"] = [float(part) for part in expected]
 
+    def forget_expectation(self) -> None:
+        """Drop the stored expectation, for a window that did not run as it assumed.
+
+        Written at once rather than with the next cycle's loop state: the expectation reached
+        the file before its window ran, and a restart before the next write would otherwise
+        learn from an error the plant never made.
+        """
+        if self._bias and self._bias.pop("expected", None) is not None:
+            self._write()
+
     def expected_state(self, fingerprint):
         """Return what the model expected the next reading to be, where it is about this plant.
 

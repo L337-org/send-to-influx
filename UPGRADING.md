@@ -28,15 +28,15 @@ What a planned control records changes:
   its time allowance planning took.
 * `prediction_error` is now measured against the model corrected by `model_bias`, so it hovers
   around zero; a consistent miss shows in `model_bias` instead.
-* `predicted` is no longer written. It equalled `setpoint` on every planned cycle, and the plan's
-  expected path is still in `control_plan`'s `reading`.
+* `predicted` is no longer written. The plan's expected path is still in `control_plan`'s
+  `reading`. `setpoint` is not a replacement for it: in 7.0 the two were the same figure, the
+  reading the plan expected a cycle ahead, and from 7.1 `setpoint` is the plan's target instead.
 
 **What happens if you do nothing:** a planned control draws less wherever its plan ran nothing,
 and keeps its limits where its model is somewhat off. A Grafana panel or stored query on
 `predicted`, or on the PID's terms during planned cycles, shows no new data after the upgrade.
 
-**What to do:** point any panel on `predicted` at `setpoint`, or at `control_plan`'s `reading`
-for the plan's path, and add `model_bias` to a panel for the model's fit. A planned control's
+**What to do:** point any panel on `predicted` at `control_plan`'s `reading`, and add `model_bias` to a panel for the model's fit. A planned control's
 gains tune only its fallback, so retuning them is rarely needed.
 
 ## 6.3 to 7.0

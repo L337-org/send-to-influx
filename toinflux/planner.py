@@ -685,15 +685,15 @@ def _drift(model):
 
 
 def _target(model, steps, boundary, planned, after, keepable, bounds):
-    """Return the reading the control should aim for by a boundary: the one that gives up nothing.
+    """Return the plan's target by a boundary, recorded as its setpoint: the reading that gives up nothing.
 
     **Not the plan's own predicted reading.** That is where the plan's choice takes the reading
-    from where it is now, so a setpoint made of it follows the reading: where the plan runs
-    nothing it sits just short of the reading, and the PID holds the reading there with
-    whatever integral it has. The target is instead the reading furthest the way the plant
-    drifts without its devices - lowest for a plant they heat, highest for one they cool - from
-    which every later limit can still be kept (exactly, as ``keepable`` says) and what follows
-    costs no more than it does from the plan's own reading. So it never lies past the plan's
+    from where it is now, so it follows the reading: where the plan runs nothing it sits just
+    short of the reading, and says nothing about where the plan is content for it to go. The
+    target is instead the reading furthest the way the plant drifts without its devices - lowest
+    for a plant they heat, highest for one they cool - from which every later limit can still be
+    kept (exactly, as ``keepable`` says) and what follows costs no more than it does from the
+    plan's own reading. So it never lies past the plan's
     reading the way the devices push: where the plan is spending to get somewhere, or will
     have to spend later for every bit lower it lets the reading go, the two are the same.
 

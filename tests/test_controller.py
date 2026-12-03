@@ -10,6 +10,7 @@ __author__ = "Gavin Lucas"
 __copyright__ = "Copyright (C) 2025 Gavin Lucas"
 __license__ = "MIT"
 
+import copy
 import math
 
 import pytest
@@ -1007,6 +1008,22 @@ class TestAPlannedCycle:
             True,
         )
 
+    def test_the_derivative_after_a_plan_is_taken_against_the_last_planned_reading(self):
+        """A PID step, then a stretch of planned cycles with the reading falling, then the PID
+        again: its derivative answers the last cycle's fall, not the whole stretch's."""
+        clock = [0.0]
+        controller = self._controller(clock, pid={"kp": 0.0, "ki": 0.0, "kd": 100.0, "starting_output": "0"})
+        controller.resume()
+        controller.step({**self.BINDINGS, "inside": 10.0}, dt=CYCLE)
+        for reading in (9.0, 8.0, 7.6):
+            clock[0] += CYCLE
+            controller.resume()
+            controller.follow({**self.BINDINGS, "inside": reading}, 0.0, 16.5)
+        clock[0] += CYCLE
+        controller.resume()
+        controller.step({**self.BINDINGS, "inside": 7.5}, dt=CYCLE)
+        assert controller.last_step.d == pytest.approx(-100.0 * (7.5 - 7.6) / CYCLE)
+
     def test_a_plan_that_stopped_long_ago_hands_over_nothing(self):
         """Held through a closed window longer than a hold may be resumed from: the PID starts as
         it would with no plan, from pid.starting_output."""
@@ -1045,8 +1062,20 @@ class TestTheBiasFingerprint:
             lambda document: document["plan"].update({"lower": "19", "cost": "3", "bias_hours": 4}),
             lambda document: document.update({"enable_when": "inside < 30", "safe_state": "leave_unchanged"}),
             lambda document: document["devices"]["far"].update({"min_transition_seconds": 600}),
+            lambda document: document["parameters"].update({"target": 21.0}),
+            lambda document: document["devices"]["far"].update({"power": 2.5}),
+            lambda document: document["output"].update({"max_level": "750", "cycle_seconds": 120}),
         ],
-        ids=["gains-and-setpoint", "starting-output", "plan", "gating", "minimum"],
+        ids=[
+            "gains-and-setpoint",
+            "starting-output",
+            "plan",
+            "gating",
+            "minimum",
+            "limit-parameter",
+            "power",
+            "cap-and-cycle",
+        ],
     )
     def test_an_edit_that_cannot_change_the_model_s_error_keeps_it(self, edit):
         document = self._planned()
@@ -1069,4 +1098,12 @@ class TestTheBiasFingerprint:
         document = self._planned()
         edited = self._planned()
         edit(edited)
+        assert bias_fingerprint(edited) != bias_fingerprint(document)
+
+    def test_a_parameter_the_controlled_reading_is_built_from_is_kept(self):
+        """A calibration offset on the reading changes what the model was fitted against."""
+        document = self._planned(pid={"input": "inside + offset"})
+        document["parameters"]["offset"] = 0.0
+        edited = copy.deepcopy(document)
+        edited["parameters"]["offset"] = 0.5
         assert bias_fingerprint(edited) != bias_fingerprint(document)

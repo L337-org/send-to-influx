@@ -162,9 +162,9 @@ class ControlRecord(DataHandler):
             "kind": "gauge",
             "description": "The setpoint this cycle, in the same units as input. Where planned is false, the "
             "pid.setpoint rule as evaluated, which the PID works to bring input to. Where planned is true, the "
-            "plan's target: the lowest reading, on the side the plant drifts to without its devices, from which "
-            "the rest of the plan keeps its limits at no more cost than its best; the plan is content for input "
-            "to go there, and nothing chases it.",
+            "plan's target: the reading furthest the way the plant drifts without its devices (lowest for a "
+            "plant they heat, highest for one they cool) from which the rest of the plan keeps its limits at no "
+            "more cost than its best; the plan is content for input to go there, and nothing chases it.",
         },
         "demand": {
             "kind": "gauge",

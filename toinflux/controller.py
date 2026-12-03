@@ -18,6 +18,7 @@ import json
 import logging
 
 import math
+import re
 import time
 from dataclasses import dataclass
 
@@ -159,16 +160,35 @@ def _loop_material(document):
     return material
 
 
+#: Settings the bias is not meaningful against, beyond what the loop's memory already drops.
+#: A device's ``power`` prices its energy; ``max_level`` caps what is asked of the ladder and
+#: ``cycle_seconds`` how often, and the bias is a rate, so none of them changes how far the
+#: model is off the plant.
+_BIAS_IRRELEVANT_AT = (("devices", "power"),)
+_BIAS_IRRELEVANT_OUTPUT = frozenset({"max_level", "cycle_seconds"})
+
+#: A name a rule could read, for keeping the parameters the controlled reading is built from.
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 def bias_fingerprint(document):
     """Return what a planned control's bias estimate is only meaningful against.
 
     **The loop's own fingerprint, less what cannot change how far the model is off the plant.**
     Built the same way, everything less a named few, for the reason :attr:`Controller.fingerprint`
     gives: a missed exclusion costs some re-learning, a missed inclusion resumes from an
-    estimate about another plant. Its few are the loop's, and the PID's section bar the reading
-    it names, and the plan's own section: gains, a setpoint rule, limits, cost, step, horizon and
-    the bias's own time constant change what is chased or how quickly, not what the model gets
-    wrong. The model, the devices, what each input reads, the controlled reading and the ladder
+    estimate about another plant. Its few are the loop's, and:
+
+    - the plan's own section and the PID's bar the reading it names: gains, a setpoint rule,
+      limits, cost, step, horizon and the bias's own time constant change what is chased or
+      how quickly, not what the model gets wrong;
+    - every parameter except the model's own and any the controlled reading is built from, so
+      editing the floor a limit reads keeps the bias as editing the limit itself does. A
+      parameter is kept where its name merely appears in ``pid.input``, which errs towards
+      keeping it;
+    - a device's ``power``, and ``output.max_level`` and ``output.cycle_seconds``.
+
+    The model, the devices and their ladder, what each input reads and the controlled reading
     are all still in it.
 
     Args:
@@ -179,8 +199,26 @@ def bias_fingerprint(document):
     """
     material = {key: value for key, value in _loop_material(document).items() if key != "plan"}
     pid = material.get("pid")
+    reading = ""
     if isinstance(pid, dict):
         material["pid"] = {key: value for key, value in pid.items() if key == "input"}
+        reading = str(pid.get("input") or "")
+    parameters = material.get("parameters")
+    if isinstance(parameters, dict):
+        read = set(_NAME.findall(reading))
+        material["parameters"] = {
+            name: value for name, value in parameters.items() if str(name).startswith("model_") or name in read
+        }
+    for section, setting in _BIAS_IRRELEVANT_AT:
+        entries = material.get(section)
+        if isinstance(entries, dict):
+            material[section] = {
+                name: {k: v for k, v in entry.items() if k != setting} if isinstance(entry, dict) else entry
+                for name, entry in entries.items()
+            }
+    output = material.get("output")
+    if isinstance(output, dict):
+        material["output"] = {k: v for k, v in output.items() if k not in _BIAS_IRRELEVANT_OUTPUT}
     encoded = json.dumps(_with_text_keys(material), sort_keys=True, default=str)
     return hashlib.sha256(encoded.encode()).hexdigest()[:16]
 
@@ -468,6 +506,14 @@ class Controller:
         handover = max(low, handover) if low is not None else handover
         self.pid.set_auto_mode(False)
         self.pid._integral = handover
+        # **The derivative's memory moves with the reading, not with the last PID step.**
+        # `resume` carries `_last_input` across a brief hold, and a planned cycle is one, so the
+        # first PID step after hours of planning would otherwise differentiate against the reading
+        # from before them. The last error is cleared rather than set: it is taken against the
+        # PID's setpoint, which a planned cycle does not evaluate, and a cleared one only means
+        # the first step back has no derivative on error, where a stale one would have a kick.
+        self.pid._last_input = process_variable
+        self.pid._last_error = None
         # Fresh every planned cycle, so the hand-over is judged by how long ago the plan last
         # commanded, as any hold is, and a plan that stopped hours ago hands over nothing.
         self._held = {"integral": handover, "at": self._clock(), "plan": True}

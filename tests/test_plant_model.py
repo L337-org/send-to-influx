@@ -882,6 +882,17 @@ class TestTheBiasEstimate:
         model = plant_model.PlantModel(0.0, -1.0, {"heater": 3.0, "fan": -1.5}, {"outside": 9.0})
         assert plant_model.bias_bound(model) == 4.5
 
+    def test_a_driven_device_answers_at_the_largest_value_the_ladder_sets(self):
+        """A dimmer's coefficient is per percent, so at 100% it moves the reading a hundred times
+        as far; a switched device beside it still counts once."""
+        model = plant_model.PlantModel(0.0, -0.5, {"lamp": 0.02, "heater": 1.0}, {})
+        stages = [
+            {"level": 0, "set": {"lamp": 0, "heater": False}},
+            {"level": 1, "set": {"lamp": 40, "heater": False}},
+            {"level": 2, "set": {"lamp": 100, "heater": True}},
+        ]
+        assert plant_model.bias_bound(model, stages, {"lamp": "brightness_pct"}) == pytest.approx(3.0)
+
     def test_a_steady_error_is_learned_at_the_time_constant(self):
         """With no correction fed back, each cycle adds its share of the offset: a twelfth an hour
         for five-minute cycles at a one-hour constant."""

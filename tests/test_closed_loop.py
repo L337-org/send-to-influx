@@ -81,8 +81,8 @@ def room(outside=0.0, floor=7.0, cost="1"):
             "time": {"source": "clock", "field": "minute_of_day"},
         },
         "parameters": {"floor": floor, **model.parameters()},
-        # As fitted and tuned on the real one, starting output included: with it, the scheme 7.0
-        # shipped heated the warm night through.
+        # As fitted and tuned on the real one, starting output included, so a plan must not run
+        # the heaters on a warm night however much the PID would start from.
         "pid": {
             "input": "inside",
             "setpoint": "floor",

@@ -2660,6 +2660,22 @@ class TestThePlanHandsOverToThePID:
             process.close()
         return process
 
+    def test_a_plan_with_no_level_to_command_hands_over_and_says_why(
+        self, state_directory, influx, bridge, monkeypatch, caplog
+    ):
+        """A plan made, whose first step is the state the devices are left in: nothing on the
+        ladder to command, so the PID decides, and the log, the point and the plan's report all
+        say so rather than claiming the plan drove."""
+        monkeypatch.setattr("toinflux.lookahead.Lookahead.first_level", lambda self, outlook: None)
+        with caplog.at_level(logging.INFO):
+            process = self._run(state_directory, _planning(), [True], monkeypatch)
+        (point,) = (_fields(point) for point in _recorded_points(influx))
+        assert point["planned"] == "false" and "p" in point and "planning_share" not in point
+        assert process.transitions.plan["planning"] is False
+        assert "no level to command" in process.transitions.plan["reason"]
+        assert any("no level to command" in record.getMessage() for record in caplog.records)
+        assert not any("is planning again" in record.getMessage() for record in caplog.records)
+
     def test_the_pid_takes_over_from_the_level_the_plan_last_commanded(
         self, state_directory, influx, bridge, monkeypatch, caplog
     ):
@@ -2743,9 +2759,12 @@ class TestTheModelSBias:
         assert process.bias.value == pytest.approx(biases[2])
 
     def test_the_bias_never_passes_what_the_devices_can_answer(self, state_directory, influx):
+        """A room falling far faster than both heaters at full could ever answer: the estimate
+        stops at what they can, rather than following the readings down."""
         process = self._process(state_directory)
-        self._cycles(process, influx, [16.0] + [0.0] * 6)
-        assert process.bias.value >= -20.0 - 1e-9
+        bound = process.bias.bound
+        self._cycles(process, influx, [16.0, -60.0, -140.0, -220.0])
+        assert process.bias.value == pytest.approx(-bound)
 
     def test_it_survives_a_restart_however_long_ago_it_was_learned(self, state_directory, influx):
         """Kept through any idle gap, so a restart in one must keep it too: a day later, restored."""
@@ -2757,6 +2776,26 @@ class TestTheModelSBias:
         second.transitions._clock = lambda: NIGHT.timestamp() + 86400
         try:
             assert second.bias.value == pytest.approx(learned)
+        finally:
+            second.guard.close()
+            second.close()
+
+    def test_a_failed_window_s_expectation_does_not_survive_a_restart(self, state_directory, influx):
+        """The expectation reaches the file before its window runs; a window that then fails did
+        not run as it assumed, so a restart must not learn from it."""
+        first = self._process(state_directory)
+        influx.write_reading("conservatory_temperature", 16.0)
+        first.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        kept = self._process(state_directory)
+        assert kept._expected is not None
+        kept.guard.close()
+        kept.close()
+        first._fail_safe(SourceConnectionError("the bridge went away mid-window"))
+        first.guard.close()
+        first.close()
+        second = self._process(state_directory)
+        try:
+            assert second._expected is None
         finally:
             second.guard.close()
             second.close()

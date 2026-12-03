@@ -730,9 +730,13 @@ to. This is what must not change and why.
   any moment - and resumed after a restart however old (`TransitionLog.bias_state()`, its own
   `bias` section, written with the loop state each cycle), judged only by its fingerprint,
   `controller.bias_fingerprint()`: the loop's own fingerprint less the PID section bar
-  `pid.input`, and less the plan section, since gains, setpoint, limits, cost, step, horizon and
-  `bias_hours` change what is chased or how fast, not what the model gets wrong. Exclusion rather
-  than inclusion, for the reason `Controller.fingerprint` gives. Not learned while idle: the
+  `pid.input`, less the plan section, since gains, setpoint, limits, cost, step, horizon and
+  `bias_hours` change what is chased or how fast, not what the model gets wrong, and less every
+  parameter but the model's own and those `pid.input` names, a device's `power`, and
+  `output.max_level` and `output.cycle_seconds`. Limits are usually written as a parameter (a
+  `floor` that `plan.lower` reads), so keeping every parameter made the commonest tuning edit
+  discard the bias. Exclusion rather than inclusion, for the reason `Controller.fingerprint`
+  gives. Not learned while idle: the
   error is measured only between consecutive acting cycles, and an idle control's devices may be
   in a state it did not choose. The model's pending expectation is stored with it, so a restart
   between two cycles still learns from the next one's error.

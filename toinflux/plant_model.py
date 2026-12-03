@@ -266,7 +266,7 @@ def bias_hours(model, override=None):
     return DEFAULT_BIAS_HOURS
 
 
-def bias_bound(model):
+def bias_bound(model, stages=(), driven=None):
     """Return how large a bias estimate may grow, either way, in the reading's units per hour.
 
     **What every device at full output could move the reading by.** A bias beyond that would
@@ -275,13 +275,25 @@ def bias_bound(model):
     a correction, is what it wants. Bounded by the devices rather than by ``model_constant``,
     which may be near zero in a model that carries the drift on an input instead.
 
+    Full output is the largest the ladder ever gives a device, as :func:`stage_outputs` reads
+    it: 1 for a switched device, and for a driven one the largest value on its parameter's
+    scale, since its coefficient is per unit of that scale. Taken from the coefficient alone,
+    a dimmer fitted at 0.02 per percent was bounded at 0.02 rather than 2, a hundredth of what
+    it can answer.
+
     Args:
         model (PlantModel): the model
+        stages (collections.abc.Iterable): the document's ``output.stages``
+        driven (dict or None): device name -> parameter, for the devices set to a value
 
     Returns:
         float: the bound, zero where the model gives the devices no effect
     """
-    return sum(abs(coefficient) for coefficient in model.devices.values())
+    full = {}
+    for stage in stages:
+        for name, output in stage_outputs(stage, driven or {}).items():
+            full[name] = max(full.get(name, 0.0), abs(output))
+    return sum(abs(coefficient) * full.get(name, 1.0) for name, coefficient in model.devices.items())
 
 
 @dataclass
