@@ -277,9 +277,7 @@ def bias_bound(model, stages=(), driven=None):
 
     Full output is the largest the ladder ever gives a device, as :func:`stage_outputs` reads
     it: 1 for a switched device, and for a driven one the largest value on its parameter's
-    scale, since its coefficient is per unit of that scale. Taken from the coefficient alone,
-    a dimmer fitted at 0.02 per percent was bounded at 0.02 rather than 2, a hundredth of what
-    it can answer.
+    scale, since its coefficient is per unit of that scale.
 
     Args:
         model (PlantModel): the model

@@ -36,8 +36,9 @@ What a planned control records changes:
 and keeps its limits where its model is somewhat off. A Grafana panel or stored query on
 `predicted`, or on the PID's terms during planned cycles, shows no new data after the upgrade.
 
-**What to do:** point any panel on `predicted` at `control_plan`'s `reading`, and add `model_bias` to a panel for the model's fit. A planned control's
-gains tune only its fallback, so retuning them is rarely needed.
+**What to do:** point any panel on `predicted` at `control_plan`'s `reading`, and add
+`model_bias` to a panel for the model's fit. A planned control's gains tune only its fallback, so
+retuning them is rarely needed.
 
 ## 6.3 to 7.0
 
