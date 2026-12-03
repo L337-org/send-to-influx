@@ -2178,15 +2178,64 @@ def _plan_points(influx):
 
 
 class TestACycleWithAPlan:
-    def test_the_setpoint_is_the_reading_the_plan_expects_at_the_next_cycle(self, planning, influx):
-        """16 degrees against a floor of 18: the plan heats, and the PID chases where the plan
-        expects the room to be a cycle from now, which is above 16."""
+    def test_where_the_plan_heats_the_setpoint_is_its_target_above_the_reading(self, planning, influx, bridge):
+        """16 degrees against a floor of 18: the plan heats, so the target is where its heating
+        takes the room by the end of the step, above 16 and no further than 18; and the integral
+        starts from the level the plan runs, so the heaters run from the first cycle."""
         planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         fields = _fields(_recorded_points(influx)[0])
         assert fields["planned"] == "true"
-        assert float(fields["setpoint"]) == pytest.approx(float(fields["predicted"]))
-        assert 16.0 < float(fields["predicted"]) < 18.0
-        assert "prediction_error" not in fields
+        assert 16.0 < float(fields["setpoint"]) <= 18.0 + 1e-6
+        assert "predicted" not in fields and "prediction_error" not in fields
+        assert planning.controller.started_from == "plan"
+        assert planning.controller.starting_integral == 1500.0
+        assert bridge.energised() == {"far": True, "near": True}
+
+    @pytest.mark.parametrize("inside", [24.0, 22.0])
+    def test_where_the_plan_runs_nothing_the_setpoint_is_the_floor_and_nothing_runs(
+        self, state_directory, influx, bridge, inside
+    ):
+        """A room that settles at 20 with nothing on, against a floor of 10: the plan runs
+        nothing all night, so the setpoint is the floor whatever the room reads now, and the
+        integral starts from the plan's rung, 0, not from a pid.starting_output that would have
+        run both heaters."""
+        document = _planning(lower="10")
+        document["parameters"]["model_constant"] = 20.0
+        document["pid"]["starting_output"] = "1500"
+        influx.write_reading("conservatory_temperature", inside)
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            assert (process.controller.started_from, process.controller.starting_integral) == ("plan", 0.0)
+        finally:
+            process.guard.close()
+            process.close()
+        fields = _fields(_recorded_points(influx)[0])
+        assert fields["planned"] == "true"
+        assert float(fields["setpoint"]) == pytest.approx(10.0)
+        assert bridge.energised() == {"far": False, "near": False}
+
+    def test_where_no_plan_can_be_made_the_integral_starts_from_pid_starting_output(self, state_directory, influx):
+        """With the model gone the control runs on pid.setpoint, and starts as it would without
+        a plan."""
+        document = _planning()
+        del document["parameters"]["model_self"]
+        document["pid"]["starting_output"] = "750"
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            assert (process.controller.started_from, process.controller.starting_integral) == (
+                "starting_output",
+                750.0,
+            )
+        finally:
+            process.guard.close()
+            process.close()
+        assert _fields(_recorded_points(influx)[0])["planned"] == "false"
 
     def test_the_rule_s_setpoint_is_recorded_beside_the_plan_s(self, planning, influx):
         """So the two can be compared: setpoint is the plan's, rule_setpoint what pid.setpoint gave."""
@@ -2311,6 +2360,9 @@ class TestACycleWithAPlan:
         state_directory.set_settings("controls", db="control_db")
         state_directory.write_control(document)
         process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        # Part way through a stretch, so the PID asks for nothing: on a stretch's first cycle
+        # its integral would start from the plan's first step, which is the rung asked about.
+        process.controller._start_pending = False
         try:
             with caplog.at_level(logging.INFO):
                 minute = 20 if cycle == 60 else 28

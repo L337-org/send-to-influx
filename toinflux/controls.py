@@ -371,6 +371,9 @@ STARTING_OUTPUT_NOTES = [
     "nothing to resume - a fresh start, a stored integral that failed its age or document test, or "
     f"a hold longer than {RESUMABLE_HOLD_MINUTES:g} minutes such as the active period closing. A "
     "stored integral that passes its tests is always used instead",
+    "a control with a `plan` starts from the level its plan's first step runs instead, on every "
+    "cycle the plan is made; starting_output applies there only on a cycle it cannot be, alongside "
+    "pid.setpoint",
     "on the ladder's level scale, and clamped to the ladder after any max_level cap",
     "the value to aim for is the integral `i` once `input` has sat on `setpoint` long enough to "
     "settle: that is the output needed to hold it. Read `i` from the control's history with "

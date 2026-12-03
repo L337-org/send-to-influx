@@ -4,6 +4,30 @@ Version-specific steps needed when moving between releases. Anything not listed 
 with no action: `settings.yaml` is never rewritten by an upgrade, and new configuration is
 optional with a safe default.
 
+## 7.0 to 7.1
+
+### A control with a plan aims for its target, and no longer records `predicted`
+
+**Who this affects:** anyone running a control with a `plan` section. If none has one, skip
+this section.
+
+In 7.0 a plan set the setpoint to the reading it expected a cycle ahead, which started from the
+reading now, so wherever the plan chose to run nothing the PID held the reading roughly where it
+was, with whatever integral `pid.starting_output` gave it. From 7.1 the setpoint is the plan's
+target, the reading that gives up nothing, and a stretch of control starts its integral from the
+plan's first step rather than from `pid.starting_output`. See "The setpoint a plan sets" in
+CONTROLS.md. No document needs changing.
+
+The `control` measurement no longer has a `predicted` field. It equalled `setpoint` on every
+planned cycle, and the plan's expected path is still in `control_plan`'s `reading`.
+
+**What happens if you do nothing:** a planned control draws less wherever its plan ran nothing,
+and `setpoint` on a planned cycle reads lower where the plan coasts. A Grafana panel or stored
+query on `predicted` shows no new data after the upgrade.
+
+**What to do:** point any panel on `predicted` at `setpoint`, or at `control_plan`'s `reading`
+for the plan's path.
+
 ## 6.3 to 7.0
 
 ### `output.max_level` can no longer read `setpoint`

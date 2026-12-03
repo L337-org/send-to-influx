@@ -441,8 +441,8 @@ this is how it is wired and what must not change.
   read ahead is a pair of fields, `input_<name>` and `from_<name>`, prefixed so an input named
   `price` cannot overwrite the step's own, and by two prefixes rather than a suffix so no two
   inputs can make the same field; every such name is an identifier, because a rule or the model
-  reads it. The `control` point carries `planned`, `predicted`, `rule_setpoint` and
-  `prediction_error`, from the plan fields `ControlProcess._plan()` returns.
+  reads it. The `control` point carries `planned`, `rule_setpoint` and `prediction_error`, from
+  the plan fields `ControlProcess._plan()` returns; the setpoint the plan set is `setpoint`.
 
 ## The plant model (`toinflux/plant_model.py`)
 
@@ -713,11 +713,34 @@ are gathered and before the controller steps. This is what must not change and w
   compared with the rule's. Only there: unplanned, `setpoint` is the rule's. A rule that cannot
   be evaluated leaves the field out and is said once through the `RepeatingProblem`, rather than
   failing a cycle the plan has a setpoint for.
-- **The planned setpoint is the reading the plan expects at the next cycle**
-  (`Outlook.predicted_at(now + cycle_seconds)`), interpolated between the steps' ends, which the
-  PID chases through `Controller.step(setpoint=...)`; only `pid.starting_output` reads that
-  one. `output.max_level` may not read `setpoint` at all: a cap that moved with the setpoint
-  would be no cap, and a plan choosing the setpoint would be moving its own limit.
+- **The planned setpoint is the plan's target** (`Plan.target`, from `planner._target()`), which
+  the PID chases through `Controller.step(setpoint=...)`: the reading at the end of the first
+  block, as far the way the plant drifts without its devices (`_drift()`, the sign of the model's
+  device terms) as gives up nothing - within the limits there, in the exact set that keeps every
+  later one, and with no more cost still to come than from the plan's own reading. Within the
+  readings reachable by then it is read off that boundary's grid, scanned from the drift's side;
+  beyond them, only where drawing nothing from there on gives up nothing, it is the end of the
+  exact set from which the options that draw nothing keep every later limit (`_free_steps()`
+  through `_keepable()`), which is how a room at 11 degrees with a floor of 7 aims at 7 rather
+  than at wherever one step of cooling takes it. Devices pushing both ways, or a plan that cannot
+  keep its limits, give the plan's own reading. **Rejected: the reading the plan expects at the
+  next cycle**, which 7.0 used. It is stepped from the reading now, so a setpoint made of it sat
+  just short of the reading wherever the plan ran nothing, and the PID held the reading there
+  with whatever integral it began with: a night of heating a plan had chosen not to do. It also
+  asked too little where the plan heated, a cycle's rise rather than the step's. **Rejected: a
+  switch between the two**, since the old one served no case better; following a planned path
+  without re-anchoring it is a different scheme, and time-varying limits usually express it.
+  **Rejected: running the plan's rung directly in place of the PID**, which leaves no integral
+  action, so a model's bias would sit as a steady offset at the limit. Only
+  `pid.starting_output` reads `setpoint`. `output.max_level` may not read it at all: a cap that
+  moved with the setpoint would be no cap, and a plan choosing the setpoint would be moving its
+  own limit.
+- **A stretch of control starts its integral from the plan's first step**
+  (`Lookahead.starting_level()`, passed as `Controller.step(starting=...)`), in place of
+  `pid.starting_output`, wherever a plan was made that cycle; `started_from` records `plan`. The
+  rule estimates what holds a setpoint, which a plan's target is not always meant to be held at,
+  and in 7.0 it was evaluated against the plan's expected reading, so it estimated what held the
+  room where it already was. Where no plan is made the rule applies, as for a control without one.
 - **Before a stretch the devices are left unchanged through, the plan's rung is commanded.**
   `Lookahead.level_to_leave()` gives the level of the rung the step before the first holding one
   chose, where that is the present step, or where the next cycle will not act
@@ -735,10 +758,10 @@ are gathered and before the controller steps. This is what must not change and w
   model from that cycle's reading and inputs with what the devices were actually told to do
   (`staging.device_windows()`), and the next cycle records its reading minus that, only where it
   lands within `PREDICTION_TOLERANCE` of a cycle of the time expected, so a late cycle is not
-  compared with an expectation for another moment. **Rejected: measuring against `predicted`**,
-  the plan's own expectation: the PID's demand is not the plan's rung, so that figure also
-  measured the loop not following the plan, was not zero for a perfect model, and refitting
-  would not remove it. Recorded on cycles without a plan too, wherever there is a model.
+  compared with an expectation for another moment. **Rejected: measuring against the plan's own
+  expectation**, which 7.0 also recorded as `predicted`: the PID's demand is not the plan's rung,
+  so that figure also measured the loop not following the plan, was not zero for a perfect model,
+  and refitting would not remove it. Recorded on cycles without a plan too, wherever there is a model.
 - **Planning has `PLANNING_SHARE` of a cycle, the forecast reads included**, because both run
   before the window's first command and delay it by as long as they take. The deadline is set
   before the reads and checked before each read and through the planning, all on the process's

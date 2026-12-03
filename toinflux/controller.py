@@ -212,7 +212,8 @@ class Controller:
         #: was carried into it: true for a new controller, and after a hold too long to resume.
         self._start_pending = True
         #: How the integral began the current stretch of control: ``resumed`` (a stored
-        #: integral that passed its tests), ``starting_output`` or ``zero``. None before the
+        #: integral that passed its tests), ``plan`` (the level of its plan's first step),
+        #: ``starting_output`` or ``zero``. None before the
         #: first step. Reported by `get_control_state`, because which one happened is
         #: otherwise invisible and is the first question when a loop opens high or low.
         self.started_from: "str | None" = None
@@ -272,7 +273,7 @@ class Controller:
         """
         return finite(self._input_rule.evaluate(bindings), "pid.input")
 
-    def step(self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None, level=None):
+    def step(self, bindings, dt=None, frozen=frozenset(), states=None, setpoint=None, level=None, starting=None):
         """Run one cycle and return how the window should be spent.
 
         Args:
@@ -289,6 +290,10 @@ class Controller:
                 PID's demand, where the devices are about to be left as they are; None to
                 follow the PID. The PID is still stepped, so its terms are recorded and it
                 resumes from where it was.
+            starting (float or None): the integral a plan says a stretch of control should
+                begin from, used in place of ``pid.starting_output`` where this step decides
+                the start; None to evaluate that rule, or start from zero without one. Ignored
+                on any other step.
 
         Returns:
             tuple: Dwell, filling one cycle window
@@ -320,9 +325,7 @@ class Controller:
         # The setpoint as a name, for the starting output. Its value rather than its text, so a
         # rule reading it cannot drift from the setpoint actually in force.
         later = {**bindings, SETPOINT_NAME: setpoint}
-        starting = None
-        if self._start_pending and self._starting_rule is not None:
-            starting = finite(self._starting_rule.evaluate(later), "pid.starting_output")
+        starting, source = self._starting(starting, later) if self._start_pending else (None, None)
         self.started_now = False
         ladder = self.ladder
         limits = None
@@ -347,7 +350,7 @@ class Controller:
             # spent capped would be paid back as overshoot the moment it lifted.
             self.pid.output_limits = limits
         if self._start_pending:
-            self._start(starting)
+            self._start(starting, source)
         demand = self.pid(process_variable, dt=dt)
         if demand is None:
             # Held, and stepped anyway. simple-pid answers with its last output while manual,
@@ -394,7 +397,32 @@ class Controller:
             )
         return plan
 
-    def _start(self, starting) -> None:
+    def _starting(self, planned, bindings):
+        """Return what a stretch of control should start its integral from, and where that came from.
+
+        **A plan's start before the rule's.** The rule estimates what holds the setpoint, which
+        is the right start only where the setpoint is somewhere the reading should be held; the
+        plan has already chosen what to run, from the model and the steps ahead, so its first
+        step's level is the better estimate of where to begin.
+
+        Args:
+            planned (float or None): the level a plan's first step runs, or None
+            bindings (dict): this cycle's bindings, with the setpoint in force named
+
+        Returns:
+            tuple: (the start or None, ``plan``, ``starting_output`` or None)
+
+        Raises:
+            RuleEvaluationError: where the start is not a finite number, or the rule could not
+                be evaluated
+        """
+        if planned is not None:
+            return finite(planned, "the planned starting output"), "plan"
+        if self._starting_rule is not None:
+            return finite(self._starting_rule.evaluate(bindings), "pid.starting_output"), "starting_output"
+        return None, None
+
+    def _start(self, starting, source) -> None:
         """Set the integral a stretch of control begins from, where nothing was carried in.
 
         **Set directly rather than through simple-pid's own `starting_output`**, which is read
@@ -406,8 +434,9 @@ class Controller:
         point above what the ladder may deliver this cycle would be paid back as overshoot.
 
         Args:
-            starting (float or None): the evaluated `pid.starting_output`, or None where the
-                document has none
+            starting (float or None): what to start from, or None to start from zero
+            source (str or None): where ``starting`` came from, recorded as ``started_from``:
+                ``plan`` or ``starting_output``
         """
         if starting is None:
             self.started_from, self.starting_integral = "zero", float(getattr(self.pid, "_integral", 0.0) or 0.0)
@@ -418,7 +447,7 @@ class Controller:
             if high is not None:
                 starting = min(high, starting)
             self.pid._integral = starting
-            self.started_from, self.starting_integral = "starting_output", starting
+            self.started_from, self.starting_integral = source, starting
         self._start_pending = False
         self.started_now = True
 

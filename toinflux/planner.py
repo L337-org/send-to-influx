@@ -4,7 +4,8 @@ Given a fitted :class:`~toinflux.plant_model.PlantModel`, the reading now, and a
 steps - each with the inputs expected over it, the limits the reading must stay within, the
 price of drawing power, and the rungs the control may run - :func:`make_plan` finds the
 sequence of rungs that keeps the predicted reading within the limits wherever the plant can,
-and among the sequences that do equally well at that, the cheapest.
+and among the sequences that do equally well at that, the cheapest. With it comes the plan's
+target, the reading a control should aim for: see :func:`_target`.
 
 **Within the limits first, then cost.** The two are compared in that order rather than added
 with a weight, because no weight is right for every plant: a price in pence and an excursion in
@@ -45,6 +46,7 @@ __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
 import bisect
+import dataclasses
 import functools
 import math
 import time
@@ -61,6 +63,11 @@ GRID_POINTS = 121
 #: Two excursions closer than this, in reading-hours, are the same excursion, and cost decides.
 #: Compared only where no option can keep the limits, between plans that cannot; only rounding.
 EXCURSION_TOLERANCE = 1e-9
+
+#: How much dearer, as a share of the plan's own cost still to come, a reading may leave what
+#: follows and still count as giving up nothing, for :func:`_target`. Only rounding: the scores it
+#: compares are read off one grid, so two readings that truly tie score alike.
+TARGET_COST_TOLERANCE = 1e-9
 
 
 #: The most consecutive slots a forecast series may be missing and still be read across: a fetch
@@ -194,10 +201,16 @@ class Plan:
     Attributes:
         start (float): the reading it was planned from
         steps (tuple): PlannedSteps, in order
+        target (float or None): the reading to aim for by the end of the first block, the steps
+            the first choice runs for: the furthest the reading may go the way the plant drifts
+            without its devices and still give up nothing - every later limit kept, at no more
+            cost still to come than the plan's own reading there. See :func:`_target`. None only
+            for a plan built by hand
     """
 
     start: float
     steps: tuple
+    target: object = None
 
     @property
     def cost(self):
@@ -652,7 +665,114 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
                 )
             )
         current = best.end
-    return Plan(start=reading, steps=tuple(planned))
+    boundary = blocks[0][1] + 1
+    target = _target(model, steps, boundary, planned[boundary - 1].reading, grids[boundary], keepable[boundary], bounds)
+    return Plan(start=reading, steps=tuple(planned), target=target)
+
+
+def _drift(model):
+    """Return which way the plant's devices push the reading, so which way it drifts without them.
+
+    Args:
+        model (PlantModel): the plant
+
+    Returns:
+        int: 1 where every device with a term raises the reading, -1 where every one lowers it,
+        and 0 where they push both ways or there are none, so no one way is "without them"
+    """
+    signs = {math.copysign(1, coefficient) for coefficient in model.devices.values() if coefficient}
+    return int(signs.pop()) if len(signs) == 1 else 0
+
+
+def _target(model, steps, boundary, planned, after, keepable, bounds):
+    """Return the reading the control should aim for by a boundary: the one that gives up nothing.
+
+    **Not the plan's own predicted reading.** That is where the plan's choice takes the reading
+    from where it is now, so a setpoint made of it follows the reading: where the plan runs
+    nothing it sits just short of the reading, and the PID holds the reading there with
+    whatever integral it has. The target is instead the reading furthest the way the plant
+    drifts without its devices - lowest for a plant they heat, highest for one they cool - from
+    which every later limit can still be kept (exactly, as ``keepable`` says) and what follows
+    costs no more than it does from the plan's own reading. So it never lies past the plan's
+    reading the way the devices push: where the plan is spending to get somewhere, or will
+    have to spend later for every bit lower it lets the reading go, the two are the same.
+
+    **What follows is scored in two ways.** Within the readings the plant can reach by the
+    boundary, off the plan's own grid. Beyond them, where the plan draws nothing from the
+    boundary on, exactly: the readings from which the devices' free options alone - those that
+    draw nothing - keep every later limit, worked back as ``keepable`` is. That is the case a
+    plan that coasts is in, and the one whose target lies out of reach by the boundary: a room
+    at 11 degrees with a floor of 7 aims at about 7, not at wherever 30 minutes of cooling takes
+    it.
+
+    Args:
+        model (PlantModel): the plant
+        steps (list): every Step
+        boundary (int): the boundary to aim for: the end of the first block
+        planned (float): the plan's predicted reading there
+        after (_Grid): the scores at that boundary
+        keepable (list): the readings there from which every later limit can be kept
+        bounds (list): the readings reachable at each boundary, from :func:`_envelope`
+
+    Returns:
+        float: the target; the plan's own reading where the plant's devices push both ways, or
+        where the plan cannot keep the limits from there and has only its own best effort to offer
+
+    Raises:
+        PlanningError: where the free options' readings break into more than
+            :data:`MAX_INTERVALS` pieces
+    """
+    drift = _drift(model)
+    low, high = _limits(steps[boundary - 1])
+    allowed = _intersect(keepable, low, high)
+    if drift == 0 or not _contains(allowed, planned):
+        return planned
+    reference = after.score(planned)[1]
+    ceiling = reference + TARGET_COST_TOLERANCE * max(1.0, abs(reference))
+    target = planned
+    # Off the grid: the reading furthest the way of the drift that gives up nothing. Grid
+    # readings run low to high, so the drift's side is scanned from its end inward.
+    positions = range(after.count) if drift > 0 else range(after.count - 1, -1, -1)
+    for position in positions:
+        reading = after.reading(position)
+        if (reading - target) * drift >= 0:
+            break
+        if after.cost[position] <= ceiling and _contains(allowed, reading):
+            target = reading
+            break
+    # Beyond the reachable readings, only where drawing nothing from here on gives up nothing.
+    if ceiling >= 0.0 and boundary < len(steps):
+        free = _free_steps(steps[boundary:])
+        if free is not None:
+            region = _intersect(_union(_keepable(model, free, bounds[boundary:])[0]), low, high)
+            piece = next(((a, b) for a, b in region if a - _ROUNDING <= target <= b + _ROUNDING), None)
+            if piece is not None:
+                end = piece[0] if drift > 0 else piece[1]
+                if math.isfinite(end) and (end - target) * drift < 0:
+                    target = end
+    return target
+
+
+def _free_steps(steps):
+    """Return the steps with only the options that draw nothing, or None where a choice has none.
+
+    A step that holds keeps the block's choice, so only the steps that choose are filtered.
+
+    Args:
+        steps (list): Steps
+
+    Returns:
+        list or None: the filtered steps
+    """
+    free = []
+    for step in steps:
+        if not step.holds:
+            options = tuple(option for option in step.options if option.power == 0)
+            if not options:
+                return None
+            step = dataclasses.replace(step, options=options)
+        free.append(step)
+    return free
 
 
 def _bounds(model, reading, steps):

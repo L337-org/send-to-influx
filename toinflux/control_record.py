@@ -210,11 +210,6 @@ class ControlRecord(DataHandler):
             "and the log says why. "
             "Absent for a control with no plan.",
         },
-        "predicted": {
-            "kind": "gauge",
-            "description": "The reading the plan expects at the next cycle, in input's units, and the setpoint "
-            "the PID chases this cycle.",
-        },
         "rule_setpoint": {
             "kind": "gauge",
             "description": "What the pid.setpoint rule gave this cycle, in input's units, written only where "
@@ -265,8 +260,8 @@ class ControlRecord(DataHandler):
             terms (StepTerms or None): the step's terms, for an active point
             delivered (float or None): the level the window's plan delivers, for an active point
             timestamp (int or None): the cycle's own time, in epoch seconds
-            plan (dict or None): ``planned``, and where there was a plan ``predicted`` and
-                ``rule_setpoint`` (where the rule could be evaluated), and where the last cycle
+            plan (dict or None): ``planned``, and where there was a plan ``rule_setpoint``
+                (where the rule could be evaluated), and where the last cycle
                 predicted this one, ``prediction_error``; None for a control without a plan
         """
         fields = {}

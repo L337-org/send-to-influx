@@ -118,28 +118,6 @@ class Outlook:
     values: tuple
     horizon: float
 
-    def predicted_at(self, moment):
-        """Return the reading the plan expects at a moment, between its steps' ends.
-
-        Linear between the predicted readings at the steps' ends, from the reading it was
-        planned from at its start; the planner steps the model in whole steps, so this is what
-        a moment within one is expected to read.
-
-        Args:
-            moment (float): unix seconds, within the plan
-
-        Returns:
-            float: the predicted reading
-        """
-        start, reading = self.plan.steps[0].step.start, self.plan.start
-        for planned in self.plan.steps:
-            end = planned.step.start + planned.step.seconds
-            if moment <= end:
-                share = (moment - start) / (end - start) if end > start else 1.0
-                return reading + max(0.0, min(1.0, share)) * (planned.reading - reading)
-            start, reading = end, planned.reading
-        return reading
-
 
 def _rfc3339(moment):
     """Return unix seconds as an RFC3339 time for a range query.
@@ -601,6 +579,19 @@ class Lookahead:
         if choosing == 0 or (closing is not None and steps[choosing].step.start < closing):
             return self._level_of(steps[choosing].option.rung)
         return None
+
+    def starting_level(self, outlook):
+        """Return the level the plan runs over its first step, for the PID's integral to start from.
+
+        Args:
+            outlook (Outlook): this cycle's plan
+
+        Returns:
+            float or None: the level, a mix's lying between its two stages'; None where the first
+            step runs the state the devices are left in, which is no level on the ladder
+        """
+        rung = outlook.plan.steps[0].option.rung
+        return None if rung is None else self._level_of(rung)
 
     def closes_before(self, bindings, moment):
         """Return whether the control will not act at a moment, judged with this cycle's bindings.

@@ -84,7 +84,8 @@ PREDICTION_TOLERANCE = 0.5
 #: the reason itself.
 _PLAN_MOVING = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|\d+ of \d+ steps|reach \d+ minutes|step \d+")
 
-#: How long a cycle waits when the document names nothing.
+#: How the log names what a stretch of control started its integral from, by ``started_from``.
+_STARTED_FROM_TEXT = {"plan": "its plan's first step", "starting_output": "pid.starting_output", "zero": "zero"}
 
 
 def gather(document, settings, session, settings_file=None, now=None, fallbacks=None):
@@ -730,6 +731,7 @@ class ControlProcess:
         # this window's changes against it.
         before = self.transitions.states()
         planned_setpoint, plan_fields, outlook = self._plan(bindings, moment)
+        starting = None if outlook is None else self.lookahead.starting_level(outlook)
         level = None
         if outlook is not None and self.lookahead.leaves_unchanged:
             following = moment.timestamp() + self.cycle_seconds
@@ -751,6 +753,7 @@ class ControlProcess:
             states=before,
             setpoint=planned_setpoint,
             level=level,
+            starting=starting,
         )
         if self.controller.started_now:
             # Once per stretch of control, because it decides how the first hour goes and is
@@ -758,7 +761,7 @@ class ControlProcess:
             logging.info(
                 "Control %r had no integral to resume, so it started from %s (integral %.3g)",
                 self.name,
-                "pid.starting_output" if self.controller.started_from == "starting_output" else "zero",
+                _STARTED_FROM_TEXT.get(self.controller.started_from, "zero"),
                 self.controller.starting_integral,
             )
         demand = self._hold(demand, frozen & set(driven))
@@ -935,9 +938,11 @@ class ControlProcess:
         ``pid.setpoint`` rule exactly as one without a plan does, records ``planned`` false, and
         says why once, when the reason changes, and once when planning resumes.
 
-        The setpoint planned is the reading the plan expects at the next cycle, which the PID
-        then chases; the PID, the ladder and the transition minimums correct what the model gets
-        wrong. How far the model is wrong is recorded as ``prediction_error``, against what
+        The setpoint planned is the plan's target: the reading that gives up nothing, furthest
+        the way the plant drifts without its devices, which the PID then chases; the PID, the
+        ladder and the transition minimums correct what the model gets wrong. Not the reading the
+        plan predicts, which starts from the reading now and so would only follow it. How far
+        the model is wrong is recorded as ``prediction_error``, against what
         :meth:`_expect_next` worked out after the last window.
 
         Args:
@@ -1005,8 +1010,8 @@ class ControlProcess:
             self._report_plan(now, reason=reason)
             return None, fields, None
         self._problems.cleared("plan", "Control %r is planning its setpoint again", self.name)
-        setpoint = outlook.predicted_at(now + self.cycle_seconds)
-        fields.update({"planned": True, "predicted": setpoint})
+        setpoint = outlook.plan.target
+        fields["planned"] = True
         rule = self._rule_setpoint(bindings)
         if rule is not None:
             fields["rule_setpoint"] = rule

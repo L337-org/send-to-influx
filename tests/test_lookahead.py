@@ -187,12 +187,11 @@ class TestTheStepsLandOnFixedBoundaries:
     def test_on_a_boundary_the_first_step_is_whole(self):
         assert self.starts(NOW)[0] == (NOW, 15 * 60)
 
-    def test_the_reading_expected_between_step_ends_is_interpolated(self):
-        outlook = Lookahead(heating()).outlook(READING, BINDINGS, NOW, outside_forecast())
-        first, second = outlook.plan.steps[0], outlook.plan.steps[1]
-        assert outlook.predicted_at(NOW) == pytest.approx(READING)
-        assert outlook.predicted_at(NOW + 15 * 60) == pytest.approx(first.reading)
-        assert outlook.predicted_at(NOW + 22.5 * 60) == pytest.approx((first.reading + second.reading) / 2)
+    def test_the_integral_starts_from_the_level_of_the_first_step_s_rung(self):
+        """A mix's level lies between its two stages', as for the level left in place."""
+        lookahead = Lookahead(heating())
+        outlook = lookahead.outlook(READING, BINDINGS, NOW, outside_forecast())
+        assert lookahead.starting_level(outlook) == lookahead._level_of(outlook.plan.steps[0].option.rung)
 
 
 class TestWhereEachStepsValuesComeFrom:

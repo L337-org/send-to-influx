@@ -1060,7 +1060,7 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `delivered` | the level the devices were commanded to over the window |
 | `state` | `active`, or `fail_safe` - see below |
 | `planned` | a control with a plan: whether the setpoint came from it - see [Planning ahead](#planning-ahead) |
-| `predicted`, `prediction_error` | a control with a plan: the reading the plan expects at the next cycle, which is the setpoint chased, and how far the model missed - see [Judging whether it helps](#judging-whether-it-helps) |
+| `prediction_error` | a control with a plan: how far the model missed - see [Judging whether it helps](#judging-whether-it-helps) |
 | `rule_setpoint` | where `planned` is true: what the `pid.setpoint` rule gave, so the plan's setpoint can be compared with it. Left out where `planned` is false, since `setpoint` is then the rule's |
 
 **`delivered` is what was commanded, as a level.** For switched devices it is the rungs used,
@@ -1169,8 +1169,10 @@ memory still describes the present, on two tests: the gains, ladder and cycle mu
 unchanged, because an integral is in the output's units and means something else under a
 different tuning; and it must be recent, within a few cycles, because a machine that has been
 down long enough for the reading to have moved on should look at it rather than at what it
-remembered. Failing either, the control starts afresh: from `pid.starting_output` where the
-document has one, and from zero where it does not. The log says which happened.
+remembered. Failing either, the control starts afresh: from its plan's first step where it has
+a plan this cycle (see [The setpoint a plan sets](#the-setpoint-a-plan-sets)), otherwise from
+`pid.starting_output` where the document has one, and from zero where it does not. The log says
+which happened.
 
 The file is written whenever a device actually changes, and once per cycle for the loop
 half. Deleting it costs nothing but the memory; the control rebuilds both. A damaged file
@@ -1186,7 +1188,7 @@ and the end of an active period, after which the integral from the last window s
 about this one.
 
 `get_control_state` over MCP reports all of it - the integral, its age, whether it still
-matches the document, what the integral started from (`started_from`: `resumed`,
+matches the document, what the integral started from (`started_from`: `resumed`, `plan`,
 `starting_output` or `zero`, with `starting_integral`), what each device was last commanded to,
 and which devices are currently held by their `min_transition_seconds`. That is the tool to
 reach for when an output moves against its input, because the integral is the usual explanation
@@ -1230,6 +1232,10 @@ figure for that example's plant, not yours - see below.
   failed the age or document test above, or a resume after a hold longer than 30 minutes, such
   as the active period opening. A stored integral that passes its tests always wins, and a
   brief hold within a run keeps what the loop had.
+* **A control with a plan starts from the plan instead**, wherever the plan could be made that
+  cycle: from the level its first step runs. `starting_output` is then what it starts from on a
+  cycle the plan could not be made, alongside `pid.setpoint`. See
+  [The setpoint a plan sets](#the-setpoint-a-plan-sets).
 * **It is the integral, on the ladder's level scale**, so it is clamped to the ladder after any
   `max_level` cap, exactly as a resumed integral is. The proportional term is added on top as
   usual.
@@ -1451,9 +1457,9 @@ Planning ahead
 A control holds its reading at a setpoint, and decides with its active period and rules when it
 may act. That only sees the present. A plan looks ahead: from a fitted model of the plant, the
 forecasts the installation stores and a cost you write, it works out the cheapest way to keep the
-reading within limits over the next day or so, and sets the setpoint the PID follows now to what
-that plan expects at the next cycle. The PID, the ladder and the transition minimums still do
-the work, and correct whatever the model gets wrong.
+reading within limits over the next day or so, and from that sets the setpoint the PID follows
+now and where its integral starts. The PID, the ladder and the transition minimums still do the
+work, and correct whatever the model gets wrong.
 
 It is opt-in per control, and a control without a `plan` section behaves exactly as before.
 
@@ -1470,7 +1476,7 @@ devices:
 
 | Key | Required | What it is |
 | --- | --- | --- |
-| `lower`, `upper` | at least one | rules on the reading, worked out at every future step with that step's inputs: the plan keeps the reading at or above `lower` and at or below `upper` wherever the plant can |
+| `lower`, `upper` | at least one | rules on the reading, worked out at every future step with that step's inputs: the plan keeps the reading at or above `lower` and at or below `upper` wherever the plant can. **One left out is no limit on that side**, not a default: without `upper` nothing stops the reading rising but the plant itself, and `output.max_level` or `enable_when` are where to cap a heater |
 | `cost` | no | a rule worked out at every future step: the cost of drawing one unit of power for an hour. A price, a carbon intensity, a cheap window written with the clock, a negative figure for spare solar, or any mix. Absent, every step costs 1, so the plan keeps the limits drawing least |
 | `step_minutes` | no | how long each planned step is; 15 where absent, and no shorter than `output.cycle_seconds` |
 | `horizon_hours` | where nothing is forecast | a cap on how far ahead to plan, at least two steps; required only where the plan reads no input this installation forecasts |
@@ -1501,6 +1507,39 @@ input `pid.input` names is refused; a gate on the clock or a forecast is fine.
 `model_device_<device>` and `model_input_<input>` - so fit one with `fit_control_model` first
 and save its coefficients. Until then the control runs on `pid.setpoint`, and saving it warns
 (`--check-config`, and the `warnings` in `save_control`'s result).
+
+### The setpoint a plan sets
+
+**The setpoint is the plan's target: the reading that gives up nothing**, as far as it lies the
+way the reading drifts without the devices - lowest for a plant they heat, highest for one they
+cool. Nothing given up means every later limit can still be kept from there, and what follows
+costs no more than it does from where the plan itself expects to be. It is aimed for by the end
+of the plan's first step, and worked out afresh each cycle.
+
+* **Where the plan runs nothing**, because the plant stays within its limits without the
+  devices, the target is the limit it drifts towards: a room that cools towards 9
+  degrees overnight against a floor of 7 has a setpoint of about 7 all night, whatever it reads.
+  Where it would drift past a limit later in the horizon, the target is the least reading from
+  which it can coast to the end without crossing it.
+* **Where the plan heats, or would have to heat later for every degree lower it lets the room
+  go**, the target is where the plan's own heating takes the reading: being lower would give
+  something up. Heating ahead of a dear stretch is this case.
+* **It is never past the plan's own predicted reading** the way the devices push, so a setpoint
+  from a plan never asks for more than the plan does.
+
+**The integral starts from the plan too.** Where a stretch of control starts afresh (see
+[Starting from a configured output](#starting-from-a-configured-output)), a control that has a
+plan that cycle starts its integral at the level the plan's first step runs: 0 where it runs
+nothing, a mix's level between its two stages'. `pid.starting_output` estimates what holds the
+setpoint, which suits a setpoint the reading is to be held at; the plan has already chosen what
+to run. `starting_output` still applies on a cycle the plan cannot be made, with `pid.setpoint`,
+and `get_control_state` reports `started_from` `plan` or `starting_output`.
+
+**Where there is no one way to drift** - devices whose model terms push the reading both ways -
+or where the plan cannot keep its limits and offers only its best effort, the target is the
+plan's own predicted reading. **A limit only on the side the devices push**, such as a heater with
+only an `upper`, gives no limit to drift to, and the target is the furthest the reading can drift
+by the end of the first step.
 
 ### Limits, and when they apply
 
@@ -1682,7 +1721,8 @@ neighbours one mix per share the planner offers.
 **Accepted limitations.** Mixes come in a few fixed shares of a step rather than any share. The
 plan's cost is the cheapest to within about one step's price: it scores what follows a step on a
 grid of readings, and where the cheapest plan turns on a threshold between two of them, deep in
-the horizon, it can take one a step dearer. Whether it keeps the limits is worked out exactly,
+the horizon, it can take one a step dearer, and its target can likewise lie up to one grid
+reading short of where it gives up nothing. Whether it keeps the limits is worked out exactly,
 except that a rule on the controlled reading whose answer changes back and forth within a narrow
 range of readings can have that range missed. The model is first order and linear, and a plan is
 only as good as it and the forecasts.

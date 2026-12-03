@@ -344,7 +344,7 @@ for tuning.
 | `ki` | - | Levels per unit of input error per second |
 | `kd` | - | Levels per unit of input change per second |
 | `planned` | - | A control with a plan: whether the setpoint came from it (true) or from `pid.setpoint` (false) |
-| `predicted`, `prediction_error` | - | A control with a plan: the reading the plan expects at the next cycle, and this cycle's `input` minus what the model expected from what the devices were actually told to do, both in `input`'s units |
+| `prediction_error` | - | A control with a plan: this cycle's `input` minus what the model expected from what the devices were actually told to do, in `input`'s units |
 
 Each cycle also writes one point per device to the `control_device` measurement, tagged `control`,
 `device` and, for a driven device, `parameter`:
