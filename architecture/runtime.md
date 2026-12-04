@@ -353,6 +353,9 @@ refuse to turn that control's devices off after it died. `Child.enabled` is the 
 just before the spawn; the child reads the file again a moment later, and a source enabled in
 that fraction of a second is in neither set. Accepted.
 
+A control that exits while the supervisor is stopping (`Supervisor.stopping`) is made safe but
+not counted, logged as a death or restarted.
+
 Two consequences worth knowing when reading a journal:
 
 - **A source disabled without a restart is still used to make devices safe.** A control on it
