@@ -2494,7 +2494,9 @@ class TestTheSevenZeroLayout:
         current, _moves = upgrade_layout(document)
         assert "parameters" not in current
 
-    @pytest.mark.parametrize("value", ["x", ["x"], 5], ids=["string", "list", "number"])
+    @pytest.mark.parametrize(
+        "value", ["x", ["x"], 5, [], "", 0, False], ids=["string", "list", "number", "[]", "''", "0", "false"]
+    )
     def test_a_container_of_the_wrong_shape_is_left_for_validation(self, value):
         """A key whose new container is not a mapping stays where it is, and validation names
         the container rather than the conversion crashing."""

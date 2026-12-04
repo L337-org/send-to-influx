@@ -859,9 +859,11 @@ def _move_model(current, moves) -> None:
         moves (list): appended to with what moved
     """
     parameters = current.get("parameters")
-    # `or {}`: a `model:` with nothing under it is no model, and the terms still in
-    # `parameters` must move into it rather than be left there unread.
-    model = current.get("model") or {}
+    # A `model:` with nothing under it is no model, and the terms still in `parameters` must
+    # move into it rather than be left there unread. Only None: an empty value of the wrong
+    # type, such as `[]`, is left for validation to name, not replaced without a word.
+    model = current.get("model")
+    model = {} if model is None else model
     if not (isinstance(parameters, dict) and isinstance(model, dict)):
         return
     model = {key: dict(value) if isinstance(value, dict) else value for key, value in model.items()}
@@ -890,7 +892,8 @@ def _move_acting(current, moves) -> None:
         current (dict): the document being converted, a copy changed in place
         moves (list): appended to with what moved
     """
-    acting = current.get("acting") or {}
+    acting = current.get("acting")
+    acting = {} if acting is None else acting
     if not (isinstance(acting, dict) and any(old in current for old, _new in _ACTING_MOVES)):
         return
     acting = dict(acting)
