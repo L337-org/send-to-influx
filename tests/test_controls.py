@@ -2505,6 +2505,25 @@ class TestTheSevenZeroLayout:
         assert any(error.startswith("acting: must be a mapping") for error in errors), errors
         assert any(error.startswith("model: must be a mapping") for error in errors), errors
 
+    @pytest.mark.parametrize("section", ["model", "acting"])
+    def test_a_section_with_nothing_under_it_takes_what_moves_into_it(self, section):
+        """`model:` with nothing indented under it is no model, not a reason to leave the terms
+        in `parameters`, where nothing reads them and the control would never plan."""
+        document = copy.deepcopy(SEVEN_ZERO) | {section: None}
+        current, moves = upgrade_layout(document)
+        assert current["model"]["constant"] == 0.0 and current["parameters"] == {"floor": 8.0}
+        assert current["acting"]["when"] == "outside < 12" and "enable_when" not in current
+        assert len(moves) == 9
+        assert validate_control("overnight_heater", current) == []
+
+    def test_a_model_of_the_wrong_shape_is_named_once_not_by_every_rule_reading_it(self):
+        current, _moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))
+        current["model"] = "x"
+        current["pid"]["starting_output"] = "model_constant"
+        errors = validate_control("overnight_heater", current)
+        assert any(error.startswith("model: must be a mapping") for error in errors), errors
+        assert not any("model_constant" in error for error in errors), errors
+
     @pytest.mark.parametrize("name", sorted(CONTROL_EXAMPLES))
     def test_the_7_0_form_converts_back_to_the_same_document(self, name):
         """Every digest is taken over the 7.0 form, so a document and its 7.0 form must be one

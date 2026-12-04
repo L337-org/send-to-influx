@@ -859,7 +859,9 @@ def _move_model(current, moves) -> None:
         moves (list): appended to with what moved
     """
     parameters = current.get("parameters")
-    model = current.get("model", {})
+    # `or {}`: a `model:` with nothing under it is no model, and the terms still in
+    # `parameters` must move into it rather than be left there unread.
+    model = current.get("model") or {}
     if not (isinstance(parameters, dict) and isinstance(model, dict)):
         return
     model = {key: dict(value) if isinstance(value, dict) else value for key, value in model.items()}
@@ -888,7 +890,7 @@ def _move_acting(current, moves) -> None:
         current (dict): the document being converted, a copy changed in place
         moves (list): appended to with what moved
     """
-    acting = current.get("acting", {})
+    acting = current.get("acting") or {}
     if not (isinstance(acting, dict) and any(old in current for old, _new in _ACTING_MOVES)):
         return
     acting = dict(acting)
@@ -2396,15 +2398,15 @@ def validate_control_rules(document):
     malformed expression passed ``--check-config``, was written, and killed the control at
     startup instead.
 
-    **Skipped entirely where a name source is unusable.** Names come from the ``inputs``
-    and ``parameters`` sections, so without them every rule reports every name it uses as
-    undeclared - a cascade of consequences from one fault the structural check already
-    names precisely.
+    **Skipped entirely where a name source is unusable.** Names come from the ``inputs``,
+    ``parameters`` and ``model`` sections, so without them every rule reports every name it
+    uses as undeclared - a cascade of consequences from one fault the structural check
+    already names precisely.
 
-    Unusable means two different things for the two sections, because one is required and
-    one is not. ``inputs`` must be a mapping, and a document without it has none of the
-    names its rules will read; ``parameters`` is optional, so an absent one is ordinary and
-    must not suppress anything.
+    Unusable means two different things, because one section is required and the others are
+    not. ``inputs`` must be a mapping, and a document without it has none of the names its
+    rules will read; ``parameters`` and ``model`` are optional, so an absent one is ordinary
+    and must not suppress anything.
 
     Takes no ``name``: a rule does not know which control it is in, and every message here
     names its slot instead, which is what an operator needs to find it.
@@ -2417,7 +2419,7 @@ def validate_control_rules(document):
     """
     from toinflux.rules import RuleSyntaxError, parse_rule
 
-    for key in ("inputs", "parameters"):
+    for key in ("inputs", "parameters", "model"):
         section = document.get(key)
         if not isinstance(section, dict) and (key in REQUIRED_CONTROL_KEYS or section is not None):
             return []

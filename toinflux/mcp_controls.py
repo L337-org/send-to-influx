@@ -400,9 +400,9 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
         devices safe rather than leaving them wherever the last cycle put them. Both take
         effect without restarting the service. An unknown control is an error.
 
-        The separate tool exists because this is the common edit and the safe one: unlike
-        `save_control` it cannot change what a control does, only whether it does it. Use it to park a loop
-        you want to keep, or to commission one saved with `enabled: false`.
+        Unlike `save_control` it cannot change what a control does, only whether it does
+        it: use it to park a loop, or to commission one saved with `enabled: false`. A
+        document in the 7.0 layout is stored in the current one, as `warnings` says.
 
         Already in the requested state is success, not an error, and says so. Use
         `list_controls` for the names and which are on.
@@ -1060,7 +1060,8 @@ def _control_schema_result(settings, settings_file=None, supervisor=None):
                 for _path, where, optional, reads in CONTROL_RULE_SLOTS
             ],
             "names": (
-                "a rule may read the keys of `inputs` and `parameters` and nothing else; "
+                "a rule may read the keys of `inputs` and `parameters`, and the model as model_constant, "
+                "model_self, model_noise, model_device_<device> and model_input_<input>, and nothing else; "
                 "an undeclared name is refused when the document is validated. A slot marked "
                 f"`reads_setpoint` may also read `{SETPOINT_NAME}`, the setpoint as evaluated "
                 f"this cycle, and no input or parameter may be called `{SETPOINT_NAME}`"
@@ -1241,7 +1242,7 @@ def _validated_document(name, document, settings_file=None, moves=()):
     if errors:
         moved = [move for move in moves if not move.ignored]
         layout = (
-            " The document was sent in the 7.0 layout and was checked as converted, so problems name "
+            " The document is in the 7.0 layout and was checked as converted, so problems name "
             "where each key now belongs: " + "; ".join(f"{move.old} is now {move.new}" for move in moved) + "."
             if moved
             else ""
