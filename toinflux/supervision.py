@@ -590,10 +590,14 @@ class Supervisor:
         for key, _mask in self._selector.select(timeout=timeout):
             self._read(key.data)
         now = self._clock()
+        if self.stopping:
+            # stop_all ends every child that is left, so nothing is started and a stall goes
+            # unjudged: killed here, it would be reported as the stop rather than the stall.
+            return self.events
         for child in list(self.children.values()):
             if child.running and now - child.last_beat > child.stall_seconds:
                 self._kill(child, f"no heartbeat for {now - child.last_beat:.0f}s")
-            elif not self.stopping and not child.running and child.restart_at is not None and now >= child.restart_at:
+            elif not child.running and child.restart_at is not None and now >= child.restart_at:
                 self._restart(child)
         return self.events
 

@@ -834,6 +834,41 @@ class TestTheRestartDecisionItself:
         supervisor.poll(timeout=0)
         assert started == ["conservatory"]
 
+    def test_nothing_is_restarted_once_the_service_is_stopping(self, state_directory, monkeypatch):
+        """A control whose exit was taken for a death just before the stop event was set has a
+        restart due; once the event is set it is not started, however long the pass took."""
+        clock = self._Clock()
+        supervisor = self._supervisor(state_directory, clock)
+        supervisor.children["conservatory"].restart_at = clock.now + 10
+        started = []
+        monkeypatch.setattr(supervisor, "start", lambda name: started.append(name))
+        stop = threading.Event()
+        supervisor._stop_event = stop
+        stop.set()
+        clock.now += 60
+        supervisor.poll(timeout=0)
+        assert started == []
+
+    def test_a_stall_is_not_judged_once_the_service_is_stopping(self, state_directory, monkeypatch):
+        """The stop ends every control that is left; killed here, a stall would be reported as
+        the stop."""
+        clock = self._Clock()
+        supervisor = self._supervisor(state_directory, clock)
+        child = supervisor.children["conservatory"]
+        child.process = SimpleNamespace()
+        child.last_beat = clock.now - 10 * child.stall_seconds
+        killed = []
+        monkeypatch.setattr(supervisor, "_kill", lambda stalled, reason: killed.append(stalled.name))
+        stop = threading.Event()
+        supervisor._stop_event = stop
+        stop.set()
+        supervisor.poll(timeout=0)
+        assert killed == []
+        stop.clear()
+        supervisor.poll(timeout=0)
+        assert killed == ["conservatory"], "the same stall is judged while the service runs"
+        child.process = None
+
     def test_a_control_that_will_not_start_does_not_take_the_others_down(self, state_directory, monkeypatch):
         """One control that cannot be started is one control's problem. Letting the failure
         out of poll() would end the loop and with it every other control's supervision -

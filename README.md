@@ -962,6 +962,8 @@ watches a heartbeat from each, and restarts one that dies or stops beating with 
 Every death is followed by the parent putting that control's devices into their safe state itself -
 a child that was killed or lost power did not get the chance. A control that exits as the service
 stops is not a death: it is said at INFO, its devices are still made safe, and it is not restarted.
+One that exits in the moment before the service has noticed it is stopping is still logged as a
+death, but it is not restarted either.
 
 **Each control's PID history can be kept for tuning.** Set `controls.db`, as for any source, and
 every cycle writes its input, setpoint, demand and P, I and D terms to the `control` measurement,

@@ -362,6 +362,11 @@ by an unreachable bridge could restart a control mid-shutdown. Its devices are m
 same. **Rejected: `KillMode=mixed`**, so that only the main process is signalled: it fixes systemd
 but not Ctrl-C, and a wedged main process would leave the controls unsignalled until the stop
 timeout and then killed, with nobody making their devices safe.
+**Accepted: a window of milliseconds** between systemd's signal reaching a control and the main
+process's handler setting the event, in which an exit is still logged at ERROR and counted; the
+pass then finds the service stopping and starts nothing. A stall is not judged while stopping
+either, since `stop_all()` ends every control left, and killed in the pass it would be reported
+as the stop.
 
 Two consequences worth knowing when reading a journal:
 
