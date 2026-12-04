@@ -464,8 +464,8 @@ class TestAColdNight:
     def test_noise_the_model_knows_of_is_filtered_and_the_floor_still_kept(self, night):
         """Up to 0.15 either way, evenly, which is a variance of 0.0075: filtered by it, the plan
         no longer takes a high reading for the room, and backs off by what remains uncertain. The
-        room itself then stays within 0.03 of the floor, where the same night planned on the raw
-        reading, as the test above runs it, goes 0.06 to 0.08 below."""
+        room itself then stays within 0.03 of the floor, closer than the same night planned on the
+        raw reading, as the test above runs it, keeps."""
         plant = room()
         plant.document["parameters"]["model_noise"] = 0.15**2 / 3
         result = night(plant, 9.0, noise=0.15)

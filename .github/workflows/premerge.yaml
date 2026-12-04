@@ -303,9 +303,8 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Run pytest
-        # Without the closed-loop nights, the suite's slowest tests by far on this runner, which
-        # test what the planner decides rather than whether the package runs on arm64;
-        # pytest-run runs them.
+        # Without the closed-loop nights, which test what the planner decides rather than
+        # whether the package runs on arm64; pytest-run runs them.
         run: pytest -v -n auto --ignore=tests/test_closed_loop.py
 
       - name: Ensure rsyslog and logrotate are present
