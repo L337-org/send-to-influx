@@ -1448,5 +1448,11 @@ def heartbeat_writer(descriptor):
             # then never again - a pipe that has gone does not come back.
             stopped.append(True)
             logging.warning("Control heartbeat could not be written, carrying on without it: %r", exc)
+            # Closed now, dropping the beat still buffered: no flush can deliver it, and left to
+            # the finaliser it is tried again and its BrokenPipeError printed as the process exits.
+            try:
+                stream.close()
+            except OSError:
+                pass
 
     return beat

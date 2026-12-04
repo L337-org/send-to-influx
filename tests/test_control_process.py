@@ -596,6 +596,17 @@ class TestTheHeartbeatWriter:
                 beat()
         assert caplog.text.count("heartbeat could not be written") == 1
 
+    def test_a_pipe_that_has_gone_is_closed_with_nothing_left_to_flush(self):
+        """Left open, the beat that could not be written stays buffered, and the finaliser flushes
+        it again and Python prints the ignored BrokenPipeError: at exit, into the journal."""
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        beat = heartbeat_writer(write_fd)
+        beat()
+        with pytest.raises(OSError):
+            os.fstat(write_fd)
+        beat()
+
     def test_a_beat_reaches_the_other_end(self, tmp_path):
         read_fd, write_fd = os.pipe()
         beat = heartbeat_writer(write_fd)
