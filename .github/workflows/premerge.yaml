@@ -271,8 +271,8 @@ jobs:
     # The package is built once, the way release.yaml builds the one people install, and the
     # two jobs below install that same file. It is Architecture: all and version-independent
     # (see build-deb.sh), so installing it on arm64 and on Debian 12's Python is the path a
-    # release actually takes. Required in its own right: a failed build skips both jobs that
-    # need it, and a skipped job satisfies a required check.
+    # release actually takes. It must be a required check itself, not only the two jobs after
+    # it: a failed build skips them, and a skipped job satisfies a required check.
     runs-on: [ubuntu-latest]
     name: Build .deb
     timeout-minutes: 10

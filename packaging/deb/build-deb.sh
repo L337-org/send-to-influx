@@ -15,9 +15,9 @@
 # .so tagged with its own exact ABI, so the variants coexist (see the
 # compiled-wheel-matrix step below). CI builds this once on x86, as a release
 # does, and smoke-tests that package on an arm64 runner on every push/PR, to
-# catch a dependency change that makes some OTHER
-# compiled extension load-bearing, or a compiled-wheel version dropping a
-# supported minor, before it can merge.
+# catch a dependency change that makes some OTHER compiled extension
+# load-bearing, or a compiled-wheel version dropping a supported minor, before
+# it can merge.
 #
 # Usage: packaging/deb/build-deb.sh [output-path.deb]
 set -euo pipefail

@@ -3,7 +3,8 @@
 # .deb into the (gitignored) dist/ directory for local/manual testing.
 #
 # Dev use only - CI (premerge.yaml and release.yaml) invokes
-# packaging/deb/build-deb.sh directly and must keep doing so; nothing here may become load-bearing for an automated build.
+# packaging/deb/build-deb.sh directly and must keep doing so; nothing here may
+# become load-bearing for an automated build.
 #
 # Builds are version-stamped so an installed dev build is never mistaken for
 # the release: 4.4 becomes 4.4~dev<UTC timestamp>.g<short sha> (plus .dirty if

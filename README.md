@@ -535,9 +535,8 @@ time in favour of their pure-Python fallbacks - so it can be built on any Debian
 (the script requires `/usr/bin/python3` and `dpkg-deb`) and installed on any Debian/Ubuntu
 architecture, including arm64 (e.g. Raspberry Pi). CI builds the package once, as a release does,
 installs it on an arm64 runner on every push/PR and runs `packaging/deb/test-packaging.sh` against
-it - a
-scenario suite covering upgrade over the latest published release, a fresh debconf-seeded install,
-plain-upgrade silence over a hand-edited config, restart-on-upgrade of a running service,
+it - a scenario suite covering upgrade over the latest published release, a fresh debconf-seeded
+install, plain-upgrade silence over a hand-edited config, restart-on-upgrade of a running service,
 `dpkg-reconfigure` semantics, question visibility at debconf's default priority, and purge - as
 well as catching a future dependency change that would make a compiled extension load-bearing
 rather than optional before it can merge. The same suite also runs in a Debian 12 container
