@@ -52,8 +52,7 @@ jobs:
   pytest-run:
     runs-on: [ubuntu-latest]
     name: Run pytest
-    # 138s observed max across the 3.10-3.14 matrix. 15 minutes still covers a serial run if
-    # xdist ever has to come out.
+    # Enough for a serial run, if xdist ever has to come out.
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -96,7 +95,7 @@ jobs:
     # ruleset too.
     runs-on: [ubuntu-latest]
     name: Run integration tests
-    # 148s observed max with the broker alone; the InfluxDB image pull adds to that.
+    # Generous, because pulling the InfluxDB image adds an unpredictable wait.
     timeout-minutes: 20
     steps:
       - name: Check out source repository
@@ -209,7 +208,6 @@ jobs:
     runs-on: [ubuntu-latest]
 
     name: Run flake8
-    # 42s observed max.
     timeout-minutes: 10
     steps:
       - name: Check out source repository
@@ -240,7 +238,6 @@ jobs:
     runs-on: [ubuntu-latest]
 
     name: Run mypy
-    # 58s observed max.
     timeout-minutes: 10
     steps:
       - name: Check out source repository
