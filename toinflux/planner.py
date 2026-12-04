@@ -49,6 +49,7 @@ __license__ = "MIT"
 import bisect
 import dataclasses
 import functools
+import heapq
 import math
 import time
 from dataclasses import dataclass
@@ -1206,6 +1207,13 @@ def _better_key(key, other):
 def _lowest(lists, drift):
     """Return the best of several sets of pieces at each reading, as one sorted disjoint set.
 
+    **Swept once, with the pieces covering the stretch so far in a heap**, best first: a piece
+    joins at its low end, and one whose high end has passed is dropped when it reaches the top.
+    Comparing every option at every edge instead was most of a plan's time. Best is cheapest,
+    costs within :data:`COST_TOLERANCE` of each other counting as equal, then furthest the devices' way to
+    rounding, then the earlier option, as :func:`_ahead_of` decides. Both are compared rounded, so
+    a tie can split at a rounding boundary, which only costs the tie-break.
+
     Args:
         lists (list): sorted disjoint pieces per option
         drift (int): which way the devices push
@@ -1213,25 +1221,28 @@ def _lowest(lists, drift):
     Returns:
         list: the pieces
     """
-    edges = sorted({edge for pieces in lists for piece in pieces for edge in piece[:2]})
-    pointers = [0] * len(lists)
-    found = []
+    pieces = sorted(((piece, index) for index, each in enumerate(lists) for piece in each), key=lambda one: one[0][0])
+    edges = sorted({edge for piece, _ in pieces for edge in piece[:2]})
+    heap, found, joined, previous = [], [], 0, None
     for left, right in zip(edges, edges[1:]):
-        best = None
-        for index, pieces in enumerate(lists):
-            at = pointers[index]
-            while at < len(pieces) and pieces[at][1] <= left:
-                at += 1
-            pointers[index] = at
-            if at < len(pieces) and pieces[at][0] <= left and pieces[at][1] >= right:
-                if best is None or _ahead_of(pieces[at], best, drift):
-                    best = pieces[at]
-        if best is None:
+        while joined < len(pieces) and pieces[joined][0][0] <= left:
+            piece, index = pieces[joined]
+            cost = round(piece[2] / COST_TOLERANCE)
+            ahead = round(-drift * piece[4] / _ROUNDING)
+            heapq.heappush(heap, (cost, ahead, index, piece))
+            joined += 1
+        while heap and heap[0][3][1] < right:
+            heapq.heappop(heap)
+        if not heap:
             continue
-        if found and found[-1][1] == left and all(_same(a, b) for a, b in zip(found[-1][2:], best[2:])):
-            found[-1] = (found[-1][0], right) + found[-1][2:]
+        best = heap[0][3]
+        last = found[-1] if found else None
+        # The same piece as the stretch before, which it usually is, extends it without comparing.
+        if last and last[1] == left and (best is previous or all(_same(a, b) for a, b in zip(last[2:], best[2:]))):
+            found[-1] = (last[0], right) + last[2:]
         else:
             found.append((left, right) + best[2:])
+        previous = best
     return found
 
 
@@ -1263,7 +1274,13 @@ def _reach(pieces, bounds):
     """
     low, high = bounds
     margin = _ROUNDING * max(1.0, abs(low), abs(high))
-    return _clip(pieces, [(low - margin, high + margin)])
+    low, high = low - margin, high + margin
+    cut = []
+    for piece in pieces:
+        start, end = max(piece[0], low), min(piece[1], high)
+        if start <= end:
+            cut.append((start, end) + piece[2:])
+    return cut
 
 
 def _option_back(model, after, block, option, bounds):
