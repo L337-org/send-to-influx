@@ -969,42 +969,6 @@ def _model_order(key):
     return order.index(key) if key in order else len(order)
 
 
-def layout_7_0(document):
-    """Return a current-layout document as the 7.0 layout held it, for a digest and nothing else.
-
-    **Every digest of a document is taken in this form**, so that loop memory, a bias estimate
-    and a control's report about itself stored by 7.0 still match the same document after the
-    upgrade, and still match after the document is converted: both layouts of one document
-    give one 7.0 form. The inverse of :func:`upgrade_layout`.
-
-    Args:
-        document (dict): a control document in the current layout
-
-    Returns:
-        dict: the same document with each moved key at its 7.0 location
-    """
-    legacy = {key: value for key, value in document.items() if key not in (CONTROLLED_KEY, "acting", "model")}
-    if CONTROLLED_KEY in document:
-        pid = document.get("pid")
-        legacy["pid"] = {"input": document[CONTROLLED_KEY], **(pid if isinstance(pid, dict) else {})}
-    acting = document.get("acting")
-    if isinstance(acting, dict):
-        for old, key in _ACTING_MOVES:
-            if key in acting:
-                legacy[old] = acting[key]
-    elif "acting" in document:
-        legacy["acting"] = acting
-    model = document.get("model")
-    if isinstance(model, dict):
-        named = model_parameters(document)
-        if named or "parameters" in document:
-            parameters = document.get("parameters")
-            legacy["parameters"] = {**(parameters if isinstance(parameters, dict) else {}), **named}
-    elif "model" in document:
-        legacy["model"] = model
-    return legacy
-
-
 def control_dir(settings_file=None):
     """Return the directory control documents are stored in.
 

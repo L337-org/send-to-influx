@@ -17,11 +17,11 @@ from toinflux.controls import (
     CONTROL_EXAMPLE,
     control_warnings,
     CONTROL_EXAMPLES,
+    CONTROL_KEY_ORDER,
     control_dir,
     control_path,
     control_writes_enabled,
     delete_control,
-    layout_7_0,
     list_controls,
     load_control,
     load_control_moves,
@@ -2527,18 +2527,11 @@ class TestTheSevenZeroLayout:
         assert not any("model_constant" in error for error in errors), errors
 
     @pytest.mark.parametrize("name", sorted(CONTROL_EXAMPLES))
-    def test_the_7_0_form_converts_back_to_the_same_document(self, name):
-        """Every digest is taken over the 7.0 form, so a document and its 7.0 form must be one
-        document: converted back, nothing is lost and nothing gained, order included."""
+    def test_the_shipped_examples_are_written_in_the_documented_order(self, name):
+        """The order a converted document is written in, and the one CONTROLS.md explains."""
         document = CONTROL_EXAMPLES[name]["document"]
-        back, moves = upgrade_layout(copy.deepcopy(layout_7_0(document)))
-        assert back == document and list(back) == list(document)
-        assert moves, "the 7.0 form should have had something to move"
-
-    def test_a_7_0_document_s_own_form_is_itself(self):
-        """What 7.0 stored a fingerprint over is what the same document gives today."""
-        current, _moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))
-        assert layout_7_0(current) == SEVEN_ZERO
+        assert list(document) == sorted(document, key=CONTROL_KEY_ORDER.index)
+        assert upgrade_layout(document) == (document, [])
 
     def test_a_rule_still_reads_the_model_by_its_old_name(self):
         current, _moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))

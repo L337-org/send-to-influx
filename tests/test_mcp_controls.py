@@ -1622,8 +1622,8 @@ class TestFittingAControlsModel:
 def _in_the_7_0_layout(**overrides):
     """Return the harness's conservatory written as a 7.0 document, with a model to move too.
 
-    Built by hand rather than with `layout_7_0`, so a fault in the conversion cannot be
-    mirrored in the fixture it is tested against.
+    Built by hand, so a fault in the conversion cannot be mirrored in the fixture it is
+    tested against.
 
     Args:
         **overrides: top-level keys to set on the result

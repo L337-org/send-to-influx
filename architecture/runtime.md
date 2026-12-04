@@ -322,12 +322,10 @@ live in `settings.yaml`, and that mode answers whether this installation would s
 
 - **The 7.0 layout is read in one place**: `upgrade_layout()`, which `load_control()` and
   `save_control`'s MCP path call, so everything past them sees the current layout and no reader
-  falls back to an old location by itself. A new key that moves gets a line in its mapping and
-  in `layout_7_0()`, its inverse, together; `TestTheSevenZeroLayout` holds the round trip.
-- **Every digest of a document is taken over `layout_7_0()`** (`controller._loop_material()`,
-  `document_digest()`, and through them `bias_fingerprint()`), so memory stored by 7.0 matches
-  after the upgrade and after the document is converted. Rejected: digesting the current
-  layout, which discards every control's integral and bias once at the upgrade.
+  falls back to an old location by itself. Digests are taken over that converted form, so
+  converting a document keeps its memory; memory stored by 7.0 does not match, so each control
+  starts afresh once at the upgrade to 7.1. Accepted: a projection back to the 7.0 form would
+  have kept it, at the cost of a second mapping kept in step for a one-time event.
 
 ### A control never uses a disabled source
 

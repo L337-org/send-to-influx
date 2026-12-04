@@ -2002,9 +2002,11 @@ A rule that reads the model keeps working without being rewritten: `model_consta
 `model_device_heater` and the rest are still the names a rule reads the model by. A parameter of
 your own whose name merely starts with `model_`, such as `model_year`, stays a parameter.
 
-**What the control remembers is kept.** Its integral, its plan's bias estimate and its report
-are matched against the document in the 7.0 form, so the upgrade and a converted document both
-resume them, and an edit that kept them before still keeps them.
+**What a control remembers starts afresh once, at the upgrade to 7.1.** Its integral and its
+plan's bias estimate are matched against the document as it loads, and that changed shape with
+7.1. A control with a `pid.starting_output` starts close to where it was anyway. After that,
+converting a document keeps them, since both layouts load the same, and an edit that kept them
+before still keeps them.
 
 ### Converting a document
 

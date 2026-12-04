@@ -28,8 +28,9 @@ model, the plan and the PID:
 
 **A 7.0 document keeps working as it is**, and the control runs exactly as before. Each moved key
 is read from its new location where it is there, and otherwise from its old one. Rules that read
-`model_constant` and the rest still work unchanged, and a control keeps what it remembers: its
-integral and its plan's bias estimate.
+`model_constant` and the rest still work unchanged. Once, at the upgrade, each control starts its
+integral and its plan's bias estimate afresh, as after an edit to its gains; one with a
+`pid.starting_output` starts close to where it was. Converting a document later keeps them.
 
 **What happens if you do nothing:** each key still at its 7.0 location is reported once each time
 the control starts, at WARNING, and by `--check-config`, naming where it now belongs. A key at

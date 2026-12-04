@@ -31,7 +31,6 @@ from toinflux.controls import (
     DEFAULT_CYCLE_SECONDS,
     RESUMABLE_HOLD_SECONDS,
     SETPOINT_NAME,
-    layout_7_0,
     parameter_devices,
     rule_names,
 )
@@ -79,14 +78,11 @@ class StepTerms:
 #: fingerprint is everything else, so a key added to the format is covered without anybody
 #: remembering to add it - which is the mistake this list exists to stop repeating.
 #:
-#: **Named as the 7.0 layout put them**, because every digest is taken over the document in
-#: that form (`layout_7_0`), so memory stored before the layout changed still matches. In the
-#: current layout `active_period`, `enable_when` and `safe_state` are the whole of `acting`.
-#:
-#: `name` and `enabled` are bookkeeping. `timezone` and `active_period` say when a control
-#: acts, `enable_when` says whether, and `safe_state` says what happens when it does not -
-#: none of which changes the units or the range of an error accumulated while it was acting.
-_LOOP_IRRELEVANT_KEYS = frozenset({"name", "enabled", "timezone", "enable_when", "safe_state", "active_period"})
+#: `name` and `enabled` are bookkeeping. `timezone` and `acting.period` say when a control
+#: acts, `acting.when` says whether, and `acting.safe_state` says what happens when it does
+#: not - none of which changes the units or the range of an error accumulated while it was
+#: acting, so the whole of `acting` is left out.
+_LOOP_IRRELEVANT_KEYS = frozenset({"name", "enabled", "timezone", "acting"})
 
 #: The same, at the positions the format puts them. `max_age` decides how fresh a reading must
 #: be rather than what it measures, `fallback` what to assume when there is none, and a
@@ -125,8 +121,7 @@ def document_digest(document):
     """Return a short digest of a whole control document.
 
     Unlike :attr:`Controller.fingerprint`, nothing is left out: it answers "is this still the
-    document that was running", for a report a control wrote about itself. Taken in the 7.0
-    layout, as every digest is, so both layouts of one document give one digest.
+    document that was running", for a report a control wrote about itself.
 
     Args:
         document (dict): the control document, in the current layout
@@ -134,25 +129,24 @@ def document_digest(document):
     Returns:
         str: a short digest, stable across processes and Python versions
     """
-    material = json.dumps(_with_text_keys(layout_7_0(document)), sort_keys=True, default=str)
+    material = json.dumps(_with_text_keys(document), sort_keys=True, default=str)
     return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
 def _loop_material(document):
     """Return the document reduced to what the loop's memory is meaningful against.
 
-    **In the 7.0 layout** (`layout_7_0`), which is what every stored fingerprint was taken
-    over before the layout changed: a control upgraded to the current layout, or one whose
-    document is converted to it, resumes the memory it had rather than settling again.
+    Taken over the current layout, which a 7.0 document is converted to on load, so converting
+    a document keeps its memory. Memory stored by 7.0 does not match, so each control starts
+    afresh once at the upgrade to 7.1.
 
     Args:
         document (dict): the control document, in the current layout
 
     Returns:
-        dict: the same document in the 7.0 layout, without the parts that do not bear on the
-        memory
+        dict: the same document without the parts that do not bear on the memory
     """
-    material = {key: value for key, value in layout_7_0(document).items() if key not in _LOOP_IRRELEVANT_KEYS}
+    material = {key: value for key, value in document.items() if key not in _LOOP_IRRELEVANT_KEYS}
     for section, setting in _LOOP_IRRELEVANT_AT:
         entries = material.get(section)
         if isinstance(entries, dict):
@@ -194,14 +188,13 @@ def bias_fingerprint(document):
     - the plan's own section and the PID's: gains, a setpoint rule, limits, cost, step,
       horizon and the bias's own time constant change what is chased or how quickly, not what
       the model gets wrong;
-    - every parameter except any the controlled reading is built from, so editing the floor a
+    - the parameters, except any the controlled reading is built from: editing the floor a
       limit reads keeps the bias as editing the limit itself does. A parameter is kept where
       its name merely appears in ``controls``, which errs towards keeping it;
     - a device's ``power``, and ``output.max_level`` and ``output.cycle_seconds``.
 
     The model, the devices and their ladder, what each input reads and the controlled reading
-    are all still in it. Taken in the 7.0 layout like the loop's, where the controlled reading
-    was ``pid.input`` and the model's numbers were the parameters named ``model_``.
+    are all still in it.
 
     Args:
         document (dict): the control document, in the current layout
@@ -209,18 +202,11 @@ def bias_fingerprint(document):
     Returns:
         str: a short digest, stable across processes and Python versions
     """
-    material = {key: value for key, value in _loop_material(document).items() if key != "plan"}
-    pid = material.get("pid")
-    reading = ""
-    if isinstance(pid, dict):
-        material["pid"] = {key: value for key, value in pid.items() if key == "input"}
-        reading = str(pid.get("input") or "")
+    material = {key: value for key, value in _loop_material(document).items() if key not in ("plan", "pid")}
     parameters = material.get("parameters")
     if isinstance(parameters, dict):
-        read = set(_NAME.findall(reading))
-        material["parameters"] = {
-            name: value for name, value in parameters.items() if str(name).startswith("model_") or name in read
-        }
+        read = set(_NAME.findall(str(document.get(CONTROLLED_KEY) or "")))
+        material["parameters"] = {name: value for name, value in parameters.items() if name in read}
     for section, setting in _BIAS_IRRELEVANT_AT:
         entries = material.get(section)
         if isinstance(entries, dict):
