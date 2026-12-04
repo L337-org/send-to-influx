@@ -133,8 +133,9 @@ def _usable_identity(value):
 
 #: The file's only top-level keys, and all the reader looks at. See `TransitionLog._sections`.
 #: ``plan`` is what the control's planner last reported, for `get_control_state`; nothing the
-#: control does reads it back.
-SECTIONS = ("devices", "pid", "plan")
+#: control does reads it back. ``bias`` is a planned control's estimate of how far its model is
+#: off its plant, which it does read back - see `TransitionLog.bias_state`.
+SECTIONS = ("devices", "pid", "plan", "bias")
 
 
 def _empty_sections():
@@ -241,6 +242,7 @@ class TransitionLog:
         self.entries = _usable_entries(sections["devices"])
         self._pid = sections["pid"]
         self._plan = sections["plan"]
+        self._bias = sections["bias"]
 
     def _load(self):
         """Return both stored sections, from a single read of the file.
@@ -314,7 +316,8 @@ class TransitionLog:
             stored (dict): the parsed file, already known to be a mapping
 
         Returns:
-            dict: ``{"devices": mapping, "pid": mapping, "plan": mapping}``, any possibly empty
+            dict: ``{"devices": mapping, "pid": mapping, "plan": mapping, "bias": mapping}``, any
+            possibly empty
         """
         # **Each section is read from its own key, and no value decides how another is read.**
         # The writer emits exactly these keys. Anything else at the top of the file - a
@@ -450,6 +453,132 @@ class TransitionLog:
             now (float or None): epoch seconds; read from the clock when None
         """
         self._plan = {**report, "at": float(self._clock() if now is None else now)}
+
+    @property
+    def bias(self):
+        """Return the stored bias estimate as written, without judging it.
+
+        Returns:
+            dict: the stored entry, empty where there is none
+        """
+        return dict(self._bias)
+
+    def bias_state(self, fingerprint):
+        """Return the bias estimate worth resuming from, or None to start from zero.
+
+        **No age limit, unlike the loop's integral.** An integral is a demand, right for the
+        stretch it was earned in, and a stale one drives the devices directly; the bias is how
+        far the model is off this plant, which mostly holds from one night to the next, and a
+        stale one only nudges a plan that still starts from the measured reading and still keeps
+        its limits. It is kept through any idle gap, so it must survive a restart in one too.
+        The fingerprint is the guard that matters: a different model, devices, inputs or
+        reading make it about another plant.
+
+        Args:
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            float or None: the estimate, or None
+        """
+        entry = self._bias
+        if not entry or entry.get("fingerprint") != fingerprint or not usable_number(entry.get("value")):
+            return None
+        return float(entry["value"])
+
+    def note_bias(self, value, fingerprint, expected=None, now=None, prior=None, unabsorbed=None) -> None:
+        """Note the bias estimate, written with the loop's state rather than on its own.
+
+        Args:
+            value (float): the estimate
+            fingerprint (str): what the current document's model and plant hash to
+            expected (tuple or None): what the model expects the reading to be at the next
+                cycle - (reading, unix seconds it is for, seconds it was stepped over) - so a
+                restart between the two cycles still learns from the error
+            now (float or None): epoch seconds; read from the clock when None
+            prior (tuple or None): the same for the filtered estimate the plan starts from, so a
+                restart between two cycles still filters the next reading
+            unabsorbed (tuple or None): (the mean prediction error the bias has not yet absorbed,
+                how many errors it is over), so a restart does not drop the margin it keeps
+        """
+        self._bias = {
+            "value": float(value),
+            "fingerprint": fingerprint,
+            "at": float(self._clock() if now is None else now),
+        }
+        if expected is not None:
+            self._bias["expected"] = [float(part) for part in expected]
+        if prior is not None:
+            self._bias["prior"] = [float(part) for part in prior]
+        if unabsorbed is not None:
+            self._bias["unabsorbed"] = [float(unabsorbed[0]), int(unabsorbed[1])]
+
+    def forget_expectation(self) -> None:
+        """Drop the stored expectation, for a window that did not run as it assumed.
+
+        Written at once rather than with the next cycle's loop state: the expectation reached
+        the file before its window ran, and a restart before the next write would otherwise
+        learn from an error the plant never made.
+        """
+        if self._bias and (self._bias.pop("expected", None), self._bias.pop("prior", None)) != (None, None):
+            self._write()
+
+    def expected_state(self, fingerprint):
+        """Return what the model expected the next reading to be, where it is about this plant.
+
+        Not judged for age here: the cycle compares when it was for with when the cycle
+        begins, as it does for one carried in memory, and refuses one that is not this cycle's.
+
+        Args:
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            tuple or None: (reading, unix seconds it is for, seconds it was stepped over), or None
+        """
+        return self._kept_triple("expected", fingerprint)
+
+    def prior_state(self, fingerprint):
+        """Return the filtered estimate stepped to the next cycle, where it is about this plant.
+
+        Judged as :meth:`expected_state` is.
+
+        Args:
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            tuple or None: (estimate, unix seconds it is for, seconds it was stepped over), or None
+        """
+        return self._kept_triple("prior", fingerprint)
+
+    def unabsorbed_state(self, fingerprint):
+        """Return the mean prediction error the bias had not yet absorbed, where it is about this plant.
+
+        Args:
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            tuple or None: (mean, how many errors it is over), or None
+        """
+        entry = self._bias
+        kept = entry.get("unabsorbed") if entry and entry.get("fingerprint") == fingerprint else None
+        if not isinstance(kept, list) or len(kept) != 2 or not all(usable_number(part) for part in kept):
+            return None
+        return float(kept[0]), max(0, int(kept[1]))
+
+    def _kept_triple(self, key, fingerprint):
+        """Return a stored (value, unix seconds it is for, seconds) where it is about this plant.
+
+        Args:
+            key (str): ``expected`` or ``prior``
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            tuple or None: the three numbers, or None where there is none usable
+        """
+        entry = self._bias
+        kept = entry.get(key) if entry and entry.get("fingerprint") == fingerprint else None
+        if not isinstance(kept, list) or len(kept) != 3 or not all(usable_number(part) for part in kept):
+            return None
+        return tuple(float(part) for part in kept)
 
     def states(self):
         """Return what each device was last commanded to.
@@ -631,7 +760,9 @@ class TransitionLog:
             )
             try:
                 with handle:
-                    json.dump({"devices": self.entries, "pid": self._pid, "plan": self._plan}, handle)
+                    json.dump(
+                        {"devices": self.entries, "pid": self._pid, "plan": self._plan, "bias": self._bias}, handle
+                    )
                 os.chmod(handle.name, stat.S_IRUSR | stat.S_IWUSR)
                 os.replace(handle.name, self.path)
             except BaseException:

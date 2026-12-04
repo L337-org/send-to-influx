@@ -1068,7 +1068,7 @@ class TestReadingTheFile:
         log.record_loop({"integral": 4.0}, "abc")
         with open(transition_path("conservatory", state_directory.settings_file), encoding="utf-8") as handle:
             on_disk = json.load(handle)
-        assert set(on_disk) == {"devices", "pid", "plan"}, "the write carried an ignored key forward"
+        assert set(on_disk) == {"devices", "pid", "plan", "bias"}, "the write carried an ignored key forward"
         assert set(on_disk["devices"]) == {"heater"}, "the good device was written out of existence"
 
     # --- The invariant, asked of every single-point change rather than a few -----------------
@@ -1902,3 +1902,67 @@ class TestACycleWritesDownWhatItLearned:
         with open(transition_path(name, state_directory.settings_file), encoding="utf-8") as handle:
             stored = json.load(handle)
         assert stored["devices"], "the device half was lost when the loop half was written"
+
+
+class TestTheBiasEstimate:
+    """Kept through any idle gap, so read back however old, while the plant it is about is the same."""
+
+    def test_it_is_read_back_after_a_restart_however_long_ago(self, installation):
+        log, now = _log(installation)
+        log.note_bias(-0.4, "abc")
+        log.record_loop({"integral": 1.0}, "loop")
+        now[0] += 30 * 86400
+        again, _ = _log(installation, now=now)
+        assert again.bias_state("abc") == -0.4
+
+    def test_it_is_about_another_plant_where_the_fingerprint_differs(self, installation):
+        log, now = _log(installation)
+        log.note_bias(-0.4, "abc")
+        log.record_loop({"integral": 1.0}, "loop")
+        again, _ = _log(installation, now=now)
+        assert again.bias_state("other") is None
+        assert again.bias == {"value": -0.4, "fingerprint": "abc", "at": 1000.0}
+
+    @pytest.mark.parametrize("value", [None, "1", True, float("nan")])
+    def test_a_value_that_is_not_a_number_is_not_resumed(self, installation, value):
+        log, now = _log(installation)
+        os.makedirs(os.path.dirname(log.path), exist_ok=True)
+        with open(log.path, "w", encoding="utf-8") as handle:
+            json.dump({"bias": {"value": value, "fingerprint": "abc", "at": 1.0}}, handle)
+        again, _ = _log(installation, now=now)
+        assert again.bias_state("abc") is None
+
+    def test_noting_it_writes_nothing_until_the_loop_does(self, installation):
+        log, _now = _log(installation)
+        log.note_bias(-0.4, "abc")
+        assert not os.path.exists(log.path)
+
+
+class TestTheFilterSState:
+    """The filter's prediction and the error the bias has not absorbed, kept with the bias."""
+
+    def test_both_are_read_back_after_a_restart(self, installation):
+        log, now = _log(installation)
+        log.note_bias(-0.4, "abc", expected=(7.1, 1300.0, 300.0), prior=(7.05, 1300.0, 300.0), unabsorbed=(-0.02, 40))
+        log.record_loop({"integral": 1.0}, "loop")
+        again, _ = _log(installation, now=now)
+        assert again.prior_state("abc") == (7.05, 1300.0, 300.0)
+        assert again.unabsorbed_state("abc") == (-0.02, 40)
+        assert again.prior_state("other") is None and again.unabsorbed_state("other") is None
+
+    def test_a_window_that_did_not_run_drops_the_prediction_too(self, installation):
+        log, now = _log(installation)
+        log.note_bias(-0.4, "abc", expected=(7.1, 1300.0, 300.0), prior=(7.05, 1300.0, 300.0))
+        log.record_loop({"integral": 1.0}, "loop")
+        log.forget_expectation()
+        again, _ = _log(installation, now=now)
+        assert again.prior_state("abc") is None and again.expected_state("abc") is None
+
+    @pytest.mark.parametrize("kept", [None, [1.0], ["a", 1], [float("nan"), 3]])
+    def test_an_unusable_unabsorbed_error_is_not_resumed(self, installation, kept):
+        log, now = _log(installation)
+        os.makedirs(os.path.dirname(log.path), exist_ok=True)
+        with open(log.path, "w", encoding="utf-8") as handle:
+            json.dump({"bias": {"value": 0.0, "fingerprint": "abc", "at": 1.0, "unabsorbed": kept}}, handle)
+        again, _ = _log(installation, now=now)
+        assert again.unabsorbed_state("abc") is None

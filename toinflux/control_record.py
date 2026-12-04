@@ -30,6 +30,7 @@ __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
 import logging
+import math
 
 from toinflux.influx import DataHandler, escape_key_or_tag_value, resolve_db
 
@@ -142,9 +143,11 @@ class ControlRecord(DataHandler):
     # exactly the latest point.
     MCP_LIVE_STATE = False
     MCP_DESCRIPTION = (
-        "Each control loop's PID history, one point per cycle while it is acting: input against "
-        "setpoint, the demand split into its P, I and D terms, the gains, and the level delivered. "
-        "Use it to tune a control's gains; get_control_devices summarises each device, for tuning its ladder."
+        "Each control loop's history, one point per cycle while it is acting: input against "
+        "setpoint, the level asked for and the level delivered; on a cycle its PID decided, the demand's "
+        "P, I and D terms and the gains; on a cycle its plan decided, the model's bias and planning time. "
+        "Use it to tune a control's gains or check its model; get_control_devices summarises each device, "
+        "for tuning its ladder."
     )
     # Every field carries a description, because none of them is self-describing to somebody
     # who has not read CONTROLS.md, and the agent tuning a loop is exactly that somebody. No
@@ -158,39 +161,50 @@ class ControlRecord(DataHandler):
         },
         "setpoint": {
             "kind": "gauge",
-            "description": "The setpoint in force this cycle, in the same units as input: the plan's where "
-            "planned is true, otherwise the pid.setpoint rule as evaluated. The loop works to bring input to it.",
+            "description": "The setpoint this cycle, in the same units as input. Where planned is false, the "
+            "pid.setpoint rule as evaluated, which the PID works to bring input to. Where planned is true, the "
+            "plan's target: the reading furthest the way the plant drifts without its devices (lowest for a "
+            "plant they heat, highest for one they cool) from which the rest of the plan keeps its limits at no "
+            "more cost than its best; the plan is content for input to go there, and nothing chases it.",
         },
         "demand": {
             "kind": "gauge",
-            "description": "What the PID asked for, on the control's own level scale (its stage levels). "
-            "It is p + i + d, limited to the ladder's range and any max_level cap.",
+            "description": "The level asked of the ladder, on the control's own level scale (its stage levels). "
+            "Where planned is true, the level of the plan's first step; otherwise what the PID asked for, "
+            "p + i + d, limited to the ladder's range and any max_level cap.",
         },
         "p": {
             "kind": "gauge",
             "description": "The proportional term's share of demand, kp x (setpoint - input). "
-            "Swinging from side to side cycle after cycle means kp is too high.",
+            "Swinging from side to side cycle after cycle means kp is too high. "
+            "Written only where the PID decided: absent where planned is true.",
         },
         "i": {
             "kind": "gauge",
             "description": "The integral term's share of demand, on the level scale: ki x error accumulated "
             "over time, limited to the ladder's range. Creeping for a long time means ki is too low; pinned "
             "at the top of the ladder means the devices cannot deliver what is asked. Once input sits on "
-            "setpoint it is the level needed to hold it there.",
+            "setpoint it is the level needed to hold it there. Absent where planned is true.",
         },
         "d": {
             "kind": "gauge",
             "description": "The derivative term's share of demand, from how fast input is changing. "
-            "Zero while kd is zero.",
+            "Zero while kd is zero. Absent where planned is true.",
         },
-        "kp": {"kind": "gauge", "description": "The proportional gain in effect this cycle. A step is a retune."},
+        "kp": {
+            "kind": "gauge",
+            "description": "The proportional gain in effect this cycle. A step is a retune. Absent where planned "
+            "is true, since no gain is in effect then.",
+        },
         "ki": {
             "kind": "gauge",
-            "description": "The integral gain in effect this cycle: level added per unit of error per second.",
+            "description": "The integral gain in effect this cycle: level added per unit of error per second. "
+            "Absent where planned is true.",
         },
         "kd": {
             "kind": "gauge",
-            "description": "The derivative gain in effect this cycle: level per unit of input change per second.",
+            "description": "The derivative gain in effect this cycle: level per unit of input change per second. "
+            "Absent where planned is true.",
         },
         "delivered": {
             "kind": "gauge",
@@ -204,30 +218,54 @@ class ControlRecord(DataHandler):
         },
         "planned": {
             "kind": "state",
-            "description": "Whether the setpoint in force this cycle came from the control's plan (true) or its "
-            "pid.setpoint rule (false), where it has a plan section. False while the plan cannot be made - for "
+            "description": "Whether the control's plan decided this cycle's level (true) or its PID did, towards "
+            "the pid.setpoint rule (false), where it has a plan section. False while the plan cannot be made - for "
             "example no usable model, no stored forecast, a rule failing ahead, or planning not finishing in time - "
             "and the log says why. "
             "Absent for a control with no plan.",
         },
-        "predicted": {
-            "kind": "gauge",
-            "description": "The reading the plan expects at the next cycle, in input's units, and the setpoint "
-            "the PID chases this cycle.",
-        },
         "rule_setpoint": {
             "kind": "gauge",
             "description": "What the pid.setpoint rule gave this cycle, in input's units, written only where "
-            "planned is true and so setpoint is the plan's: compare the two to see where the plan departed "
-            "from the rule. Whether that helped is in input against the plan's limits and in what the "
-            "devices cost.",
+            "planned is true: what the PID would aim for if the plan could not be made. Compare it with "
+            "setpoint to see where the plan's target departs from it.",
         },
         "prediction_error": {
             "kind": "gauge",
-            "description": "How far the model missed: this cycle's input minus what the model expected it to "
-            "be, stepped from the last cycle's input and inputs with what the devices were actually told to "
-            "do over the window. The model's error alone, whatever the plan chose. Drifting one way means "
-            "the model needs refitting. Written for a control with a plan and a model, planned or not.",
+            "description": "How far the model missed: this cycle's input minus what the model, corrected by "
+            "model_bias, expected it to be, stepped from the last cycle's input and inputs with what the "
+            "devices were actually told to do over the window. What model_bias has not yet explained, so it "
+            "should hover around zero; a consistent miss shows in model_bias instead. Written for a control "
+            "with a plan and a model, planned or not.",
+        },
+        "model_bias": {
+            "kind": "gauge",
+            "description": "How far the model is off the plant, in input's units per hour, learned from "
+            "prediction_error and added to model_constant for planning: the planned control's integral action. "
+            "Negative where the reading falls faster than the model says. Settles where the corrected model "
+            "predicts the plant; a large or steadily drifting value means the model wants refitting. Kept "
+            "across idle hours and restarts; starts from zero after the model or the plant's description "
+            "changes. Written for a control with a plan and a model, planned or not.",
+        },
+        "estimate": {
+            "kind": "gauge",
+            "description": "Where the plan took input to be, in input's units: input filtered by what the "
+            "model predicted of it, by the sensor's noise the fit measured (model_noise). The same as input "
+            "where the model has no model_noise. Written only where planned is true.",
+        },
+        "backoff": {
+            "kind": "gauge",
+            "description": "How far the plan moves its limits in, in input's units, for how far input may truly "
+            "be from estimate: twice the uncertainty a cycle on, from model_noise, plus any miss model_bias "
+            "has not yet absorbed where the plant is doing worse than the model. The plan keeps lower plus "
+            "this, and upper less it; where they are closer than twice this, they meet in the middle "
+            "instead. Written only where planned is true.",
+        },
+        "planning_share": {
+            "kind": "gauge",
+            "description": "How much of its allowance this cycle's planning took, reading the stored forecasts "
+            "included: 1 is all of it, at which planning gives up and the PID decides. Approaching 1 means a "
+            "shorter horizon or longer plan steps are wanted. Written only where planned is true.",
         },
         "state": {
             "kind": "state",
@@ -265,13 +303,17 @@ class ControlRecord(DataHandler):
             terms (StepTerms or None): the step's terms, for an active point
             delivered (float or None): the level the window's plan delivers, for an active point
             timestamp (int or None): the cycle's own time, in epoch seconds
-            plan (dict or None): ``planned``, and where there was a plan ``predicted`` and
-                ``rule_setpoint`` (where the rule could be evaluated), and where the last cycle
-                predicted this one, ``prediction_error``; None for a control without a plan
+            plan (dict or None): ``planned``; ``model_bias`` where the control has a model;
+                where a plan decided, ``estimate``, ``backoff``, ``planning_share`` and
+                ``rule_setpoint`` (where the rule could be evaluated); and where the last cycle
+                predicted this one, ``prediction_error``. None for a control without a plan
         """
         fields = {}
         if terms is not None:
-            fields.update({name: float(getattr(terms, name)) for name in TERM_FIELDS})
+            # A planned cycle has no PID terms: the plan decided, and the PID was not stepped.
+            fields.update(
+                {name: float(getattr(terms, name)) for name in TERM_FIELDS if getattr(terms, name) is not None}
+            )
             if delivered is not None:
                 fields["delivered"] = float(delivered)
             for name, value in (plan or {}).items():
@@ -332,10 +374,11 @@ class ControlRecord(DataHandler):
         or an input the document stops having survives at the slots already written, until they
         pass out of the horizon.
 
-        **Only the steps that start on a boundary.** The first step runs from now to the first
-        boundary, so its start moves with every cycle; the rest land on the same timestamps as
-        the last cycle's plan and overwrite it, so the measurement grows by a step's worth, not
-        a plan's worth, per step length. A past slot holds the last plan made for it.
+        **Only the steps that start on a boundary**, a whole multiple of the plan's step length
+        since the epoch. The steps from now to the boundaries are a cycle each, so their starts
+        move with every cycle; those on boundaries land on the same timestamps as the last
+        cycle's plan and overwrite it, so the measurement grows by a step's worth, not a plan's
+        worth, per step length. A past slot holds the last plan made for it.
 
         Args:
             outlook (Outlook): the plan and what it was made from
@@ -348,6 +391,8 @@ class ControlRecord(DataHandler):
         steps = outlook.plan.steps
         for index in range(1, len(steps)):
             planned, before = steps[index], steps[index - 1]
+            if not _on_boundary(planned.step.start, outlook.step_seconds):
+                continue
             step = planned.step
             fields = {
                 "reading": float(before.reading),
@@ -363,8 +408,10 @@ class ControlRecord(DataHandler):
             fields["acting"] = planned.option.rung is not None and not step.holds
             fields["rung"] = -1 if planned.option.rung is None else float(planned.option.rung)
             # The limits the reading at this moment was held to, which are the ones the step before
-            # bound at its end, so the point shows reading and limit for the same moment.
-            for name, value in (("lower", before.step.lower), ("upper", before.step.upper)):
+            # bound at its end, so the point shows reading and limit for the same moment. As the
+            # rules give them: the back-off that moves them in is on the control point.
+            limits = before.step.limits or (before.step.lower, before.step.upper)
+            for name, value in zip(("lower", "upper"), limits):
                 if value is not None:
                     fields[name] = float(value)
             # Prefixed, so an input named after one of the fields above cannot overwrite it.
@@ -374,6 +421,22 @@ class ControlRecord(DataHandler):
                     fields[f"{INPUT_FIELD_PREFIX}{name}"] = float(outlook.values[index][name])
                     fields[f"{INPUT_SOURCE_PREFIX}{name}"] = origin
             self.send_data(fields, timestamp=int(step.start))
+
+
+def _on_boundary(moment, step_seconds):
+    """Return whether a step starts on one of the plan's fixed boundaries.
+
+    Args:
+        moment (float): unix seconds the step starts
+        step_seconds (float): the plan's step length; zero where not known, when every step counts
+
+    Returns:
+        bool: True where it does
+    """
+    if step_seconds <= 0:
+        return True
+    offset = math.fmod(moment, step_seconds)
+    return min(offset, step_seconds - offset) < 1e-6
 
 
 class PlanRecord(DataHandler):

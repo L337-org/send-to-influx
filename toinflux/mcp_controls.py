@@ -272,12 +272,12 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
 
         `history` names where its cycles are recorded, for `query_history`.
 
-        `plan` (null without one): `planning`, and where false the `reason`, otherwise only in
-        the service log; since when, when it last planned and how far ahead, as epoch seconds.
-        Written each cycle it acts.
+        `plan` (null without one): `planning`, and where false the `reason`, otherwise only
+        logged; since when, when it last planned and how far ahead, as epoch seconds.
+        Written each cycle it acts. `model_bias`: model error per hour.
 
-        Fails where there is no such control, naming it. Reads stored files and changes
-        nothing. See `get_control` for the document and `list_controls` for what is running.
+        Fails where there is no such control. Reads stored files and changes nothing. See
+        `get_control` for the document and `list_controls` for what is running.
         """
         return await anyio.to_thread.run_sync(_control_state_result, name, settings_file, supervisor)
 
@@ -521,11 +521,11 @@ def _control_state_result(name, settings_file=None, supervisor=None):
             # The question a reader actually has: would a restart keep this, or start over?
             "matches_document": fingerprint is not None and stored.get("fingerprint") == fingerprint,
             # How the integral began the current stretch of control, and from what. Passed
-            # through only where it is one of the three the controller writes, because this
+            # through only where it is one of the values the controller writes, because this
             # is a hand-editable file and the value reaches a model.
             "started_from": (
                 stored.get("started_from")
-                if stored.get("started_from") in ("resumed", "starting_output", "zero")
+                if stored.get("started_from") in ("resumed", "plan", "starting_output", "zero")
                 else None
             ),
             "starting_integral": (
@@ -583,6 +583,8 @@ def _control_state_result(name, settings_file=None, supervisor=None):
     driven = parameter_devices(declared)
     entry["held_by_minimum"] = sorted(held_by_minimum(held, driven, log.states()))
     entry["plan"] = _plan_status(document, log.plan, now, valid=fingerprint is not None)
+    if entry["plan"] is not None:
+        entry["plan"]["model_bias"] = _bias_status(document, log.bias, now, valid=fingerprint is not None)
     entry["history"] = _history_of(name, settings_file)
     return entry
 
@@ -635,6 +637,36 @@ def _plan_status(document, stored, now, valid):
         "reported_at": moment("at"),
         "age_seconds": _age(stored.get("at"), now),
         "matches_document": valid and stored.get("document") == document_digest(document),
+    }
+
+
+def _bias_status(document, stored, now, valid):
+    """Return a planned control's stored estimate of how far its model is off its plant.
+
+    Kept in the state file and otherwise seen only on the ``control`` points, so a control
+    recording nowhere would have no way to show it.
+
+    Args:
+        document (dict): the control document
+        stored (dict): the log's ``bias`` section, as written
+        now (float): epoch seconds now
+        valid (bool): whether the document validates; only then is it fingerprinted
+
+    Returns:
+        dict or None: the estimate, None where none is stored or it is not a number
+    """
+    from toinflux.controller import bias_fingerprint
+    from toinflux.transitions import usable_number
+
+    if not usable_number(stored.get("value")):
+        return None
+    at = stored.get("at")
+    return {
+        "per_hour": float(stored["value"]),
+        "recorded_at": float(at) if usable_number(at) else None,
+        "age_seconds": _age(at, now),
+        # Not judged for age: the control resumes it after any gap, so only the document decides.
+        "matches_document": valid and stored.get("fingerprint") == bias_fingerprint(document),
     }
 
 

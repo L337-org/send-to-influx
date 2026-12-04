@@ -1,8 +1,9 @@
 """One control, as a process: gather, decide, command, wait.
 
 The loop a control runs, assembled from the pieces the earlier slices built. It reads its
-declared inputs, asks the gate whether it should be acting at all, runs the PID, splits the
-cycle window between two rungs of the stage ladder, and commands the devices.
+declared inputs, asks the gate whether it should be acting at all, decides a level - the
+first step of its plan where it has one and a plan can be made, otherwise its PID's demand -
+splits the cycle window between two rungs of the stage ladder, and commands the devices.
 
 **The order is the argument.** Nothing touches the PID until every value it would be fed
 has been read and found finite, because one non-finite reading poisons the integral
@@ -30,7 +31,7 @@ import time
 import requests
 
 from toinflux.control_record import ACTIVE, FAIL_SAFE, ControlRecord, record_destination
-from toinflux.controller import Controller, document_digest, finite
+from toinflux.controller import Controller, bias_fingerprint, document_digest, finite
 from toinflux.controls import (
     DEFAULT_CYCLE_SECONDS,
     control_path,
@@ -54,7 +55,8 @@ from toinflux.general import (
 )
 from toinflux.inputs import input_max_age, read_input, source_handler
 from toinflux.lookahead import PLAN_KEY, Lookahead, stored_forecasts
-from toinflux.planner import PlanningError
+from toinflux.planner import PlanningError, drift_of
+from toinflux.plant_model import BiasEstimate, StateEstimate, bias_bound, bias_hours
 from toinflux.rules import RuleEvaluationError
 from toinflux.schedule import clock_reading, control_zone
 from toinflux.staging import build_ladder, delivered_level, device_windows, pinned_plan
@@ -83,8 +85,6 @@ PREDICTION_TOLERANCE = 0.5
 #: durations, because every other number - a status code, a digit in an input's name - may be
 #: the reason itself.
 _PLAN_MOVING = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|\d+ of \d+ steps|reach \d+ minutes|step \d+")
-
-#: How long a cycle waits when the document names nothing.
 
 
 def gather(document, settings, session, settings_file=None, now=None, fallbacks=None):
@@ -475,8 +475,27 @@ class ControlProcess:
         # Built once: it parses the plan's rules, so a fault in one stops the control here.
         self.lookahead = Lookahead(self.document, self.controller) if self.document.get(PLAN_KEY) is not None else None
         # What the model expects the reading to be at the next cycle, given what the devices were
-        # actually told to do over this one, and when for: (reading, unix seconds).
+        # actually told to do over this one, when for, and over how long: (reading, unix seconds,
+        # seconds).
         self._expected = None
+        # The same for the filtered reading the plan starts from, and where the reading truly is
+        # this cycle as best known: the two the filter works from.
+        self._prior = None
+        self._estimate = None
+        # How far the model is off the plant, which a planned control plans and predicts with.
+        self.bias = None
+        self.state_estimate = None
+        self._bias_fingerprint = None
+        if self.lookahead is not None and self.lookahead.model is not None:
+            model = self.lookahead.model
+            stages = (self.document.get("output") or {}).get("stages") or []
+            self.bias = BiasEstimate(
+                hours=bias_hours(model, self.lookahead.bias_hours),
+                bound=bias_bound(model, stages, self.controller.driven),
+            )
+            self.state_estimate = StateEstimate(noise=model.noise)
+            self._bias_fingerprint = bias_fingerprint(self.document)
+            self._resume_the_bias()
         #: The planner's last report, in memory, so ``since`` carries from one cycle to the next.
         self._plan_report = None
         # Whether the last cycle acted only because `active_period.also_when` held.
@@ -729,39 +748,42 @@ class ControlProcess:
         # Read once, before anything is commanded: the step plans from it, and the record counts
         # this window's changes against it.
         before = self.transitions.states()
-        planned_setpoint, plan_fields, outlook = self._plan(bindings, moment)
-        level = None
-        if outlook is not None and self.lookahead.leaves_unchanged:
-            following = moment.timestamp() + self.cycle_seconds
-            closing = following if self.lookahead.closes_before(bindings, following) else None
-            level = self.lookahead.level_to_leave(outlook, closing=closing)
-        if level is not None:
-            # Said at INFO: the delivered level departs from the PID's demand here on purpose,
-            # and without this line the record shows only that it did.
-            logging.info(
-                "Control %r is about to leave its devices as they are, so it commands level %g, the plan's "
-                "choice for that stretch, in place of the PID's demand",
-                self.name,
-                level,
-            )
-        demand = self.controller.step(
-            bindings,
-            dt,
-            frozen=frozenset(frozen - set(driven)),
-            states=before,
-            setpoint=planned_setpoint,
-            level=level,
+        switched_frozen = frozenset(frozen - set(driven))
+        # How long each held switch must still hold, which the plan's first cycles are bound by.
+        remaining = {
+            device: self.controller.min_transition_for(device) - (self.transitions.elapsed(device) or 0.0)
+            for device in switched_frozen
+        }
+        target, plan_fields, outlook, level = self._plan(
+            bindings, moment, frozen=switched_frozen, states=before, remaining=remaining
         )
+        if level is not None:
+            demand = self.controller.follow(bindings, level, target, frozen=switched_frozen, states=before)
+        else:
+            demand = self.controller.step(bindings, dt, frozen=switched_frozen, states=before)
         if self.controller.started_now:
-            # Once per stretch of control, because it decides how the first hour goes and is
+            # Once per stretch of PID control, because it decides how the first hour goes and is
             # otherwise visible only as an `i` that did or did not begin at zero.
-            logging.info(
-                "Control %r had no integral to resume, so it started from %s (integral %.3g)",
-                self.name,
-                "pid.starting_output" if self.controller.started_from == "starting_output" else "zero",
-                self.controller.starting_integral,
-            )
+            if self.controller.started_from == "plan":
+                logging.info(
+                    "Control %r took over from its plan with its PID, starting from the level the plan last "
+                    "commanded (integral %.3g)",
+                    self.name,
+                    self.controller.starting_integral,
+                )
+            else:
+                logging.info(
+                    "Control %r had no integral to resume, so it started from %s (integral %.3g)",
+                    self.name,
+                    "pid.starting_output" if self.controller.started_from == "starting_output" else "zero",
+                    self.controller.starting_integral,
+                )
         demand = self._hold(demand, frozen & set(driven))
+        # Worked out before the window rather than after it: the dwells are already decided, and
+        # stored with the loop's state below a restart mid-window still learns from the next
+        # cycle's error. A window that fails part way clears it in `_fail_safe`, since the
+        # devices did not then do what it was stepped from.
+        self._expect_next(self.controller.last_step.input, bindings, moment, demand, before, driven)
         # After the step, so what is stored is what the loop actually knows now. Written every
         # cycle: the file is a few hundred bytes and the alternative is a memory that is
         # always one cycle out of date, which is the cycle a restart is most likely to land in.
@@ -775,6 +797,18 @@ class ControlProcess:
         # returns the last output without integrating until `resume`. Every later cycle of the
         # outage therefore stores the same figure rather than a growing one. One cycle of
         # ki x error x dt is the cheaper of the two losses.
+        if self.bias is not None:
+            # Carried by the loop's own write just below, rather than rewriting the file twice.
+            unabsorbed = None
+            if self.state_estimate is not None:
+                unabsorbed = (self.state_estimate.unabsorbed, self.state_estimate.count)
+            self.transitions.note_bias(
+                self.bias.value,
+                self._bias_fingerprint,
+                expected=self._expected,
+                prior=self._prior,
+                unabsorbed=unabsorbed,
+            )
         self.transitions.record_loop(self.controller.capture(), self.controller.fingerprint)
         for dwell in demand:
             # Per rung rather than per cycle, and the states in full: "level 750" does not
@@ -810,7 +844,6 @@ class ControlProcess:
         # From the plan as commanded, after `_hold`, so a device pinned by its minimum shows
         # as what it was told rather than what the loop wanted.
         terms = self.controller.last_step
-        self._expect_next(terms.input, bindings, moment, demand, before, driven)
         self._record(ACTIVE, moment, terms, delivered_level(demand, terms.curve, driven), plan_fields)
         if self.record is not None and outlook is not None:
             self.record.write_plan(outlook, self.lookahead.reads)
@@ -819,6 +852,31 @@ class ControlProcess:
             self.record.write_devices(
                 windows, held_by_minimum(frozen, driven, before), driven, timestamp=self._stamp(moment)
             )
+
+    def _planned_level(self, outlook, bindings, moment):
+        """Return the level this cycle's plan commands, or None where it has none to command.
+
+        **The plan drives.** Its first step's level is commanded, unless this is the cycle that
+        chooses what the devices are left at for a stretch they are left unchanged, in which case
+        it is that stretch's choice.
+
+        Args:
+            outlook (Outlook): this cycle's plan
+            bindings (dict): this cycle's bindings
+            moment (datetime.datetime): when the cycle began
+
+        Returns:
+            float or None: the level; None where the first step runs the state the devices are
+            put in while the control may not act, which is no level on the ladder
+        """
+        level = None
+        if self.lookahead.leaves_unchanged:
+            following = moment.timestamp() + self.cycle_seconds
+            closing = following if self.lookahead.closes_before(bindings, following) else None
+            level = self.lookahead.level_to_leave(outlook, closing=closing)
+        if level is None:
+            level = self.lookahead.first_level(outlook)
+        return level
 
     def _resume_the_loop(self) -> None:
         """Put back the integral this control had built before it was last restarted.
@@ -841,6 +899,45 @@ class ControlProcess:
                 self.name,
                 state.get("integral", 0.0),
             )
+
+    def _resume_the_bias(self) -> None:
+        """Put back the bias estimate this control had learned, where it is about this plant.
+
+        Kept however long ago it was written, unlike the loop's integral: see
+        `TransitionLog.bias_state`. Clamped to the bound on the way in, as the integral is to
+        its limits, because a file is a file.
+        """
+        self._expected = self.transitions.expected_state(self._bias_fingerprint)
+        self._prior = self.transitions.prior_state(self._bias_fingerprint)
+        kept = self.transitions.unabsorbed_state(self._bias_fingerprint)
+        if kept is not None:
+            self.state_estimate.unabsorbed, self.state_estimate.count = kept
+        stored = self.transitions.bias_state(self._bias_fingerprint)
+        if stored is None:
+            if self.transitions.bias:
+                logging.info(
+                    "Control %r did not resume its model's bias estimate, because its model, devices, inputs, "
+                    "pid.input or ladder have changed since it was learned, so it starts from zero",
+                    self.name,
+                )
+            return
+        self.bias.value = max(-self.bias.bound, min(self.bias.bound, stored))
+        logging.info(
+            "Control %r resumed its model's bias estimate, so it does not have to learn it again (%.3g per hour)",
+            self.name,
+            self.bias.value,
+        )
+
+    def _planning_model(self):
+        """Return the model to plan and predict with: the document's, corrected by the bias estimate.
+
+        Returns:
+            PlantModel or None: the model, or None where the control has none
+        """
+        model = None if self.lookahead is None else self.lookahead.model
+        if model is None or self.bias is None:
+            return model
+        return self.bias.applied_to(model)
 
     def _hold(self, plan, held):
         """Return the plan with each held device pinned to the value it already has.
@@ -909,8 +1006,9 @@ class ControlProcess:
             before (dict): each device's state before the window
             driven (dict): device name -> parameter, for the devices set to a value
         """
-        model = None if self.lookahead is None else self.lookahead.model
+        model = self._planning_model()
         seconds = sum(dwell.seconds for dwell in demand)
+        self._prior = None
         if model is None or seconds <= 0:
             return
         outputs = {}
@@ -924,48 +1022,71 @@ class ControlProcess:
             # expectation rather than a wrong one, and no error recorded next cycle.
             return
         if math.isfinite(expected):
-            self._expected = (expected, moment.timestamp() + seconds)
+            self._expected = (expected, moment.timestamp() + seconds, seconds)
+        if self._estimate is not None:
+            # The filtered reading stepped the same way: what the filter weighs the next reading
+            # against. The two are equal where there is no noise to filter.
+            prior = model.step(self._estimate, outputs, {name: bindings[name] for name in model.inputs}, seconds)
+            if math.isfinite(prior):
+                self._prior = (prior, moment.timestamp() + seconds, seconds)
 
-    def _plan(self, bindings, moment):
-        """Plan this cycle's setpoint, where the control has a plan.
+    def _plan(self, bindings, moment, frozen=frozenset(), states=None, remaining=None):
+        """Plan this cycle, where the control has a plan, and learn from how the last one went.
 
         **No plan never means no control.** Where one cannot be made - no usable model, no
         stored forecast reaching far enough, InfluxDB unreachable for the forecasts, or planning
-        not finishing within :data:`PLANNING_SHARE` of the cycle - the control runs on its
-        ``pid.setpoint`` rule exactly as one without a plan does, records ``planned`` false, and
-        says why once, when the reason changes, and once when planning resumes.
+        not finishing within :data:`PLANNING_SHARE` of the cycle - the PID drives the devices on
+        its ``pid.setpoint`` rule exactly as for a control without a plan, ``planned`` is
+        recorded false, and the reason is said once, when it changes, and once when planning
+        resumes.
 
-        The setpoint planned is the reading the plan expects at the next cycle, which the PID
-        then chases; the PID, the ladder and the transition minimums correct what the model gets
-        wrong. How far the model is wrong is recorded as ``prediction_error``, against what
-        :meth:`_expect_next` worked out after the last window.
+        **The prediction error is learned from before planning.** It is this cycle's reading
+        against what :meth:`_expect_next` worked out after the last window, and it moves the
+        bias estimate, so the plan made now is made with the model corrected by it.
+
+        The setpoint recorded for a planned cycle is the plan's target: the reading that gives
+        up nothing, furthest the way the plant drifts without its devices. Nothing chases it;
+        it says where the plan is content for the reading to go.
 
         Args:
             bindings (dict): this cycle's bindings
             moment (datetime.datetime): when the cycle began
+            frozen (frozenset): switched devices still inside their minimum, which the plan's
+                first step may not move
+            states (dict or None): device name -> the state it is in now
+            remaining (dict or None): each of those devices -> seconds it must still hold
 
         Returns:
-            tuple: (planned setpoint or None, the fields for the cycle's point or None, the
-            Outlook or None)
+            tuple: (the plan's target or None, the fields for the cycle's point or None, the
+            Outlook or None, the level the plan commands or None). Every element but the fields
+            is None where the PID decides this cycle
 
         Raises:
             RuleEvaluationError: where ``pid.input`` cannot be evaluated, which fails the cycle
                 whether or not there is a plan
         """
         if self.lookahead is None:
-            return None, None, None
+            return None, None, None, None
         now = moment.timestamp()
         reading = self.controller.reading(bindings)
         fields = {}
         if self._expected is not None:
-            expected, due = self._expected
+            expected, due, seconds = self._expected
             if abs(now - due) <= self.cycle_seconds * PREDICTION_TOLERANCE:
-                fields["prediction_error"] = reading - expected
+                error = reading - expected
+                fields["prediction_error"] = error
+                if self.state_estimate is not None:
+                    self.state_estimate.note_error(error)
         self._expected = None
+        estimate = self._filter(reading, now)
+        if self.bias is not None:
+            fields["model_bias"] = self.bias.value
         # Set before the reads, which delay the window's first command as planning does, and
         # checked before each read and through the planning. A read under way cannot be stopped,
         # so the delay can exceed the allowance by at most one read's request timeout.
-        deadline = time.monotonic() + self.cycle_seconds * PLANNING_SHARE
+        allowance = self.cycle_seconds * PLANNING_SHARE
+        began = time.monotonic()
+        deadline = began + allowance
         try:
             forecasts = stored_forecasts(
                 self._session,
@@ -977,49 +1098,128 @@ class ControlProcess:
                 deadline=deadline,
                 clock=time.monotonic,
             )
+            backoff = self._backoff()
             outlook = self.lookahead.outlook(
-                reading,
+                estimate,
                 bindings,
                 now,
                 forecasts,
                 fallen_back=self._fallen_back,
                 deadline=deadline,
                 clock=time.monotonic,
+                model=self._planning_model(),
+                frozen=frozen,
+                states=states,
+                remaining=remaining,
+                backoff=backoff,
             )
         except (PlanningError, SourceConnectionError) as exc:
-            # Tolerated, and said once per reason rather than every cycle: the control carries on
-            # under its setpoint rule, which is what it did before it had a plan.
-            reason = render_external(exc)
-            self._problems.report(
-                "plan",
-                logging.WARNING,
-                "Control %r cannot plan, so its setpoint comes from pid.setpoint: %s",
-                self.name,
-                reason,
-                # The reason without what moves every cycle - addresses and durations, as for every
-                # repeating problem, and the planner's own step times and counts - so a reason
-                # that persists is said once, and a different one is said again.
-                identity=without_moving_detail(_PLAN_MOVING.sub("#", reason)),
+            return self._cannot_plan(now, fields, render_external(exc))
+        level = self._planned_level(outlook, bindings, moment)
+        if level is None:
+            # Only a gate that reads the reading can lead here while this cycle acts: the plan
+            # expects the control not to be acting over its first step, so has nothing on the
+            # ladder for it to run. Said as a reason like any other, so the log, the point and
+            # `get_control_state` all say the PID decided and why.
+            return self._cannot_plan(
+                now,
+                fields,
+                "its first step leaves the devices as the control leaves them while it may not act, "
+                "so it has no level to command",
             )
-            fields["planned"] = False
-            self._report_plan(now, reason=reason)
-            return None, fields, None
-        self._problems.cleared("plan", "Control %r is planning its setpoint again", self.name)
-        setpoint = outlook.predicted_at(now + self.cycle_seconds)
-        fields.update({"planned": True, "predicted": setpoint})
+        self._problems.cleared("plan", "Control %r is planning again, so its plan drives the devices", self.name)
+        fields["planned"] = True
+        fields["estimate"] = estimate
+        fields["backoff"] = backoff
+        # How much of its allowance planning took, reads included, so a plan close to running out
+        # of time shows before one does.
+        fields["planning_share"] = (time.monotonic() - began) / allowance if allowance > 0 else 0.0
         rule = self._rule_setpoint(bindings)
         if rule is not None:
             fields["rule_setpoint"] = rule
         self._report_plan(now, reaches=outlook.horizon)
-        return setpoint, fields, outlook
+        return outlook.plan.target, fields, outlook, level
+
+    def _backoff(self):
+        """Return how far to move the plan's limits in this cycle, for what is still uncertain.
+
+        Returns:
+            float: the distance, in the reading's units; zero without a model
+        """
+        if self.state_estimate is None:
+            return 0.0
+        return self.state_estimate.backoff(self._planning_model(), self.cycle_seconds, drift_of(self.lookahead.model))
+
+    def _filter(self, reading, now):
+        """Return where the reading truly is as best known, learning the bias from how it was missed.
+
+        **The prediction is corrected toward the reading by the filter's gain**
+        (:class:`~toinflux.plant_model.StateEstimate`): last cycle's estimate stepped through the
+        corrected model, against this cycle's reading. Without a noise figure the gain is one and
+        the estimate is the reading, as it is for a cycle with no prediction to weigh it against.
+
+        **The bias learns from what the prediction missed by**, the standard offset-free observer.
+        Learning from the raw reading's error instead, a filter that leans on the model trusts a
+        wrong one for as long as the bias takes to learn. Without a noise figure the two errors
+        are the same.
+
+        Args:
+            reading (float): this cycle's reading
+            now (float): unix seconds, the start of this cycle
+
+        Returns:
+            float: the estimate
+        """
+        estimate = reading
+        if self._prior is not None:
+            predicted, due, seconds = self._prior
+            if abs(now - due) <= self.cycle_seconds * PREDICTION_TOLERANCE:
+                if self.bias is not None:
+                    # Over the window the prediction was stepped across, which is what the miss
+                    # accumulated over, not over however long the cycle happened to take.
+                    self.bias.learn(self.lookahead.model, reading - predicted, seconds)
+                if self.state_estimate is not None:
+                    estimate = self.state_estimate.correct(self.lookahead.model, seconds, predicted, reading)
+        self._prior = None
+        self._estimate = estimate
+        return estimate
+
+    def _cannot_plan(self, now, fields, reason):
+        """Say that this cycle has no plan to drive the devices, and return what `_plan` returns.
+
+        Tolerated, and said once per reason rather than every cycle: the PID carries on under its
+        setpoint rule, which is what the control did before it had a plan.
+
+        Args:
+            now (float): unix seconds, the start of this cycle
+            fields (dict): the plan's fields so far for this cycle's point
+            reason (str): why, for the log and `get_control_state`
+
+        Returns:
+            tuple: (None, the fields, None, None)
+        """
+        self._problems.report(
+            "plan",
+            logging.WARNING,
+            "Control %r cannot plan, so its PID drives the devices towards pid.setpoint: %s",
+            self.name,
+            reason,
+            # The reason without what moves every cycle - addresses and durations, as for every
+            # repeating problem, and the planner's own step times and counts - so a reason that
+            # persists is said once, and a different one is said again.
+            identity=without_moving_detail(_PLAN_MOVING.sub("#", reason)),
+        )
+        fields["planned"] = False
+        self._report_plan(now, reason=reason)
+        return None, fields, None, None
 
     def _rule_setpoint(self, bindings):
-        """Return what ``pid.setpoint`` gives this cycle, to record beside the plan's setpoint.
+        """Return what ``pid.setpoint`` gives this cycle, to record beside the plan's target.
 
-        Recorded only while the plan sets the setpoint, so the two can be compared; where the plan
-        does not, ``setpoint`` is already the rule's. A rule that cannot be evaluated here is no
-        reason to fail a cycle the plan has a setpoint for, so the field is left out and the
-        reason said, once while it persists: it is the setpoint the control falls back to.
+        Recorded only while the plan decides, so the two can be compared; where it does not,
+        ``setpoint`` is already the rule's. A rule that cannot be evaluated here is no reason to
+        fail a cycle the plan decides, so the field is left out and the reason said, once while
+        it persists: it is the setpoint the PID falls back to.
 
         Args:
             bindings (dict): this cycle's bindings
@@ -1110,6 +1310,11 @@ class ControlProcess:
             reason,
         )
         self.controller.hold()
+        # What the model expected assumed the window ran as planned; it did not. On disk too,
+        # since it was written before the window ran. The filter's prediction assumed the same.
+        self._expected = None
+        self._prior = None
+        self.transitions.forget_expectation()
         try:
             self._apply_safe(commands_for(self.guard.safe_state, self.document.get("devices") or {}))
         except (SourceConnectionError, ConfigError) as exc:
@@ -1243,5 +1448,11 @@ def heartbeat_writer(descriptor):
             # then never again - a pipe that has gone does not come back.
             stopped.append(True)
             logging.warning("Control heartbeat could not be written, carrying on without it: %r", exc)
+            # Closed now, dropping the beat still buffered: no flush can deliver it, and left to
+            # the finaliser it is tried again and its BrokenPipeError printed as the process exits.
+            try:
+                stream.close()
+            except OSError:
+                pass
 
     return beat
