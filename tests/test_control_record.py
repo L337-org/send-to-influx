@@ -357,6 +357,21 @@ class TestThePlanAsWritten:
         lowers = [float(fields["lower"]) for fields in _plan_fields(influx)]
         assert lowers == [float(index) for index in range(len(steps) - 1)]
 
+    def test_the_limits_are_written_as_the_rules_gave_them_not_as_backed_off(self, record, influx):
+        """A floor of 5 planned to with a back-off of 0.4 is still recorded as 5: a panel set
+        against the reading shows the limit the user wrote, and `backoff` is on the control point."""
+        from toinflux.planner import Step
+
+        outlook = self._outlook([])
+        steps = tuple(
+            type(planned)(
+                **{**vars(planned), "step": Step(**{**vars(planned.step), "lower": 5.4, "limits": (5.0, None)})}
+            )
+            for planned in outlook.plan.steps
+        )
+        record.write_plan(type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, steps)}), [])
+        assert {float(fields["lower"]) for fields in _plan_fields(influx)} == {5.0}
+
     def test_inputs_named_x_and_x_from_each_keep_their_own_fields(self, record, influx):
         record.write_plan(self._outlook(["x", "x_from"]), ["x", "x_from"])
         fields = _plan_fields(influx)[0]

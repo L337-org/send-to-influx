@@ -297,7 +297,22 @@ class TestWhatTheDevicesAreCommittedTo:
         assert commitment.cycle_seconds == 300.0
 
     def test_devices_in_a_state_the_ladder_does_not_describe_commit_no_rung(self):
-        assert Lookahead(heating())._commitment({"far": False, "near": True}, {}).rung is None
+        document = heating()
+        document["devices"]["near"]["min_transition_seconds"] = 900
+        document["output"]["stages"] = document["output"]["stages"][:2]
+        assert Lookahead(document)._commitment({"far": True, "near": True}, {}).rung is None
+
+    def test_a_driven_device_between_stages_does_not_hide_what_a_switch_committed(self):
+        """After a mix between stages that differ in a dimmer, the dimmer sits at a value no stage
+        sets; the heater the plan switched on must still hold, and the plan must know it."""
+        document = heating()
+        document["devices"]["far"]["min_transition_seconds"] = 900
+        document["devices"]["near"].update({"parameter": "brightness_pct", "power": {"0": 0.0, "100": 1.5}})
+        for stage, value in zip(document["output"]["stages"], (0, 0, 100)):
+            stage["set"]["near"] = value
+        commitment = Lookahead(document)._commitment({"far": True, "near": 40.0}, {"far": 400.0})
+        assert commitment.rung is not None
+        assert commitment.remaining == {"far": 2}
 
     def test_a_steps_clock_is_its_own_even_before_the_first_boundary(self):
         """Up to the first boundary the steps take this cycle's readings, but a rule on the clock
@@ -322,6 +337,8 @@ class TestWhatTheDevicesAreCommittedTo:
         document = heating(plan={"lower": "floor", "upper": "floor + 4"})
         outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast(), backoff=0.3)
         assert {(planned.step.lower, planned.step.upper) for planned in outlook.plan.steps} == {(8.3, 11.7)}
+        # While the limits the rules gave stay as they gave them, for the record of the plan.
+        assert {planned.step.limits for planned in outlook.plan.steps} == {(8.0, 12.0)}
 
 
 class TestTheGate:

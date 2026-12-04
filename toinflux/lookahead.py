@@ -361,7 +361,9 @@ class Lookahead:
         # first on the reading at 23:45. The last step, with nothing after it, keeps its own.
         for index in range(len(steps) - 1):
             following = steps[index + 1]
-            steps[index] = dataclasses.replace(steps[index], lower=following.lower, upper=following.upper)
+            steps[index] = dataclasses.replace(
+                steps[index], lower=following.lower, upper=following.upper, limits=following.limits
+            )
         # The step that chooses for a stretch the devices are left in chooses only what can be left
         # in place: a mix of two stages that switch something is time-shared within each cycle,
         # so after the last one the devices sit at one stage or the other, never the mix.
@@ -411,10 +413,16 @@ class Lookahead:
             # holds no switch, and the window never splits it.
             if device not in self._driven and minimum > cycle:
                 cycles[device] = math.ceil(minimum / cycle - _ROUNDING)
+        # Matched on the devices a switch commits and nothing else: a driven device mixed between
+        # two stages sits at a value neither sets, and is no commitment.
         rung = None
         if states:
             for position, stage in enumerate(self.ladder):
-                if all(states.get(device) == state for device, state in stage.states.items() if device in states):
+                if all(
+                    states.get(device) == state
+                    for device, state in stage.states.items()
+                    if device in states and device in cycles
+                ):
                     rung = float(position)
                     break
         held = {
@@ -533,6 +541,7 @@ class Lookahead:
         try:
             lower = None if self.lower is None else self.lower.evaluate(values)
             upper = None if self.upper is None else self.upper.evaluate(values)
+            limits = (lower, upper)
             if lower is not None and upper is not None:
                 # No further than they meet: crossed, every reading between them would be equally
                 # far outside both, and the cheapest would lie beyond the limit the devices push
@@ -555,7 +564,7 @@ class Lookahead:
         pricing = None
         if self.cost_reads_reading:
             pricing = _guarded(lambda reading: self.cost.evaluate(self._at(values, reading)), when)
-        made = functools.partial(Step, start, seconds, inputs, lower, upper, price, pricing=pricing)
+        made = functools.partial(Step, start, seconds, inputs, lower, upper, price, pricing=pricing, limits=limits)
         rungs = self._rungs(seconds <= self._cycle_seconds + _ROUNDING)
         if acting is False:
             if self.leaves_unchanged:

@@ -408,8 +408,10 @@ class ControlRecord(DataHandler):
             fields["acting"] = planned.option.rung is not None and not step.holds
             fields["rung"] = -1 if planned.option.rung is None else float(planned.option.rung)
             # The limits the reading at this moment was held to, which are the ones the step before
-            # bound at its end, so the point shows reading and limit for the same moment.
-            for name, value in (("lower", before.step.lower), ("upper", before.step.upper)):
+            # bound at its end, so the point shows reading and limit for the same moment. As the
+            # rules give them: the back-off that moves them in is on the control point.
+            limits = before.step.limits or (before.step.lower, before.step.upper)
+            for name, value in zip(("lower", "upper"), limits):
                 if value is not None:
                     fields[name] = float(value)
             # Prefixed, so an input named after one of the fields above cannot overwrite it.

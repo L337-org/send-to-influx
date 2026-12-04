@@ -133,6 +133,8 @@ class Step:
             controlled reading; None where ``price`` holds whatever the reading
         holds (bool): True for a step where the control may not act and leaves its devices as
             they are, so it runs whatever the step before it ran; that step then chooses for both
+        limits (tuple or None): (lower, upper) as the plan's rules give them, before any back-off
+            moved ``lower`` and ``upper`` in; None where they are ``lower`` and ``upper``
     """
 
     start: float
@@ -145,6 +147,7 @@ class Step:
     allowed: object = None
     pricing: object = None
     holds: bool = False
+    limits: object = None
 
     def open_from(self, reading):
         """Return the options open from a reading at the step's start.
@@ -1012,8 +1015,8 @@ class Commitment:
             ones planned with what is committed
         cycles (dict): device name -> the whole cycles a switch commits it to, for each switched
             device whose minimum is longer than a cycle
-        rung (object): the rung in force now, as an Option's ``rung``; None where the devices are
-            in a state the ladder does not describe, which commits nothing
+        rung (object): a rung that sets each device in ``cycles`` as it is now, as an Option's
+            ``rung``; None where no rung does, which commits nothing
         remaining (dict): device name -> the whole cycles it must still hold from now
     """
 
