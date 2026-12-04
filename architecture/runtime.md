@@ -353,6 +353,16 @@ refuse to turn that control's devices off after it died. `Child.enabled` is the 
 just before the spawn; the child reads the file again a moment later, and a source enabled in
 that fraction of a second is in neither set. Accepted.
 
+**A control that exits while the service is stopping is the stop, not a death**
+(`Supervisor.stopping`, asked in `_reap()` and before a restart). `systemctl stop` signals every
+process in the cgroup at once, so a control commonly exits inside the supervisor's pass already
+running when its stop event is set, and the loop asks the event only between passes. Taken for a
+death, that clean exit was logged at ERROR with a restart scheduled on every stop, and a pass slowed
+by an unreachable bridge could restart a control mid-shutdown. Its devices are made safe all the
+same. **Rejected: `KillMode=mixed`**, so that only the main process is signalled: it fixes systemd
+but not Ctrl-C, and a wedged main process would leave the controls unsignalled until the stop
+timeout and then killed, with nobody making their devices safe.
+
 Two consequences worth knowing when reading a journal:
 
 - **A source disabled without a restart is still used to make devices safe.** A control on it
