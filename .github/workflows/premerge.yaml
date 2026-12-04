@@ -282,7 +282,7 @@ jobs:
     # instead of only being noticed after it's already on main.
     runs-on: [ubuntu-24.04-arm]
     name: Verify .deb build on arm64
-    # 242s observed max - runs the unit suite, builds the .deb and runs the scenario suite.
+    # 284s observed max - runs the unit suite, builds the .deb and runs the scenario suite.
     timeout-minutes: 20
     steps:
       - name: Check out source repository
