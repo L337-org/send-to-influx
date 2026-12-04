@@ -62,20 +62,32 @@ triggered by the write tools, not by the filesystem.
 The document
 ------------
 
+A document groups its keys by what they belong to, and is written in this order: what both
+controllers share, then the plant model, then the plan, then the PID. Where there is a plan,
+it drives the devices and the PID is its fallback; without one the PID is the only
+controller. The worked examples below are all written this way.
+
 | Key | Required | What it is |
 | --- | --- | --- |
-| `active_period` | no | {from, to, end_state, also_when}: a daily wall-clock window in the control's own timezone, and a rule that widens it |
-| `devices` | yes | name -> {source, device, instance, min_transition_seconds, parameter, power}: what the control drives, and what each draws where there is a plan |
-| `enable_when` | no | a rule gating actuation; the control acts only while it evaluates non-zero |
-| `enabled` | no | true or false; false keeps the document and runs no process for it at all |
-| `inputs` | yes | name -> {source, field, instance, max_age, difference, fallback}: the readings the rules may use, including collected forecasts; source `clock` is built in and gives the local time |
 | `name` | no | the control's own name, which must match the file it is stored as |
+| `enabled` | no | true or false; false keeps the document and runs no process for it at all |
+| `timezone` | no | an IANA zone name for `acting.period`; absent means this machine's local time |
+| **Shared by both controllers** | | |
+| `controls` | yes | a rule giving the reading the control holds, usually one input's name: the PID steers it and a plan predicts it |
+| `inputs` | yes | name -> {source, field, instance, max_age, difference, fallback}: the readings the rules may use, including collected forecasts; source `clock` is built in and gives the local time |
+| `parameters` | no | your own constants the rules may read, such as a target temperature, adjustable at runtime |
+| `devices` | yes | name -> {source, device, instance, min_transition_seconds, parameter, power}: what the control drives, and what each draws where there is a plan |
 | `output` | yes | cycle_seconds, min_transition_seconds, an optional max_level rule, and the stage ladder |
-| `parameters` | no | constants the rules may read, such as a target temperature, adjustable at runtime |
-| `pid` | yes | the loop itself: input and setpoint rules, the kp, ki and kd gains, and an optional `starting_output` |
-| `plan` | no | {lower, upper, cost, step_minutes, horizon_hours, bias_hours}: drive the devices from a plan made ahead from a fitted model and stored forecasts - see [Planning ahead](#planning-ahead) |
-| `safe_state` | no | unenergised, energised or leave_unchanged: what the devices do at startup, on failure and at shutdown |
-| `timezone` | no | an IANA zone name for the active period; absent means this machine's local time |
+| `acting` | no | {period, when, safe_state}: when the control may act, and what its devices do when it may not - see [When a control may act](#when-a-control-may-act) |
+| **The plant model** | | |
+| `model` | no | {constant, self, noise, devices, inputs}: how the reading responds to the devices and inputs, as `fit_control_model` returns it; a plan needs it - see [The model](#the-model) |
+| **The plan** | | |
+| `plan` | no | {lower, upper, cost, step_minutes, horizon_hours, bias_hours}: drive the devices from a plan made ahead from the model and stored forecasts - see [Planning ahead](#planning-ahead) |
+| **The PID** | | |
+| `pid` | yes | setpoint rule, the kp, ki and kd gains, and an optional `starting_output`: drives the devices where there is no plan, and on any cycle a plan cannot be made |
+
+A document written for 7.0 keeps working as it is; [Updating from the 7.0
+layout](#updating-from-the-70-layout) says what moved and how to convert one.
 
 A key the store does not permit is refused rather than ignored, in the nested sections as
 well as at the top level: a mistyped key that was quietly dropped would leave you looking at
@@ -111,7 +123,7 @@ How old an input may be
 Each input reads the newest stored point of its field (and the one before it, for a `difference`).
 Where that point is older than the larger of the input's `max_age` and the source's
 `minimum_interval`, the control asks the source live, and a reading still older than `max_age` is
-not acted on: the cycle is `fail_safe` and the devices go to their `safe_state` - unless the input
+not acted on: the cycle is `fail_safe` and the devices go to their `acting.safe_state` - unless the input
 has a `fallback`, below. An input with no `max_age` takes the source section's `max_age` where the
 settings set one, and otherwise the source's own default: for a field of Octopus's current plan of
 dispatches, two hours (see "Reading Octopus's smart-charging dispatches"), and for every other field
@@ -168,10 +180,10 @@ frost pump, a hot one for a cooler, no surplus for a solar diverter, not chargin
 * **It never covers a configuration fault**, which still stops the control, **nor a misspelt
   field**, which a fallback would hide for ever. Where an input has no point at all, the
   control asks InfluxDB whether its measurement has ever held that field. If it never has,
-  the cycle fails and the devices go to their `safe_state`, with an error naming the field
+  the cycle fails and the devices go to their safe state, with an error naming the field
   as probably misspelt; the cycle is retried, so a new source starts working as soon as its
   first point arrives. Until then, on a fresh install, the control waits in its safe state.
-* **It is refused on any input `pid.input` reads.** Steering on a guessed measurement of the
+* **It is refused on any input `controls` reads.** Steering on a guessed measurement of the
   thing being controlled is worse than stopping, so the loop's own reading still goes to the
   safe state when it is unusable.
 * **It is said once when it starts and once when it ends**, in the log, naming the input, why
@@ -291,7 +303,7 @@ inputs:
   5.333...), and separate hour and minute fields make a window clumsy to write.
 * `day_of_week` changes at local midnight, so a weekend is `weekday >= 6`. There is no zero,
   because conventions disagree on whether day zero is Sunday or Monday.
-* Both follow the wall clock through daylight saving exactly as `active_period` does: the
+* Both follow the wall clock through daylight saving exactly as `acting.period` does: the
   minutes in the hour the clocks skip do not occur that day, and those in the hour they repeat
   occur twice.
 
@@ -307,12 +319,12 @@ These slots hold an expression:
 
 | Slot | | May read `setpoint` |
 | --- | --- | --- |
+| `controls` | required | no |
 | `pid.setpoint` | required | no |
-| `pid.input` | required | no |
 | `pid.starting_output` | optional, and may be a plain number | yes |
 | `output.max_level` | optional | no |
-| `enable_when` | optional | no |
-| `active_period.also_when` | optional | no |
+| `acting.when` | optional | no |
+| `acting.period.also_when` | optional | no |
 | `plan.lower`, `plan.upper`, `plan.cost` | optional | no |
 
 Rules are **parsed, never evaluated as code**. The grammar is arithmetic over numbers and
@@ -320,17 +332,19 @@ nothing else: no strings, no attribute access, no indexing, no assignment. There
 from a rule to an object, an import or the filesystem, because the language cannot express
 one.
 
-A rule may read the keys of `inputs` and `parameters`, and nothing else. A name nothing
-declares is refused when the document is validated, not discovered at three in the morning.
+A rule may read the keys of `inputs` and `parameters`, and the model's numbers by the names
+`model_constant`, `model_self`, `model_noise`, `model_device_<device>` and
+`model_input_<input>`, and nothing else. A name nothing declares is refused when the document
+is validated, not discovered at three in the morning.
 
 The one exception is `setpoint`, which is the setpoint in force this cycle - the value
 `pid.setpoint` produced, or the plan's where a plan set it - rather than a copy of the rule's
 text, so a rule reading it follows the setpoint when the setpoint rule is edited. Only `pid.starting_output` can read it, because starting near the output the setpoint
-needs is what it is for. `pid.setpoint` would be defined in terms of itself; `pid.input` would
+needs is what it is for. `pid.setpoint` would be defined in terms of itself; `controls` would
 make the error a function of the setpoint rather than a measurement; `output.max_level` would
 be no cap, because the setpoint can rise to any value and a plan choosing the setpoint would be
-moving its own limit, so write the cap against a parameter instead; and `enable_when` and
-`active_period.also_when` are decided before the setpoint is worked out. A plan's rules are
+moving its own limit, so write the cap against a parameter instead; and `acting.when` and
+`acting.period.also_when` are decided before the setpoint is worked out. A plan's rules are
 worked out at future steps, where the setpoint is what the plan decides. The name is reserved,
 so an input or parameter called `setpoint` is refused.
 
@@ -363,17 +377,30 @@ Both are far beyond any real rule; they exist because a rule arrives from an MCP
 unbounded nesting exhausts the interpreter's stack, which escapes as a crash rather than as
 a report about a bad rule.
 
-Safe state, the active period and enabling
-------------------------------------------
+When a control may act
+----------------------
 
-Three settings decide what a control does when it is not actively holding a target, and they
-are separate because they answer different questions:
+The `acting` section says when a control may act, and what its devices do when it may not.
+Its three settings are separate because they answer different questions:
 
 | Setting | When it applies |
 | --- | --- |
-| `safe_state` | at startup, on failure, and at shutdown |
-| `active_period.end_state` | when the control's daily window closes |
-| `enable_when` | a rule gating actuation while everything else is running |
+| `acting.safe_state` | at startup, on failure, and at shutdown |
+| `acting.period` | a daily window; its `end_state` applies when the window closes |
+| `acting.when` | a rule gating actuation while everything else is running |
+
+```yaml
+acting:
+  period:
+    from: "23:30"
+    to: "05:30"
+    end_state: unenergised
+  when: outside < 15
+  safe_state: unenergised
+```
+
+Each is optional, and so is the section: a control with none of them acts whenever it is
+enabled, and its safe state is `unenergised`.
 
 The safe states are `unenergised`, `energised` and `leave_unchanged`.
 
@@ -397,10 +424,10 @@ nothing will correct it. The right trade for a light you do not want going out b
 server rebooted, and the wrong one for a heater. **With a plan, the plan decides what the
 devices are left at** when the control stops acting; see [Planning ahead](#planning-ahead).
 
-All three apply to `active_period.end_state` as well, so a control can hold a room at
+All three apply to `acting.period.end_state` as well, so a control can hold a room at
 temperature overnight and leave its pump running when the window closes.
 
-**A number is a state too**, for controls with driven devices: `safe_state: 40` leaves a lamp
+**A number is a state too**, for controls with driven devices: a `safe_state` of 40 leaves a lamp
 at 40%, and any switched device in the same control on, since a value above zero means on for
 something that has only two of them. Zero means off for both. `unenergised` is 0 and false,
 `energised` is 100 and true - and `energised` is refused for a device driven by something
@@ -413,7 +440,7 @@ nothing is known yet", `end_state` is "the control is deliberately not acting" -
 process starting outside its window is the second. Without this a pump with
 `safe_state: energised` and a window of 23:30 to 05:30, restarted at noon, would run all
 afternoon in its failure state and nothing would correct it until the window had opened and
-closed again. `enable_when` does not take part, because answering it needs a sensor read and
+closed again. `acting.when` does not take part, because answering it needs a sensor read and
 the whole point of the startup assertion is that it happens before anything is read; the
 active period needs only the clock. On the way out the `safe_state` applies whatever the
 clock says, because a process that is ending leaves nothing supervising the devices.
@@ -434,7 +461,7 @@ clashing with a running control *disabled* rather than refusing it, so a disable
 would switch off the live control's heater on arrival. Enabling one starts it without a
 restart; disabling a running one stops it and puts its devices in their safe state.
 
-A control actuates when `enabled` **and** inside the active period **and** `enable_when`
+A control actuates when `enabled` **and** inside the active period **and** `acting.when`
 holds. Any falling edge applies the end state and holds the loop; any rising edge resumes it
 without the integral jumping. A cycle that fails puts the devices in their `safe_state`, and
 counts as acting for this: the next cycle that is not acting applies the end state again, so a
@@ -442,28 +469,29 @@ failure never leaves them in the safe state through time the control should be i
 
 ### Acting outside the active period
 
-Every condition above narrows; `active_period.also_when` is the one that widens. It is a rule,
+Every condition above narrows; `acting.period.also_when` is the one that widens. It is a rule,
 and while it holds the control also acts outside its daily window, returning to its
 `end_state` when it stops holding, exactly as it does when the window closes:
 
 ```yaml
-active_period:
-  from: "23:30"
-  to: "05:30"
-  end_state: unenergised
-  also_when: surplus > 0 or charging > 0   # spare solar power, or a car charging cheaply
+acting:
+  period:
+    from: "23:30"
+    to: "05:30"
+    end_state: unenergised
+    also_when: surplus > 0 or charging > 0   # spare solar power, or a car charging cheaply
 ```
 
 A pool pump that runs overnight on a cheap tariff can also run whenever there is spare solar
 power; a water heater can also heat while a car's charging makes the half-hour cheap.
 
-* `enable_when` still applies to every cycle, extended or not.
-* It sits inside `active_period` because it widens that window, so a control without one
-  cannot have it: `active_period` needs its `from` and `to`.
+* `acting.when` still applies to every cycle, extended or not.
+* It sits inside `acting.period` because it widens that window, so a control without one
+  cannot have it: `acting.period` needs its `from` and `to`.
 * It is read only outside the window, which means a control that has it reads its inputs
   every cycle by day as well as by night. One without it reads nothing outside its window.
 * A control that starts outside its window starts in its `end_state` without asking it, for
-  the reason `enable_when` is not asked either; it acts from its first cycle that finds the
+  the reason `acting.when` is not asked either; it acts from its first cycle that finds the
   rule holding, and the log says when it begins acting outside its window.
 * A rule that cannot be evaluated - an input with no usable reading and no `fallback` - fails
   the cycle like any other, and the devices go to their `safe_state` for that cycle. The next
@@ -699,8 +727,7 @@ transition minimum covering all of them. Start here.
 name: conservatory
 enabled: true
 timezone: Europe/London
-parameters:
-  target: 18.0
+controls: inside
 inputs:
   inside:
     source: hue
@@ -719,12 +746,15 @@ inputs:
     source: carbonintensity
     field: intensity_actual
     max_age: 3600
-pid:
-  input: inside
-  setpoint: max(target, dew + 5)
-  kp: 500.0
-  ki: 0.15
-  kd: 0.0
+parameters:
+  target: 18.0
+devices:
+  heater_far:
+    source: hue
+    device: Conservatory heater far
+  heater_near:
+    source: hue
+    device: Conservatory heater near
 output:
   cycle_seconds: 300
   min_transition_seconds: 60
@@ -742,19 +772,18 @@ output:
     set:
       heater_far: true
       heater_near: true
-devices:
-  heater_far:
-    source: hue
-    device: Conservatory heater far
-  heater_near:
-    source: hue
-    device: Conservatory heater near
-enable_when: outside < 15
-safe_state: unenergised
-active_period:
-  from: '23:35'
-  to: '05:25'
-  end_state: unenergised
+acting:
+  period:
+    from: '23:35'
+    to: '05:25'
+    end_state: unenergised
+  when: outside < 15
+  safe_state: unenergised
+pid:
+  setpoint: max(target, dew + 5)
+  kp: 500.0
+  ki: 0.15
+  kd: 0.0
 ```
 
 ### Slow response
@@ -771,8 +800,7 @@ is worth having, and the only example here that carries one.
 name: conservatory_staged
 enabled: true
 timezone: Europe/London
-parameters:
-  target: 18.0
+controls: inside
 inputs:
   inside:
     source: hue
@@ -782,12 +810,16 @@ inputs:
     source: openmeteo
     field: temperature_2m
     max_age: 1800
-pid:
-  input: inside
-  setpoint: target
-  kp: 500.0
-  ki: 0.15
-  kd: 0.0
+parameters:
+  target: 18.0
+devices:
+  heater_far:
+    source: hue
+    device: Conservatory heater far
+    min_transition_seconds: 120
+  heater_near:
+    source: hue
+    device: Conservatory heater near
 output:
   cycle_seconds: 300
   min_transition_seconds: 60
@@ -804,16 +836,14 @@ output:
     set:
       heater_far: true
       heater_near: true
-devices:
-  heater_far:
-    source: hue
-    device: Conservatory heater far
-    min_transition_seconds: 120
-  heater_near:
-    source: hue
-    device: Conservatory heater near
-enable_when: outside < 15
-safe_state: unenergised
+acting:
+  when: outside < 15
+  safe_state: unenergised
+pid:
+  setpoint: target
+  kp: 500.0
+  ki: 0.15
+  kd: 0.0
 ```
 
 ### Dimming
@@ -827,19 +857,19 @@ reading the ambient you care about rather than the lamp itself.
 name: office_lamp
 enabled: true
 timezone: Europe/London
-parameters:
-  target: 300.0
+controls: brightness
 inputs:
   brightness:
     source: hue
     field: light_level_office
     max_age: 30
-pid:
-  input: brightness
-  setpoint: target
-  kp: 5.0
-  ki: 0.02
-  kd: 0.0
+parameters:
+  target: 300.0
+devices:
+  lamp:
+    source: hue
+    device: Office Lamp
+    parameter: brightness_pct
 output:
   cycle_seconds: 30
   min_transition_seconds: 30
@@ -850,12 +880,13 @@ output:
   - level: 1000
     set:
       lamp: 100
-devices:
-  lamp:
-    source: hue
-    device: Office Lamp
-    parameter: brightness_pct
-safe_state: unenergised
+acting:
+  safe_state: unenergised
+pid:
+  setpoint: target
+  kp: 5.0
+  ki: 0.02
+  kd: 0.0
 ```
 
 ### Fast adjustment
@@ -867,19 +898,18 @@ minute and the window splits as finely as ten seconds.
 name: propagator
 enabled: true
 timezone: Europe/London
-parameters:
-  target: 21.0
+controls: tray
 inputs:
   tray:
     source: hue
     field: temperature_propagator
     max_age: 60
-pid:
-  input: tray
-  setpoint: target
-  kp: 1000.0
-  ki: 2.0
-  kd: 0.0
+parameters:
+  target: 21.0
+devices:
+  mat:
+    source: hue
+    device: Propagator mat
 output:
   cycle_seconds: 60
   min_transition_seconds: 10
@@ -890,11 +920,13 @@ output:
   - level: 1000
     set:
       mat: true
-devices:
-  mat:
-    source: hue
-    device: Propagator mat
-safe_state: unenergised
+acting:
+  safe_state: unenergised
+pid:
+  setpoint: target
+  kp: 1000.0
+  ki: 2.0
+  kd: 0.0
 ```
 
 ### With a fallback
@@ -902,7 +934,7 @@ safe_state: unenergised
 An input that only gates or shapes the control, with a value that errs safe when it cannot be
 read. A grow lamp tops up daylight over a seed tray during the seedlings' day, but only while
 the grid is reasonably clean. `grid` has a `fallback` of 300: if the carbon-intensity feed is
-down, the control assumes a dirty grid, `enable_when` keeps the lamp off, and the cycle is not
+down, the control assumes a dirty grid, `acting.when` keeps the lamp off, and the cycle is not
 a failure. `light`, the reading the loop steers on, has no fallback - the store refuses one
 there - so if the sensor cannot be read the lamp goes to its safe state instead.
 
@@ -910,8 +942,7 @@ there - so if the sensor cannot be read the lamp goes to its safe state instead.
 name: grow_lamp
 enabled: true
 timezone: Europe/London
-parameters:
-  target: 2000.0
+controls: light
 inputs:
   light:
     source: hue
@@ -922,12 +953,13 @@ inputs:
     field: intensity_actual
     max_age: 3600
     fallback: 300
-pid:
-  input: light
-  setpoint: target
-  kp: 2.0
-  ki: 0.01
-  kd: 0.0
+parameters:
+  target: 2000.0
+devices:
+  lamp:
+    source: hue
+    device: Seedling lamp
+    parameter: brightness_pct
 output:
   cycle_seconds: 60
   min_transition_seconds: 60
@@ -938,17 +970,18 @@ output:
   - level: 1000
     set:
       lamp: 100
-devices:
-  lamp:
-    source: hue
-    device: Seedling lamp
-    parameter: brightness_pct
-enable_when: grid < 250
-safe_state: unenergised
-active_period:
-  from: '06:00'
-  to: '22:00'
-  end_state: unenergised
+acting:
+  period:
+    from: '06:00'
+    to: '22:00'
+    end_state: unenergised
+  when: grid < 250
+  safe_state: unenergised
+pid:
+  setpoint: target
+  kp: 2.0
+  ki: 0.01
+  kd: 0.0
 ```
 
 ### With a plan
@@ -963,12 +996,7 @@ otherwise. See [Planning ahead](#planning-ahead).
 name: overnight_heater
 enabled: true
 timezone: Europe/London
-parameters:
-  floor: 8.0
-  model_constant: 0.0
-  model_self: -0.9
-  model_device_heater: 1.2
-  model_input_outside: 0.9
+controls: inside
 inputs:
   inside:
     source: hue
@@ -982,12 +1010,13 @@ inputs:
   time:
     source: clock
     field: minute_of_day
-pid:
-  input: inside
-  setpoint: floor
-  kp: 500.0
-  ki: 0.1
-  kd: 0.0
+parameters:
+  floor: 8.0
+devices:
+  heater:
+    source: hue
+    device: Workshop heater
+    power: 2.0
 output:
   cycle_seconds: 300
   min_transition_seconds: 300
@@ -998,20 +1027,28 @@ output:
   - level: 1000
     set:
       heater: true
-devices:
-  heater:
-    source: hue
-    device: Workshop heater
-    power: 2.0
-safe_state: unenergised
-active_period:
-  from: '23:30'
-  to: '05:30'
-  end_state: unenergised
+acting:
+  period:
+    from: '23:30'
+    to: '05:30'
+    end_state: unenergised
+  safe_state: unenergised
+model:
+  constant: 0.0
+  self: -0.9
+  devices:
+    heater: 1.2
+  inputs:
+    outside: 0.9
 plan:
   lower: if(time >= 1410 or time < 480, floor, 0)
   cost: if(time >= 1410 or time < 330, 6.6, 36.3)
   horizon_hours: 24
+pid:
+  setpoint: floor
+  kp: 500.0
+  ki: 0.1
+  kd: 0.0
 ```
 
 Watching one run
@@ -1052,7 +1089,7 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 
 | Field | What it is |
 |---|---|
-| `input` | the `pid.input` rule as evaluated this cycle |
+| `input` | the `controls` rule as evaluated this cycle |
 | `setpoint` | where `planned` is true, the plan's target - see [How a plan drives the devices](#how-a-plan-drives-the-devices); otherwise the `pid.setpoint` rule as evaluated |
 | `demand` | the level asked of the ladder: where `planned` is true, the plan's first step's; otherwise what the PID asked for, `p + i + d`, limited to the ladder and any `max_level` |
 | `p`, `i`, `d` | each term's share of `demand`. `i` is the integral, in levels. Only where the PID decided: absent where `planned` is true |
@@ -1062,7 +1099,7 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `planned` | a control with a plan: whether the plan decided this cycle's level (true) or the PID did (false) - see [Planning ahead](#planning-ahead) |
 | `prediction_error` | a control with a plan and a model: how far the model, corrected by `model_bias`, missed - see [Judging whether it helps](#judging-whether-it-helps) |
 | `model_bias` | a control with a plan and a model: how far the model is off the plant, in the reading's units per hour - see [When the model is off](#when-the-model-is-off) |
-| `estimate` | where `planned` is true: where the plan took the reading to be - `input` filtered by `model_noise`, the same as `input` where the model has none - see [When the reading is noisy](#when-the-reading-is-noisy) |
+| `estimate` | where `planned` is true: where the plan took the reading to be - `input` filtered by `model.noise`, the same as `input` where the model has none - see [When the reading is noisy](#when-the-reading-is-noisy) |
 | `backoff` | where `planned` is true: how far the plan moves its limits in, in the reading's units, where a `lower` and `upper` are no closer than twice it; closer, they meet in the middle - see [When the reading is noisy](#when-the-reading-is-noisy) |
 | `planning_share` | where `planned` is true: how much of its time allowance planning took, 1 being all of it |
 | `rule_setpoint` | where `planned` is true: what the `pid.setpoint` rule gave, which the PID would aim for were there no plan. Left out where `planned` is false, since `setpoint` is then the rule's |
@@ -1089,7 +1126,7 @@ history is explained rather than read as the loop misbehaving. Not `held`, which
 a device inside its `min_transition_seconds`.
 
 **Nothing is written while a control is not acting**: disabled, outside its active period (and
-not widened by `also_when`), or gated off by `enable_when`. Which of those it was can be read from the document, and points
+not widened by `also_when`), or gated off by `acting.when`. Which of those it was can be read from the document, and points
 while nothing is happening would say nothing.
 
 **Recording never affects control.** Each control process writes its points to a buffer on disk
@@ -1227,7 +1264,6 @@ parameters:
   target: 18.0
   k_env: 60.0
 pid:
-  input: inside
   setpoint: max(target, dew + 5)
   kp: 500.0
   ki: 0.15
@@ -1281,31 +1317,38 @@ A control's recorded history says how its reading responds to its devices and to
 moves it. The `fit_control_model` MCP tool reads that history and fits a model of it: numbers to
 check a plant is predictable at all, to choose a `starting_output`, and to give a planner
 something based on evidence rather than guesses. It needs `controls.db`, and it reads only: it
-proposes values, and you approve them by putting them in the document yourself.
+proposes a `model` section, and you approve it by putting it in the document yourself.
 
 ### The model
 
-How fast the reading changes, in its own units per hour:
+How fast the reading changes, in its own units per hour, with each name a key in the
+document's `model` section:
 
 ```
-rate = model_constant
-     + model_self * reading
-     + model_device_<device> * output of that device     (one term per device)
-     + model_input_<input> * value of that input         (one term per input fitted)
+rate = constant
+     + self * reading
+     + devices.<device> * output of that device     (one term per device)
+     + inputs.<input> * value of that input         (one term per input fitted)
 ```
+
+A rule reads these by the names they had before they had a section of their own:
+`model_constant`, `model_self`, `model_noise`, `model_device_<device>` and
+`model_input_<input>`. The model is its own section rather than part of `plan` because it
+describes the plant rather than the planning, and a control without a plan can still use it,
+as the `starting_output` below does.
 
 * **A device's output** is the share of the cycle it was on, 0 to 1, for a switched device, and
   the value it was set to, on its `parameter`'s scale, for a driven one. So a device coefficient
   is how fast that device moves the reading at full output: positive where it raises the reading
   (a heater, a humidifier), negative where it lowers it (a cooler, a fridge's compressor, a
   dehumidifier). Nothing assumes which: the sign comes from the history.
-* **`model_self`** is how the rate depends on the reading itself. Negative means the reading
+* **`self`** is how the rate depends on the reading itself. Negative means the reading
   settles toward a balance, as a room drifts toward the temperature outside; the result's
-  `time_constant_hours`, `-1 / model_self`, is roughly how long it takes to get most of the way
+  `time_constant_hours`, `-1 / self`, is roughly how long it takes to get most of the way
   there.
 * **An input's coefficient** is its effect per unit. A loss toward the outside shows as a
-  positive `model_input_outside` of about the same size as a negative `model_self`.
-* **`model_constant`** is what is left over: heat from people, a fridge's own leak, an offset
+  positive `inputs.outside` of about the same size as a negative `self`.
+* **`constant`** is what is left over: heat from people, a fridge's own leak, an offset
   between two sensors.
 
 One model per device rather than per rung, because a rung's level is a number on the author's
@@ -1319,7 +1362,7 @@ terms up for each rung instead, so the effect of each rung on the rate is there 
 |---|---|
 | `name` | the control |
 | `start`, `end` | the period, `-14d` to `now` by default |
-| `fields` | declared input names to fit terms for; by default every declared input except the clock and whatever `pid.input` reads |
+| `fields` | declared input names to fit terms for; by default every declared input except the clock and whatever `controls` reads |
 | `extra_inputs` | name -> an input declaration (`source`, `field`, `instance`, `max_age`, `difference`) for a field the document does not declare |
 
 **What it reads.** Every pair of consecutive cycles that both ran the loop (`state` `active`),
@@ -1333,15 +1376,16 @@ itself, which is the value a plan would use for it. A forecast input whose `max_
 than the forecast's slot spacing therefore loses steps in a fit. A step missing any of that is
 left out, and `skipped` says how many and why.
 
-The pid input is not a term: it is the reading being modelled. The clock is left out by default
+The reading `controls` gives is not a term: it is the reading being modelled. The clock is left out by default
 because minute of day is a sawtooth that a straight-line term only fits by accident; name it in
 `fields` to try it.
 
 ### What comes back
 
-* **`parameters`**: the fitted values, named as they would sit in the control's `parameters`,
-  with `model_noise` where the sensor's noise could be measured.
-* **`terms`**, one per parameter: its `coefficient` and `standard_error`; its `typical_effect`,
+* **`model`**: the fitted model, as the control's `model` section should hold it, with `noise`
+  where the sensor's noise could be measured.
+* **`terms`**, one per term of the model: its `key` in that section, such as
+  `model.devices.heater`; its `coefficient` and `standard_error`; its `typical_effect`,
   the coefficient times how much the term varied, in the reading's units per hour; its
   `holdout_error_without`, the one-step error below with the model refitted without it; and
   `evidence`, false where the coefficient is within two standard errors of zero.
@@ -1361,7 +1405,7 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
   own. Stages at one level have nothing else to tell them apart by.
 * **`sensor_noise`**: the sensor's noise as a `standard_deviation`, in the reading's units, and
   the `pairs` of consecutive steps it was measured on; or, where it could not be measured, a
-  `note` saying why, and `model_noise` is left out of `parameters`. See
+  `note` saying why, and `noise` is left out of `model`. See
   [When the reading is noisy](#when-the-reading-is-noisy).
 * **`samples`**, **`skipped`**, **`inputs`**: how many steps were fitted and held out, why
   others were left out, and what each fitted input read.
@@ -1401,12 +1445,14 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
 inputs, fitted against both:
 
 ```yaml
-parameters:
-  model_constant: 0.12
-  model_self: -0.21          # settles toward balance in about five hours
-  model_device_heater: 1.6   # degrees an hour at full output
-  model_input_outside: 0.19  # about -model_self: a loss toward the outside
-  model_input_solar: 0.004   # degrees an hour per W/m2
+model:
+  constant: 0.12
+  self: -0.21        # settles toward balance in about five hours
+  devices:
+    heater: 1.6      # degrees an hour at full output
+  inputs:
+    outside: 0.19    # about -self: a loss toward the outside
+    solar: 0.004     # degrees an hour per W/m2
 ```
 
 The values also give a `starting_output` for an ordinary PID: holding the setpoint needs a rate
@@ -1423,23 +1469,27 @@ pid:
 contact counter read as a `difference`, so a door opening in the cycle reads as one:
 
 ```yaml
-parameters:
-  model_constant: -0.3
-  model_self: -0.08
-  model_device_compressor: -9.5   # negative: it cools
-  model_input_room: 0.08
-  model_input_door_opened: 0.6    # degrees an hour per opening
+model:
+  constant: -0.3
+  self: -0.08
+  devices:
+    compressor: -9.5    # negative: it cools
+  inputs:
+    room: 0.08
+    door_opened: 0.6    # degrees an hour per opening
 ```
 
 **A dehumidifier**, on a relative humidity reading, against the outside dew point named in
 `extra_inputs` because the control does not declare it:
 
 ```yaml
-parameters:
-  model_constant: 1.1
-  model_self: -0.05
-  model_device_dehumidifier: -4.0   # negative: it dries
-  model_input_dew_outside: 0.4
+model:
+  constant: 1.1
+  self: -0.05
+  devices:
+    dehumidifier: -4.0    # negative: it dries
+  inputs:
+    dew_outside: 0.4
 ```
 
 The result notes that `dew_outside` is undeclared: declare it under `inputs` with that name
@@ -1512,11 +1562,11 @@ devices:
 
 | Key | Required | What it is |
 | --- | --- | --- |
-| `lower`, `upper` | at least one | rules on the reading, worked out at every future step with that step's inputs: the plan keeps the reading at or above `lower` and at or below `upper` wherever the plant can. **One left out is no limit on that side**, not a default: without `upper` nothing stops the reading rising but the plant itself, and `output.max_level` or `enable_when` are where to cap a heater |
+| `lower`, `upper` | at least one | rules on the reading, worked out at every future step with that step's inputs: the plan keeps the reading at or above `lower` and at or below `upper` wherever the plant can. **One left out is no limit on that side**, not a default: without `upper` nothing stops the reading rising but the plant itself, and `output.max_level` or `acting.when` are where to cap a heater |
 | `cost` | no | a rule worked out at every future step: the cost of drawing one unit of power for an hour. A price, a carbon intensity, a cheap window written with the clock, a negative figure for spare solar, or any mix. Absent, every step costs 1, so the plan keeps the limits drawing least |
 | `step_minutes` | no | how long each planned step is; 15 where absent, and no shorter than `output.cycle_seconds` |
 | `horizon_hours` | where nothing is forecast | a cap on how far ahead to plan, at least two steps; required only where the plan reads no input this installation forecasts |
-| `bias_hours` | no | how quickly the plan corrects a model that is consistently off, in hours; the model's own time constant, 1 / \|`model_self`\|, where absent. See [When the model is off](#when-the-model-is-off) |
+| `bias_hours` | no | how quickly the plan corrects a model that is consistently off, in hours; the model's own time constant, 1 / \|`model.self`\|, where absent. See [When the model is off](#when-the-model-is-off) |
 
 **Each device needs a `power`**, in whatever unit `cost` prices, and without a `cost` what the plan
 keeps to a minimum: a number for a switched device, its draw when on, and for a driven one a table
@@ -1526,22 +1576,22 @@ while the control may not act, is the sum of its devices'. A value outside a dri
 is refused rather than guessed.
 
 **Where the devices are left unchanged while the control may not act** (`end_state`, or
-`safe_state` where it has none, is `leave_unchanged`), a plan decides what they are left at. It
+`acting.safe_state` where there is no period, is `leave_unchanged`), a plan decides what they are left at. It
 chooses the rung for the last step before the control stops acting knowing that rung runs on, at
 its cost, until it acts again, so running a heater on through a night it cannot switch is weighed
 against the reading it keeps. **Through that last step, and on the last cycle before the control
 stops acting where the period ends between step boundaries, the control commands that rung**
-rather than its first step's (a window written on the clock, such as `enable_when: time < 1307`,
+rather than its first step's (a window written on the clock, such as an `acting.when` of `time < 1307`,
 counts as known in advance too). A cap or a device's
 `min_transition_seconds` still applies to that command. The rung is a whole one, or a mix only
 where the stages it mixes differ just in driven devices, since a mix that switches a device is
 time-shared within each cycle and is never what the devices are left at. The plan can do this only
 where it knows in advance which steps those are, so `leave_unchanged` with a gate that reads the
-input `pid.input` names is refused; a gate on the clock or a forecast is fine.
+input `controls` names is refused; a gate on the clock or a forecast is fine.
 
-**It needs a model.** The plan steps the model in `parameters` - `model_constant`, `model_self`,
-`model_device_<device>`, `model_input_<input>` and, where the fit gives one, `model_noise` - so fit
-one with `fit_control_model` first and save its `parameters`. Until then the control runs on its
+**It needs a model.** The plan steps the document's `model` section - `constant`, `self`,
+`devices`, `inputs` and, where the fit gives one, `noise` - so fit one with `fit_control_model`
+first and save the `model` it returns. Until then the control runs on its
 PID, and saving it warns (`--check-config`, and the `warnings` in `save_control`'s result).
 
 ### How a plan drives the devices
@@ -1590,12 +1640,12 @@ A model that is consistently wrong - a room that loses heat a fifth faster than 
 would otherwise leave the reading sitting off its limit, because every plan would expect heat
 the devices do not deliver. **The plan corrects it with a bias estimate**: each cycle's
 `prediction_error` is turned into the rate that would have explained it, and folded into an
-estimate added to `model_constant` for planning and for the next prediction. A persistent error
+estimate added to `model.constant` for planning and for the next prediction. A persistent error
 moves the estimate; noise mostly does not. It is recorded each cycle as `model_bias`.
 
-* **How quickly** is `plan.bias_hours`, and the model's own time constant, 1 / |`model_self`|,
+* **How quickly** is `plan.bias_hours`, and the model's own time constant, 1 / |`model.self`|,
   where it is absent, so a plant that settles in minutes corrects in minutes and one that
-  settles over hours over hours. A plant with no time constant (`model_self` zero or above)
+  settles over hours over hours. A plant with no time constant (`model.self` zero or above)
   takes an hour.
 * **It never passes what every device at full output could move the reading by**, either way. A
   bias that large means the model no longer describes the plant, and wants refitting rather
@@ -1606,11 +1656,10 @@ moves the estimate; noise mostly does not. It is recorded each cycle as `model_b
   one only nudges a plan that still starts from the measured reading. It is not learned while
   the control is not acting, since the devices may then be in a state it did not choose.
 * **It starts again from zero only where the model or the plant's description changes**: the
-  model's coefficients, the devices, what an input reads, `pid.input` and any parameter it names,
+  model's coefficients, the devices, what an input reads, `controls` and any parameter it names,
   or the ladder. An edit to the gains, `pid.setpoint`, `pid.starting_output`, the plan's limits,
   cost, step, horizon or `bias_hours`, any other parameter (such as the `floor` a limit reads), a
-  device's `power`, `output.max_level`, `output.cycle_seconds`, the active period or the gate
-  keeps it. The log says when it starts again from zero, and when it is resumed.
+  device's `power`, `output.max_level`, `output.cycle_seconds` or anything in `acting` keeps it. The log says when it starts again from zero, and when it is resumed.
 
 A `model_bias` that is large, or keeps drifting one way, is the sign to refit with
 `fit_control_model`: the bias corrects a model, it does not replace one.
@@ -1618,8 +1667,8 @@ A `model_bias` that is large, or keeps drifting one way, is the sign to refit wi
 #### When the reading is noisy
 
 A plan made from a reading that reads high heats too little, and one that keeps its limit exactly
-then misses it. **Where the model has a `model_noise`, the plan starts from the reading filtered
-by what the model predicted of it**, recorded as `estimate`. `model_noise` is the variance of the
+then misses it. **Where the model has a `noise`, the plan starts from the reading filtered
+by what the model predicted of it**, recorded as `estimate`. `model.noise` is the variance of the
 sensor's reading, in its units squared: `fit_control_model` measures it, given enough
 consecutive cycles, and says in `sensor_noise` how many it needs when it could not. Without one the plan uses the
 reading as it is.
@@ -1702,7 +1751,7 @@ devices:
 ### Where each future step's inputs come from
 
 Every input the plan reads at a future step - the model's inputs, and what `lower`, `upper`,
-`cost`, `enable_when`, `active_period.also_when` and `output.max_level` read - takes one of:
+`cost`, `acting.when`, `acting.period.also_when` and `output.max_level` read - takes one of:
 
 * **a stored forecast of its field**, from the shortest collected lead time whose series reaches
   the step. An input on `temperature_2m` takes the stored `temperature_2m_forecast_<N>h` series;
@@ -1728,17 +1777,18 @@ inputs:
     field: che
     difference: true
     fallback: 0            # needed: there is no forecast of it, and also_when is read ahead
-active_period:
-  from: "23:30"
-  to: "05:30"
-  end_state: unenergised
-  also_when: charging > 0
+acting:
+  period:
+    from: "23:30"
+    to: "05:30"
+    end_state: unenergised
+    also_when: charging > 0
 plan:
   lower: if(time >= 1410 or time < 330, floor, 0)   # held while the control may act
 ```
 
 An input with `difference: true` whose field is forecast takes the forecast's change over the
-source's collection `interval`, which is how far apart its own points are. The input `pid.input`
+source's collection `interval`, which is how far apart its own points are. The input `controls`
 names is neither: the plan predicts it.
 
 A slot the collector missed, from a failed fetch, is taken from a longer lead time that covers
@@ -1761,7 +1811,7 @@ and one stopped long enough leaves no plan at all.
 **Choosing a step.** What runs now is chosen a cycle at a time whatever the step. Further ahead the
 limits are held at each step's end and the devices choose once per step, so a step should be short
 enough that the reading cannot leave the limits and come back within one - a fraction of the plant's
-time constant, `-1 / model_self` hours - and no longer than the price changes: a half-hourly tariff
+time constant, `-1 / model.self` hours - and no longer than the price changes: a half-hourly tariff
 wants steps of 30 minutes or shorter. Each step is predicted exactly from the model, so a long step
 is coarse but never unstable. Those steps start on fixed boundaries of the step length, so each
 cycle's plan lands on the same times as the last. Planning time grows with the number of steps, and
@@ -1771,24 +1821,24 @@ plan](#when-there-is-no-plan).
 ### The gate, the cap and the controlled reading
 
 A plan honours everything the control does in the present, at every step ahead: the active
-period, `active_period.also_when`, `enable_when` and `output.max_level`. A cap on grid carbon read
+period, `acting.period.also_when`, `acting.when` and `output.max_level`. A cap on grid carbon read
 from its stored forecast removes the rungs above it at the steps where the grid is forecast dirty,
 and the plan heats earlier, while it is clean, to make up for it.
 
 **A rule may read the reading the control steers on.** At a future step there is no stored value
-of it: the plan predicts it. So a gate, a cap or a cost that reads the input `pid.input` names is
-worked out at every reading the plan considers, and the plan knows, say, that with
-`enable_when: inside < 25` the heaters stop once it has heated the room to 25. That input needs no
+of it: the plan predicts it. So a gate, a cap or a cost that reads the input `controls` names is
+worked out at every reading the plan considers, and the plan knows, say, that with an
+`acting.when` of `inside < 25` the heaters stop once it has heated the room to 25. That input needs no
 forecast and no fallback. These are refused when the control is saved:
 
 * a `plan.lower` or `plan.upper` that reads it - the plan keeps the reading within its limits by
   predicting it, so a limit is a rule on everything else;
-* where `pid.input` combines several inputs, such as an average of two sensors, any rule the plan
+* where `controls` combines several inputs, such as an average of two sensors, any rule the plan
   works out ahead that reads one of them - the plan predicts the reading, not the inputs it is
   made of;
-* a `model_input_<name>` term for it - the plan has no future value to give the term, and the
-  model's own term for the reading is `model_self`;
-* devices left unchanged (`leave_unchanged`) where `enable_when` or `active_period.also_when`
+* a `model.inputs` term for it - the plan has no future value to give the term, and the
+  model's own term for the reading is `model.self`;
+* devices left unchanged (`leave_unchanged`) where `acting.when` or `acting.period.also_when`
   reads it - see [Planning ahead](#planning-ahead).
 
 ### When there is no plan
@@ -1796,7 +1846,7 @@ forecast and no fallback. These are refused when the control is saved:
 The control runs on its `pid.setpoint` rule, exactly as one without a plan, and records
 `planned` false, wherever no plan can be made this cycle. Among the reasons:
 
-* the parameters hold no usable model;
+* there is no usable model;
 * the stored forecasts are too short to measure, end before now, reach too little for a whole
   step, or miss a step by more than a short gap;
 * InfluxDB cannot be read for them;
@@ -1843,7 +1893,7 @@ run as well as which rungs. Planning time grows with the options: each rung, and
 neighbours one mix per share the planner offers - twentieths over a cycle, quarters further ahead.
 
 **Accepted limitations.** Mixes come in fixed shares rather than any share. Where the limits
-cannot be kept from the reading now, or `cost` reads the input `pid.input` names, the plan is
+cannot be kept from the reading now, or `cost` reads the input `controls` names, the plan is
 worked out approximately - within about one step's price of the cheapest - and knows the
 devices' minimums only for its first step. A rule
 on the controlled reading whose answer changes back and forth within a narrow range of readings
@@ -1862,9 +1912,9 @@ database directly:
    how far the model is off the plant; one that is large, or keeps drifting one way, is the
    sign to refit.
 2. **`fit_control_model`**, offered where `controls.db` is set - where there is no usable model,
-   or `prediction_error` drifts, fit one from the recorded cycles. Its `parameters` go in the document's `parameters`, and its
+   or `prediction_error` drifts, fit one from the recorded cycles. Its `model` is the document's `model` section, and its
    `rungs` give each stage's measured rate and the level it suggests.
-3. **`save_control`**, offered with `controls.mcp_write` - write the parameters, or a changed
+3. **`save_control`**, offered with `controls.mcp_write` - write the model, or a changed
    ladder or limits. The control
    restarts on the new document; nothing is applied without it.
 4. **`query_history`** - on the `controls` source for `planned`, `setpoint`, `rule_setpoint` and
@@ -1909,10 +1959,120 @@ ability to change it.
 
 Add `controls.mcp_write` and three more appear: `save_control` (create or replace a document,
 validated before anything is written), `set_control_enabled` (turn one on or off without
-rewriting it) and `delete_control`. Each takes effect without restarting the service. With the
+changing anything else in it) and `delete_control`. Each takes effect without restarting the service. With the
 flag off, those three are not registered at all rather than present and refusing, and
 `get_control_schema` says so and names the setting - so an assistant can tell "this install
 has not enabled writing" from "this build cannot", and tell you which.
 
 With the subsystem switched off they are not registered at all, so a connected model does not
 see tools it cannot use.
+
+Updating from the 7.0 layout
+----------------------------
+
+7.1 grouped a document's keys by what they belong to. Three things moved: the controlled
+reading out of `pid`, the fitted model out of `parameters`, and the three settings saying when
+a control may act into `acting`. Nothing else changed, and nothing about what a control does.
+
+| 7.0 location | Now |
+| --- | --- |
+| `pid.input` | `controls` |
+| `parameters.model_constant` | `model.constant` |
+| `parameters.model_self` | `model.self` |
+| `parameters.model_noise` | `model.noise` |
+| `parameters.model_device_<device>` | `model.devices.<device>` |
+| `parameters.model_input_<input>` | `model.inputs.<input>` |
+| `active_period` | `acting.period` |
+| `enable_when` | `acting.when` |
+| `safe_state` | `acting.safe_state` |
+
+**A 7.0 document keeps working as it is.** Each moved key is read from its new location where it
+is there, and otherwise from its old one, and the control runs exactly as it did. A key found
+only at its old location is reported once each time the control starts, at WARNING, and by
+`--check-config`, naming both locations:
+
+```
+control 'room_heating': pid.input was read from where a 7.0 document put it; move it to controls
+```
+
+**A key at both locations takes the new one**, and the old is reported as ignored, so an edit
+made to the old copy is not lost without a word. Remove the old one.
+
+A rule that reads the model keeps working without being rewritten: `model_constant`,
+`model_device_heater` and the rest are still the names a rule reads the model by. A parameter of
+your own whose name merely starts with `model_`, such as `model_year`, stays a parameter.
+
+**What a control remembers starts afresh once, at the upgrade to 7.1.** Its integral, its plan's
+bias estimate and its plan report are matched against the document as it loads, and that changed
+shape with 7.1, so the integral starts again, the bias is re-learned, and the report says it does
+not match the document until the next planned cycle. A control with a `pid.starting_output`
+starts close to where it was anyway. After that,
+converting a document keeps them, since both layouts load the same, and an edit that kept them
+before still keeps them.
+
+### Converting a document
+
+**By hand**, move each key using the table, and the warnings stop. The same control before and
+after, every key not shown unchanged:
+
+```yaml
+# 7.0
+parameters:
+  dew_margin: 2
+  model_constant: 3.9
+  model_self: -0.79
+  model_device_heater1: 1.79
+  model_input_outside: 0.46
+pid:
+  input: inside
+  setpoint: dew + dew_margin
+  kp: 1
+  ki: 0.0002
+  kd: 0
+active_period:
+  from: "23:30"
+  to: "05:30"
+  end_state: unenergised
+enable_when: outside < 12
+safe_state: unenergised
+```
+
+```yaml
+# now
+controls: inside
+parameters:
+  dew_margin: 2
+acting:
+  period:
+    from: "23:30"
+    to: "05:30"
+    end_state: unenergised
+  when: outside < 12
+  safe_state: unenergised
+model:
+  constant: 3.9
+  self: -0.79
+  devices:
+    heater1: 1.79
+  inputs:
+    outside: 0.46
+pid:
+  setpoint: dew + dew_margin
+  kp: 1
+  ki: 0.0002
+  kd: 0
+```
+
+**Over MCP**, read the control with `get_control` and save it back unchanged with
+`save_control`. `get_control` returns the document as stored, with `warnings` naming each key
+still at its 7.0 location.
+
+**Any document saved over MCP is stored in the current layout**, whatever layout it was sent
+in, by `save_control` and by `set_control_enabled` alike: the stored file then differs from what
+was sent, its meaning does not, and the result's `warnings` lists each key that was moved. The
+keys are written in the order this guide describes them in. Nothing is lost by the rewrite:
+`save_control` already takes the document as parsed data and writes it back out, so a document
+saved over MCP never kept its comments. Nor does one enabled or disabled with
+`set_control_enabled`, which rewrites the whole file to change that one key: a hand-written
+document loses its comments the first time it is switched over MCP.
+

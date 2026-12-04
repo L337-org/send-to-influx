@@ -52,20 +52,15 @@ def heating(**changes):
     """
     document = {
         "timezone": "Europe/London",
-        "parameters": {
-            "floor": 8.0,
-            "model_constant": 0.0,
-            "model_self": -0.9,
-            "model_device_far": 1.2,
-            "model_device_near": 1.7,
-            "model_input_outside": 0.9,
-        },
+        "controls": "inside",
+        "parameters": {"floor": 8.0},
+        "model": {"constant": 0.0, "self": -0.9, "devices": {"far": 1.2, "near": 1.7}, "inputs": {"outside": 0.9}},
         "inputs": {
             "inside": {"source": "hue", "field": "temperature_room", "max_age": 300},
             "outside": {"source": "openmeteo", "field": "temperature_2m", "max_age": 10800},
             "time": {"source": "clock", "field": "minute_of_day"},
         },
-        "pid": {"input": "inside", "setpoint": "floor", "kp": 500.0, "ki": 0.1, "kd": 0.0},
+        "pid": {"setpoint": "floor", "kp": 500.0, "ki": 0.1, "kd": 0.0},
         "output": {
             "cycle_seconds": 300,
             "stages": [
@@ -142,7 +137,7 @@ def whole(options):
 
 BINDINGS = {"floor": 8.0, "inside": 9.0, "outside": 5.0, "time": 1200.0}
 
-#: The controlled reading these bindings give, ``pid.input`` being ``inside``.
+#: The controlled reading these bindings give, ``controls`` being ``inside``.
 READING = 9.0
 
 
@@ -343,7 +338,7 @@ class TestWhatTheDevicesAreCommittedTo:
 
 class TestTheGate:
     def test_steps_outside_the_active_period_offer_only_the_end_state(self):
-        document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "unenergised"})
+        document = heating(acting={"period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"}})
         outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
         for planned in outlook.plan.steps:
             local = datetime.datetime.fromtimestamp(planned.step.start, datetime.timezone.utc)
@@ -357,7 +352,7 @@ class TestTheGate:
         after the window it falls toward the outside's 5 degrees with nothing to stop it. The
         plan holds the floor through the night and raises the room before the window closes,
         rather than holding it high all night or letting it fall below the floor after."""
-        document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "unenergised"})
+        document = heating(acting={"period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"}})
         document["parameters"]["floor"] = 6.0
         document["plan"] = {"lower": "if(time >= 30 and time < 390, floor, 0)", "cost": "1"}
         outlook = Lookahead(document).outlook(READING, {**BINDINGS, "floor": 6.0}, NOW, outside_forecast(value=5.0))
@@ -372,7 +367,7 @@ class TestTheGate:
         assert ends[NOW + 10.5 * HOUR] < 6.0, "held at 06:30, a step past the rule's end"
 
     def test_an_end_state_left_on_is_costed(self):
-        document = heating(active_period={"from": "23:30", "to": "05:30", "end_state": "energised"})
+        document = heating(acting={"period": {"from": "23:30", "to": "05:30", "end_state": "energised"}})
         outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
         assert outlook.plan.steps[0].option.rung is None
         assert outlook.plan.steps[0].option.power == 2.5
@@ -381,7 +376,7 @@ class TestTheGate:
         """Outside the window the devices stay as the last step inside it set them, and the
         plan, knowing that, chooses what to leave them at: here enough heat to hold the floor
         through the stretch where it may not act."""
-        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document = heating(acting={"period": {"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"}})
         document["plan"] = {"lower": "floor", "cost": "1"}
         outlook = Lookahead(document).outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW, outside_forecast(value=5.0))
         steps, last = outlook.plan.steps, choosing(outlook)
@@ -394,7 +389,7 @@ class TestTheGate:
     def test_devices_that_switch_are_left_at_a_whole_rung_never_a_mix(self, floor):
         """A mix of two stages that switch a heater is time-shared within each cycle, so once the
         control stops acting the heater is on or off, never three quarters of the time."""
-        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document = heating(acting={"period": {"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"}})
         document["plan"] = {"lower": "floor", "cost": "1"}
         outlook = Lookahead(document).outlook(9.0, {**BINDINGS, "floor": floor}, NOW, outside_forecast(value=5.0))
         steps, last = outlook.plan.steps, choosing(outlook)
@@ -405,7 +400,7 @@ class TestTheGate:
     def test_the_level_to_leave_is_commanded_only_where_the_next_step_holds(self):
         """At 21:55 the cycle to 22:00 chooses for the stretch from 22:00, so its rung is commanded
         now; at 20:00 the next step is still one the control acts in."""
-        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document = heating(acting={"period": {"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"}})
         document["plan"] = {"lower": "floor", "cost": "1"}
         lookahead = Lookahead(document)
         bindings = {**BINDINGS, "floor": 6.0}
@@ -421,7 +416,7 @@ class TestTheGate:
         """Ending at 21:47, the period holds from the cycle at 21:47: the steps up to the boundary
         run a cycle each, so the gate is asked at each cycle and the cycle at 21:42 is the one
         that chooses, and commands its rung."""
-        document = heating(active_period={"from": "20:00", "to": "21:47", "end_state": "leave_unchanged"})
+        document = heating(acting={"period": {"from": "20:00", "to": "21:47", "end_state": "leave_unchanged"}})
         document["plan"] = {"lower": "floor", "cost": "1"}
         lookahead = Lookahead(document)
         bindings = {**BINDINGS, "floor": 6.0}
@@ -438,13 +433,15 @@ class TestTheGate:
     @pytest.mark.parametrize(
         "gate",
         [
-            {"active_period": {"from": "20:00", "to": "21:47", "end_state": "leave_unchanged"}},
+            {"acting": {"period": {"from": "20:00", "to": "21:47", "end_state": "leave_unchanged"}}},
             {
-                "active_period": {"from": "20:00", "to": "23:00", "end_state": "leave_unchanged"},
-                "enable_when": "time < 1307",
+                "acting": {
+                    "period": {"from": "20:00", "to": "23:00", "end_state": "leave_unchanged"},
+                    "when": "time < 1307",
+                },
             },
         ],
-        ids=["active-period", "clock-in-enable-when"],
+        ids=["active-period", "clock-in-acting-when"],
     )
     def test_a_window_on_the_clock_is_known_to_close(self, gate):
         """A window written as a rule on the clock closes when it says, as the period does: the
@@ -468,7 +465,7 @@ class TestTheGate:
         acts commands the rung the plan chose for the stretch the devices are then left in."""
         to = 21 * 60 + 30 + offset
         document = heating(
-            active_period={"from": "20:00", "to": f"{to // 60:02d}:{to % 60:02d}", "end_state": "leave_unchanged"}
+            acting={"period": {"from": "20:00", "to": f"{to // 60:02d}:{to % 60:02d}", "end_state": "leave_unchanged"}}
         )
         document["output"]["cycle_seconds"] = cycle
         document["plan"] = {"lower": "floor", "cost": "1"}
@@ -484,7 +481,7 @@ class TestTheGate:
         )
 
     def test_the_level_of_a_mix_lies_between_its_stages(self):
-        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document = heating(acting={"period": {"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"}})
         document["output"]["stages"][1]["level"] = 10
         document["output"]["stages"][2]["level"] = 30
         lookahead = Lookahead(document)
@@ -499,7 +496,7 @@ class TestTheGate:
         assert lookahead.level_to_leave(types.SimpleNamespace(plan=plan)) == pytest.approx(15.0)
 
     def test_devices_put_in_an_end_state_are_not_commanded_a_level(self):
-        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "unenergised"})
+        document = heating(acting={"period": {"from": "20:00", "to": "22:00", "end_state": "unenergised"}})
         document["plan"] = {"lower": "floor", "cost": "1"}
         lookahead = Lookahead(document)
         late = lookahead.outlook(9.0, {**BINDINGS, "floor": 6.0}, NOW + 105 * 60, outside_forecast(value=5.0))
@@ -508,7 +505,7 @@ class TestTheGate:
     def test_of_stages_sharing_a_level_only_the_one_a_level_reaches_can_be_left(self):
         """Far and near both at level 1: a level of 1 lands on the earliest declared, far, so near
         cannot be commanded and is not offered for the stretch."""
-        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document = heating(acting={"period": {"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"}})
         document["plan"] = {"lower": "floor", "cost": "1"}
         document["output"]["stages"] = [
             {"level": 0, "set": {"far": False, "near": False}},
@@ -552,7 +549,7 @@ class TestTheGate:
     def test_the_stage_left_is_the_one_commanded_where_a_cap_makes_its_level_the_top(self):
         """A cap of 1.5 makes level 1 the top of the capped ladder. The controller commands the
         level on that ladder, so the stage the plan chose must be the one it lands on there."""
-        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document = heating(acting={"period": {"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"}})
         document["plan"] = {"lower": "floor", "cost": "1"}
         document["output"]["max_level"] = "1.5"
         document["output"]["stages"] = [
@@ -571,8 +568,8 @@ class TestTheGate:
 
     def test_a_model_term_for_the_controlled_input_is_no_plan(self):
         document = heating()
-        document["parameters"]["model_input_inside"] = 0.1
-        with pytest.raises(PlanningError, match="model_input_inside is a term for the input pid.input names"):
+        document["model"]["inputs"]["inside"] = 0.1
+        with pytest.raises(PlanningError, match="model.inputs.inside is a term for the input controls names"):
             Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
 
     def test_a_horizon_shorter_than_a_step_is_no_plan(self):
@@ -586,7 +583,7 @@ class TestTheGate:
         """A driven device holds one interpolated value across the window, so a mix between two
         stages that differ only in it is a state the devices can be left in; one that switches
         a heater is not."""
-        document = heating(active_period={"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"})
+        document = heating(acting={"period": {"from": "20:00", "to": "22:00", "end_state": "leave_unchanged"}})
         document["plan"] = {"lower": "floor", "cost": "1"}
         document["devices"]["near"] = {
             "source": "hue",
@@ -621,26 +618,28 @@ class TestTheGate:
         assert options[0.75].power == pytest.approx(0.75 * far + 0.029)
 
     def test_devices_left_unchanged_by_a_gate_on_the_reading_cannot_be_planned(self):
-        document = heating(enable_when="inside < 25", safe_state="leave_unchanged")
+        document = heating(acting={"when": "inside < 25", "safe_state": "leave_unchanged"})
         with pytest.raises(PlanningError, match="left unchanged"):
             Lookahead(document).outlook(9.0, {**BINDINGS, "inside": 9.0}, NOW, outside_forecast())
 
     def test_devices_left_unchanged_by_also_when_on_the_reading_cannot_be_planned(self):
         document = heating(
-            active_period={"from": "20:00", "to": "22:00", "also_when": "inside < 5", "end_state": "leave_unchanged"}
+            acting={
+                "period": {"from": "20:00", "to": "22:00", "also_when": "inside < 5", "end_state": "leave_unchanged"}
+            }
         )
         with pytest.raises(PlanningError, match="left unchanged"):
             Lookahead(document).outlook(9.0, {**BINDINGS, "inside": 9.0}, NOW, outside_forecast())
 
-    def test_enable_when_is_read_with_each_steps_values(self):
-        document = heating(enable_when="outside < 10")
+    def test_acting_when_is_read_with_each_steps_values(self):
+        document = heating(acting={"when": "outside < 10"})
         forecasts = outside_forecast(value=lambda moment: 5.0 if moment < NOW + 6 * HOUR else 15.0)
         outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, forecasts)
         assert len(outlook.plan.steps[4].step.options) == ACTING
         assert len(outlook.plan.steps[30].step.options) == 1
 
-    def test_an_input_only_enable_when_reads_is_given_values_ahead(self):
-        document = heating(enable_when="door < 1")
+    def test_an_input_only_acting_when_reads_is_given_values_ahead(self):
+        document = heating(acting={"when": "door < 1"})
         document["inputs"]["door"] = {"source": "nuki", "field": "door_state", "fallback": 0}
         outlook = Lookahead(document).outlook(READING, {**BINDINGS, "door": 1.0}, NOW, outside_forecast())
         ahead = at(outlook, AHEAD)
@@ -649,7 +648,7 @@ class TestTheGate:
         assert len(outlook.plan.steps[ahead].step.options) == ACTING
 
     def test_an_input_only_also_when_reads_is_given_values_ahead(self):
-        document = heating(active_period={"from": "23:30", "to": "05:30", "also_when": "boost > 0"})
+        document = heating(acting={"period": {"from": "23:30", "to": "05:30", "also_when": "boost > 0"}})
         document["inputs"]["boost"] = {"source": "myenergi", "field": "che", "fallback": 0}
         outlook = Lookahead(document).outlook(READING, {**BINDINGS, "boost": 1.0}, NOW, outside_forecast())
         ahead = at(outlook, AHEAD)
@@ -728,7 +727,7 @@ class TestTheRungs:
         assert step.allowed(9.5, min(step.options, key=lambda option: option.rung))
 
     def test_a_gate_on_the_controlled_reading_closes_to_the_end_state_where_it_says_so(self):
-        document = heating(enable_when="inside < 9")
+        document = heating(acting={"when": "inside < 9"})
         outlook = Lookahead(document).outlook(8.0, {**BINDINGS, "inside": 8.0}, NOW, outside_forecast())
         step = outlook.plan.steps[at(outlook, AHEAD)].step
         left = [option for option in step.options if option.rung is None]
@@ -756,7 +755,7 @@ class TestTheRungs:
         }
         for stage, value in zip(document["output"]["stages"], (0, 50, 100)):
             stage["set"]["near"] = value
-        document["parameters"]["model_device_near"] = 0.01
+        document["model"]["devices"]["near"] = 0.01
         outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
         options = whole(outlook.plan.steps[0].step.options)
         assert [option.power for option in options] == pytest.approx([0.0, 1.02, 1.04])
@@ -781,9 +780,9 @@ class TestTheRungs:
 
 
 class TestWhenThereIsNoPlan:
-    def test_parameters_that_hold_no_model(self):
+    def test_a_model_without_its_own_term(self):
         document = heating()
-        del document["parameters"]["model_self"]
+        del document["model"]["self"]
         with pytest.raises(PlanningError, match="no usable model"):
             Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
 

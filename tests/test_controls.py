@@ -17,14 +17,19 @@ from toinflux.controls import (
     CONTROL_EXAMPLE,
     control_warnings,
     CONTROL_EXAMPLES,
+    CONTROL_KEY_ORDER,
     control_dir,
     control_path,
     control_writes_enabled,
     delete_control,
     list_controls,
     load_control,
+    load_control_moves,
+    load_stored_control,
     require_valid_control_name,
+    rule_constants,
     rule_names,
+    upgrade_layout,
     save_control,
     validate_control,
     validate_control_rules,
@@ -46,6 +51,21 @@ def a_valid_control():
         dict: a document that ``validate_control`` finds no fault with
     """
     return copy.deepcopy(CONTROL_EXAMPLE)
+
+
+def with_acting(document, **acting):
+    """Return a copy of a control document with these keys set in its ``acting`` section.
+
+    Args:
+        document (dict): the control document
+        **acting: keys for ``acting``, such as ``safe_state``
+
+    Returns:
+        dict: the changed copy
+    """
+    document = copy.deepcopy(document)
+    document["acting"] = {**document.get("acting", {}), **acting}
+    return document
 
 
 @pytest.fixture
@@ -247,7 +267,7 @@ class TestStructuralValidation:
     def test_every_problem_is_collected_rather_than_only_the_first(self):
         # An operator writing one of these by hand would otherwise fix a single typo per
         # run and come back four times.
-        document = a_valid_control() | {"enabled": "yes", "safe_state": "off", "timezone": "Mars/Olympus"}
+        document = with_acting(a_valid_control() | {"enabled": "yes", "timezone": "Mars/Olympus"}, safe_state="off")
         assert len(validate_control("conservatory", document)) >= 3
 
     def test_a_bogus_timezone_is_caught_at_load_not_at_a_dst_boundary(self):
@@ -255,7 +275,7 @@ class TestStructuralValidation:
         assert any("time zone" in error for error in validate_control("conservatory", document))
 
     def test_safe_state_must_be_one_of_the_two(self):
-        document = a_valid_control() | {"safe_state": "off"}
+        document = with_acting(a_valid_control(), safe_state="off")
         errors = validate_control("conservatory", document)
         assert any(all(state in error for state in BUILT_IN_SAFE_STATES) for error in errors)
 
@@ -284,26 +304,26 @@ class TestStructuralValidation:
         The runtime knew that and refused at startup; validation accepted the document and
         every MCP tool saved it, so the first sign was a control that would not run.
         """
-        document = self._driven_by("color_temp_k", 6500) | {"safe_state": "energised"}
+        document = with_acting(self._driven_by("color_temp_k", 6500), safe_state="energised")
         errors = validate_control("conservatory", document)
         assert any("color_temp_k" in error and "lamp" in error for error in errors), errors
 
     def test_energised_is_fine_where_the_parameter_is_a_percentage(self):
         """The other half, or the check above could be refusing every driven device."""
-        document = self._driven_by("brightness_pct", 100) | {"safe_state": "energised"}
+        document = with_acting(self._driven_by("brightness_pct", 100), safe_state="energised")
         assert validate_control("conservatory", document) == []
 
     def test_the_same_holds_for_an_end_state(self):
         """Two settings, one rule, and only one of them was being checked."""
         document = self._driven_by("color_temp_k", 6500)
-        document["active_period"] = {"from": "23:35", "to": "05:25", "end_state": "energised"}
+        document["acting"]["period"] = {"from": "23:35", "to": "05:25", "end_state": "energised"}
         errors = validate_control("conservatory", document)
         assert any("color_temp_k" in error for error in errors), errors
 
     def test_a_percentage_past_its_own_top_is_refused(self):
         """The bound a name settles: `brightness_pct` runs 0 to 100 wherever it is
         implemented, so 150 is a typo that can be caught while the caller can still fix it."""
-        document = self._driven_by("brightness_pct", 100) | {"safe_state": 150}
+        document = with_acting(self._driven_by("brightness_pct", 100), safe_state=150)
         errors = validate_control("conservatory", document)
         assert any("tops out" in error and "lamp" in error for error in errors), errors
 
@@ -311,14 +331,14 @@ class TestStructuralValidation:
         """The other half of the split, and the reason it is not just a number check: a
         colour temperature's range is a property of the bulb, so validation cannot know it and
         the far end clamps instead."""
-        document = self._driven_by("color_temp_k", 6500) | {"safe_state": 2700}
+        document = with_acting(self._driven_by("color_temp_k", 6500), safe_state=2700)
         assert validate_control("conservatory", document) == []
 
     def test_a_value_that_is_wrong_twice_over_is_only_reported_once(self):
         """The runtime is asked only about states already known to be usable, or a negative
         number would be named once as out of range and again as something no device can be
         put into, in two different wordings."""
-        document = self._driven_by("color_temp_k", 6500) | {"safe_state": -1}
+        document = with_acting(self._driven_by("color_temp_k", 6500), safe_state=-1)
         assert len(validate_control("conservatory", document)) == 1
 
     def test_a_non_numeric_parameter_is_reported(self):
@@ -423,13 +443,13 @@ class TestActivePeriod:
     @pytest.mark.parametrize("value", ["25:00", "7:30", "0730", "half past", "23:60", ""])
     def test_a_malformed_time_is_refused(self, value):
         document = a_valid_control()
-        document["active_period"]["from"] = value
-        assert any("active_period.from" in error for error in validate_control("conservatory", document))
+        document["acting"]["period"]["from"] = value
+        assert any("acting.period.from" in error for error in validate_control("conservatory", document))
 
     def test_an_unknown_end_state_is_refused(self):
         document = a_valid_control()
-        document["active_period"]["end_state"] = "dim"
-        assert any("active_period.end_state" in error for error in validate_control("conservatory", document))
+        document["acting"]["period"]["end_state"] = "dim"
+        assert any("acting.period.end_state" in error for error in validate_control("conservatory", document))
 
 
 class TestARequiredSectionWithNothingUnderIt:
@@ -470,9 +490,9 @@ class TestValidatingTheRules:
         "slot,put",
         [
             pytest.param("pid.setpoint", lambda d, v: d["pid"].__setitem__("setpoint", v), id="setpoint"),
-            pytest.param("pid.input", lambda d, v: d["pid"].__setitem__("input", v), id="input"),
+            pytest.param("controls", lambda d, v: d.__setitem__("controls", v), id="controls"),
             pytest.param("output.max_level", lambda d, v: d["output"].__setitem__("max_level", v), id="max-level"),
-            pytest.param("enable_when", lambda d, v: d.__setitem__("enable_when", v), id="enable-when"),
+            pytest.param("acting.when", lambda d, v: d["acting"].__setitem__("when", v), id="acting-when"),
         ],
     )
     def test_every_slot_the_runtime_parses_is_checked(self, slot, put):
@@ -483,16 +503,16 @@ class TestValidatingTheRules:
 
     def test_a_name_nothing_declares_is_reported_with_what_is_declared(self):
         """The fault this found on its first run, in this file's own fixture and in the
-        design note's worked example: an `enable_when` reading a name no input declares."""
+        design note's worked example: an `acting.when` reading a name no input declares."""
         document = a_valid_control()
-        document["enable_when"] = "nosuchreading < 15"
+        document["acting"]["when"] = "nosuchreading < 15"
         (error,) = validate_control_rules(document)
-        assert "nosuchreading" in error and "enable_when" in error
+        assert "nosuchreading" in error and "acting.when" in error
 
     def test_an_absent_optional_slot_is_not_a_problem(self):
         document = a_valid_control()
         del document["output"]["max_level"]
-        del document["enable_when"]
+        del document["acting"]["when"]
         assert validate_control_rules(document) == []
 
     def test_a_slot_that_is_not_text_is_left_to_the_structural_check(self):
@@ -533,10 +553,10 @@ class TestValidatingTheRules:
     def test_the_wrapper_reports_both_halves_at_once(self):
         document = a_valid_control()
         document["enabled"] = "yes"
-        document["enable_when"] = "nosuchreading < 15"
+        document["acting"]["when"] = "nosuchreading < 15"
         errors = validate_control("conservatory", document)
         assert any("enabled" in error for error in errors)
-        assert any("enable_when" in error for error in errors)
+        assert any("acting.when" in error for error in errors)
 
     def test_the_names_a_rule_may_use_are_the_inputs_then_the_parameters(self):
         """Shared with the controller and the gate, which both used to build it themselves.
@@ -619,11 +639,11 @@ class TestValidatingTheSources:
     def test_the_wrapper_runs_all_three_halves(self):
         document = a_valid_control()
         document["enabled"] = "yes"
-        document["enable_when"] = "nosuchreading < 15"
+        document["acting"]["when"] = "nosuchreading < 15"
         document["devices"]["heater_far"]["source"] = "speedtest"
         errors = validate_control("conservatory", document)
         assert any("enabled" in error for error in errors)
-        assert any("enable_when" in error for error in errors)
+        assert any("acting.when" in error for error in errors)
         assert any("cannot switch a device" in error for error in errors)
 
 
@@ -666,7 +686,7 @@ class TestValidatingTheWholeStore:
 
     def test_a_control_naming_an_undeclared_input_fails_the_check(self, state_dir):
         document = a_valid_control()
-        document["enable_when"] = "nosuchreading < 15"
+        document["acting"]["when"] = "nosuchreading < 15"
         save_control("conservatory", document)
         with pytest.raises(ConfigError) as exc:
             validate_stored_controls()
@@ -1116,7 +1136,9 @@ class TestAMisspeltKeyInANestedSection:
             pytest.param("pid", lambda d: d["pid"].update({"kp_typo": 3.0}), id="pid"),
             pytest.param("output", lambda d: d["output"].update({"cycle_secconds": 60}), id="output"),
             pytest.param("stages[0]", lambda d: d["output"]["stages"][0].update({"levle": 0}), id="stage"),
-            pytest.param("active_period", lambda d: d["active_period"].update({"form": "01:00"}), id="active-period"),
+            pytest.param(
+                "acting.period", lambda d: d["acting"]["period"].update({"form": "01:00"}), id="acting-period"
+            ),
         ],
     )
     def test_it_is_refused_and_named(self, place, mutate):
@@ -1493,7 +1515,7 @@ class TestTheExamplesGainsMatchTheirOwnLadders:
         error = self._full_output_error(document)
         bindings = {name: 0.0 for name in rule_names(document)}
         setpoint = controller._setpoint_rule.evaluate(bindings)
-        bindings[document["pid"]["input"]] = setpoint - error / 2
+        bindings[document["controls"]] = setpoint - error / 2
         plan = controller.step(bindings, dt=document["output"]["cycle_seconds"])
         cycle = document["output"]["cycle_seconds"]
         top = max(stage["level"] for stage in document["output"]["stages"])
@@ -1533,7 +1555,8 @@ class TestAControlThatActsFasterThanItCanSee:
             dict: the control document
         """
         return {
-            "pid": {"input": feedback, "setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0},
+            "controls": feedback,
+            "pid": {"setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0},
             "parameters": {"target": 1000},
             "inputs": {
                 "lux": {"source": "hue", "field": "L", "max_age": max_age},
@@ -1567,9 +1590,9 @@ class TestAControlThatActsFasterThanItCanSee:
         assert document["inputs"]["outside"]["max_age"] == 3600
         assert control_warnings(document, {}) == []
 
-    def test_a_document_with_no_pid_input_says_nothing(self):
+    def test_a_document_with_no_controlled_reading_says_nothing(self):
         document = self._document(300)
-        document["pid"].pop("input")
+        document.pop("controls")
         assert control_warnings(document, {}) == []
 
     def test_an_unusable_max_age_is_left_to_validation(self):
@@ -1583,7 +1606,7 @@ class TestAControlThatActsFasterThanItCanSee:
         as no warning, and naming this test after that would have hidden it."""
         document = a_valid_control()
         document["output"]["cycle_seconds"] = 60
-        document["inputs"][document["pid"]["input"]]["max_age"] = 900
+        document["inputs"][document["controls"]]["max_age"] = 900
         state_directory.write_control(document, name="conservatory")
         notes = validate_stored_controls(state_directory.settings_file, state_directory.settings)
         assert notes and "conservatory" in notes[0]
@@ -1608,9 +1631,9 @@ class TestAnUnquotedClockTime:
     )
     def test_the_error_names_the_cause(self, text, number, shown):
         document = a_valid_control()
-        document["active_period"] = yaml.safe_load(f"from: {text}\nto: '05:25'\nend_state: unenergised")
-        assert document["active_period"]["from"] == number, "YAML did not mangle it; the premise is wrong"
-        errors = [e for e in validate_control("conservatory", document) if "active_period.from" in e]
+        document["acting"]["period"] = yaml.safe_load(f"from: {text}\nto: '05:25'\nend_state: unenergised")
+        assert document["acting"]["period"]["from"] == number, "YAML did not mangle it; the premise is wrong"
+        errors = [e for e in validate_control("conservatory", document) if "acting.period.from" in e]
         assert errors and "sexagesimal" in errors[0]
         assert shown in errors[0], "it must show the time the author meant, not only the number"
 
@@ -1618,15 +1641,15 @@ class TestAnUnquotedClockTime:
         """Which is exactly why the shipped examples look inconsistently quoted."""
         assert yaml.safe_load("t: 05:25")["t"] == "05:25"
         document = a_valid_control()
-        document["active_period"] = yaml.safe_load("from: '23:35'\nto: 05:25\nend_state: unenergised")
-        assert [e for e in validate_control("conservatory", document) if "active_period" in e] == []
+        document["acting"]["period"] = yaml.safe_load("from: '23:35'\nto: 05:25\nend_state: unenergised")
+        assert [e for e in validate_control("conservatory", document) if "acting.period" in e] == []
 
     def test_a_number_that_is_not_a_plausible_time_gets_no_hint(self):
         """1500 is 25:00, which nobody wrote by accident. Explaining sexagesimal there would
         be a guess dressed as a diagnosis."""
         document = a_valid_control()
-        document["active_period"] = {"from": 1500, "to": "05:25", "end_state": "unenergised"}
-        errors = [e for e in validate_control("conservatory", document) if "active_period.from" in e]
+        document["acting"]["period"] = {"from": 1500, "to": "05:25", "end_state": "unenergised"}
+        errors = [e for e in validate_control("conservatory", document) if "acting.period.from" in e]
         assert errors and "sexagesimal" not in errors[0]
 
     def test_the_documented_examples_quote_every_boundary(self):
@@ -1673,18 +1696,19 @@ class TestStartingOutputAndTheSetpointName:
             for error in errors
         ), errors
 
-    def test_enable_when_may_not_and_says_why(self):
+    def test_acting_when_may_not_and_says_why(self):
         document = a_valid_control()
-        document["enable_when"] = "inside < setpoint"
+        document["acting"]["when"] = "inside < setpoint"
         errors = validate_control("conservatory", document)
         assert any(
-            error.startswith("enable_when:") and "only pid.starting_output can read" in error for error in errors
+            error.startswith("acting.when:") and "only pid.starting_output can read" in error for error in errors
         ), errors
 
-    def test_the_input_may_not_and_is_given_its_own_reason(self):
-        errors = validate_control("conservatory", self._with(input="setpoint - inside"))
+    def test_the_controlled_reading_may_not_and_is_given_its_own_reason(self):
+        document = a_valid_control() | {"controls": "setpoint - inside"}
+        errors = validate_control("conservatory", document)
         assert any(
-            error.startswith("pid.input:") and "function of the setpoint rather than a measurement" in error
+            error.startswith("controls:") and "function of the setpoint rather than a measurement" in error
             for error in errors
         ), errors
 
@@ -1705,9 +1729,9 @@ class TestStartingOutputAndTheSetpointName:
 
     def test_a_different_fault_keeps_the_parser_s_own_message(self):
         document = a_valid_control()
-        document["enable_when"] = "nonsense < setpoint"
+        document["acting"]["when"] = "nonsense < setpoint"
         errors = validate_control("conservatory", document)
-        assert any(error.startswith("enable_when:") and "nonsense" in error for error in errors), errors
+        assert any(error.startswith("acting.when:") and "nonsense" in error for error in errors), errors
 
     @pytest.mark.parametrize("section", ["parameters", "inputs"])
     def test_the_name_is_reserved(self, section):
@@ -1735,7 +1759,7 @@ class TestAForecastInput:
     def _with(source, field):
         document = a_valid_control()
         document["inputs"]["ahead"] = {"source": source, "field": field, "max_age": 3600}
-        document["enable_when"] = "outside < 15 and ahead < 10"
+        document["acting"]["when"] = "outside < 15 and ahead < 10"
         return document
 
     def test_a_collected_forecast_is_accepted(self):
@@ -1787,7 +1811,7 @@ class TestTheClockInput:
     def _with_clock(**spec):
         document = a_valid_control()
         document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day", **spec}
-        document["enable_when"] = "outside < 15 and (time >= 23*60 + 30 or time < 5*60 + 30)"
+        document["acting"]["when"] = "outside < 15 and (time >= 23*60 + 30 or time < 5*60 + 30)"
         return document
 
     def test_both_fields_are_accepted_with_no_settings_for_it(self):
@@ -1853,7 +1877,7 @@ class TestADifferenceInput:
     def test_the_clock_refuses_it(self):
         document = a_valid_control()
         document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day", "difference": True}
-        document["enable_when"] = "outside < 15 and time > 0"
+        document["acting"]["when"] = "outside < 15 and time > 0"
         (error,) = validate_control("conservatory", document)
         assert "'difference'" in error and "cannot apply" in error
 
@@ -1878,23 +1902,23 @@ class TestAFallbackInput:
         """Steering on a guessed measurement of the thing being controlled is worse than
         stopping - however the rule reads it."""
         document = a_valid_control()
-        document["pid"]["input"] = rule
+        document["controls"] = rule
         document["inputs"]["inside"]["fallback"] = 18
         errors = validate_control("conservatory", document)
-        assert any("inputs['inside']" in e and "pid.input reads it" in e for e in errors), errors
+        assert any("inputs['inside']" in e and "controls reads it" in e for e in errors), errors
 
     def test_only_the_inputs_pid_input_reads_are_refused(self):
         document = a_valid_control()
-        document["pid"]["input"] = "max(inside, dew)"
+        document["controls"] = "max(inside, dew)"
         document["inputs"]["dew"]["fallback"] = 0
         document["inputs"]["outside"]["fallback"] = 0
         errors = validate_control("conservatory", document)
-        assert [e for e in errors if "pid.input reads it" in e] == [errors[0]] and "inputs['dew']" in errors[0], errors
+        assert [e for e in errors if "controls reads it" in e] == [errors[0]] and "inputs['dew']" in errors[0], errors
 
     def test_the_clock_refuses_it(self):
         document = a_valid_control()
         document["inputs"]["time"] = {"source": "clock", "field": "minute_of_day", "fallback": 0}
-        document["enable_when"] = "outside < 15 and time > 0"
+        document["acting"]["when"] = "outside < 15 and time > 0"
         (error,) = validate_control("conservatory", document)
         assert "'fallback'" in error and "cannot apply" in error
 
@@ -1922,7 +1946,7 @@ def a_planning_control(**plan):
     document["inputs"]["minute_of_day"] = {"source": "clock", "field": "minute_of_day"}
     # The cap reads it, and the plan applies the cap ahead; no forecast of it is collected here.
     document["inputs"]["grid_co2"]["fallback"] = 300
-    document["parameters"].update({"model_constant": 0.0, "model_self": -1.0, "model_device_heater_far": 1.0})
+    document["model"] = {"constant": 0.0, "self": -1.0, "devices": {"heater_far": 1.0}}
     for spec in document["devices"].values():
         spec["power"] = 0.75
     return document
@@ -1982,8 +2006,6 @@ class TestThePlanSection:
         never raises, whatever the key and whether a plan is there to be checked too."""
         template = a_planning_control() if planning else a_valid_control()
         for key in template:
-            if key == "safe_state" and value == 5:
-                continue  # a number is a safe state: 5% for a dimmer, on for a switch
             document = copy.deepcopy(template)
             document[key] = value
             assert validate_control(template["name"], document), f"{key}={value!r} passed validation"
@@ -1991,7 +2013,7 @@ class TestThePlanSection:
     @pytest.mark.parametrize(
         "key, value, planning",
         [
-            ("active_period", "nightly", True),
+            ("acting", "nightly", True),
             ("output", ["x"], True),
             ("pid", "inside", False),
             ("output", ["x"], False),
@@ -2017,9 +2039,9 @@ class TestThePlanSection:
     def test_a_model_term_for_the_controlled_input(self):
         """The plan predicts that input, so it has no future value for the term to read."""
         document = a_planning_control()
-        document["parameters"]["model_input_inside"] = 0.1
+        document["model"]["inputs"] = {"inside": 0.1}
         errors = validate_control_structure("c", document)
-        assert any(error.startswith("parameters.model_input_inside: ") for error in errors), errors
+        assert any(error.startswith("model.inputs.inside: ") for error in errors), errors
 
     def test_an_unknown_key(self):
         document = a_planning_control(horizon=6)
@@ -2041,28 +2063,28 @@ class TestThePlanSection:
 
     def test_devices_left_unchanged_with_no_window_or_gate_can_be_planned(self):
         """Such a control always acts, so the plan never meets a step it may not act in, and
-        safe_state governs only startup, failure and shutdown."""
+        its safe state governs only startup, failure and shutdown."""
         document = a_planning_control()
-        del document["active_period"], document["enable_when"]
-        document["safe_state"] = "leave_unchanged"
+        del document["acting"]["period"], document["acting"]["when"]
+        document["acting"]["safe_state"] = "leave_unchanged"
         assert not any("left unchanged" in error for error in validate_control_structure("c", document))
 
     def test_devices_left_unchanged_by_a_window_can_be_planned(self):
         """The plan chooses what to leave them at, knowing the window's steps in advance."""
         document = a_planning_control()
-        document["active_period"]["end_state"] = "leave_unchanged"
+        document["acting"]["period"]["end_state"] = "leave_unchanged"
         assert not any("left unchanged" in error for error in validate_control_structure("c", document))
 
     def test_devices_left_unchanged_by_a_gate_on_the_reading_cannot_be_planned(self):
         document = a_planning_control()
-        document["active_period"]["end_state"] = "leave_unchanged"
-        document["enable_when"] = "inside < 25"
+        document["acting"]["period"]["end_state"] = "leave_unchanged"
+        document["acting"]["when"] = "inside < 25"
         assert any("left unchanged" in error for error in validate_control_structure("c", document))
 
     def test_devices_left_unchanged_by_also_when_on_the_reading_cannot_be_planned(self):
         document = a_planning_control()
-        document["active_period"]["end_state"] = "leave_unchanged"
-        document["active_period"]["also_when"] = "inside < 5"
+        document["acting"]["period"]["end_state"] = "leave_unchanged"
+        document["acting"]["period"]["also_when"] = "inside < 5"
         assert any("left unchanged" in error for error in validate_control_structure("c", document))
 
 
@@ -2070,21 +2092,21 @@ class TestRulesOnTheReading:
     def test_a_limit_that_reads_the_controlled_input_is_refused(self):
         document = a_planning_control(upper="inside + 1")
         errors = validate_control_rules(document)
-        assert any(error.startswith("plan.upper: reads 'inside', which pid.input reads") for error in errors)
+        assert any(error.startswith("plan.upper: reads 'inside', which controls reads") for error in errors)
 
     def test_a_gate_cap_or_cost_on_the_controlled_input_is_accepted(self):
         document = a_planning_control(cost="inside")
-        document["enable_when"] = "inside < 25"
+        document["acting"]["when"] = "inside < 25"
         document["output"]["max_level"] = "if(inside > 20, 0, 1500)"
         assert validate_control_rules(document) == []
 
     def test_where_pid_input_combines_inputs_no_rule_ahead_may_read_one(self):
         document = a_planning_control()
         document["inputs"]["inside_two"] = {"source": "hue", "field": "temperature_two", "instance": "bridge1"}
-        document["pid"]["input"] = "(inside + inside_two) / 2"
-        document["enable_when"] = "inside < 25"
+        document["controls"] = "(inside + inside_two) / 2"
+        document["acting"]["when"] = "inside < 25"
         errors = validate_control_rules(document)
-        assert any(error.startswith("enable_when: reads 'inside', which pid.input combines") for error in errors)
+        assert any(error.startswith("acting.when: reads 'inside', which controls combines") for error in errors)
 
 
 class TestPower:
@@ -2140,7 +2162,7 @@ class TestPower:
         document["devices"]["heater_near"].update(parameter="brightness_pct", power={10: 0.01, 100: 0.04})
         for stage, value in zip(document["output"]["stages"], (10, 10, 100)):
             stage["set"]["heater_near"] = value
-        document["active_period"]["end_state"] = 10
+        document["acting"]["period"]["end_state"] = 10
         assert not any("power" in error for error in validate_control_structure("c", document))
 
     def test_changing_it_keeps_what_the_device_has_done(self):
@@ -2160,14 +2182,14 @@ class TestWhatAPlanReadsAhead:
         settings = {**FORECASTING, "openmeteo": {"latitude": 1, "longitude": 1}}
         errors = validate_control_sources(a_planning_control(horizon_hours=12), settings)
         assert any("inputs['dew']: the plan reads it at future steps" in error for error in errors)
-        assert any("inputs['outside']" in error for error in errors), "enable_when reads it ahead"
+        assert any("inputs['outside']" in error for error in errors), "acting.when reads it ahead"
         assert any("openmeteo.forecast_hours" in error for error in errors), "it can forecast, so say how"
 
     def test_one_from_a_source_with_no_forecasts_is_not_sent_to_look_for_them(self):
         """A charging signal read by the gate: the only answer is a fallback."""
         document = a_planning_control()
         document["inputs"]["charging"] = {"source": "zappi", "field": "che", "difference": True}
-        document["enable_when"] = f"({document['enable_when']}) or charging > 0"
+        document["acting"]["when"] = f"({document['acting']['when']}) or charging > 0"
         settings = {**FORECASTING, "zappi": {}}
         errors = validate_control_sources(document, settings)
         (error,) = [error for error in errors if "inputs['charging']: the plan reads it" in error]
@@ -2231,7 +2253,7 @@ class TestWhatAPlanReadsAhead:
         """The plan predicts it. A gate on it is worked out at the reading predicted, so a
         control with one can be saved: before, it was asked for a fallback the loop refuses."""
         document = a_planning_control()
-        document["enable_when"] = "inside < 25"
+        document["acting"]["when"] = "inside < 25"
         errors = validate_control("conservatory", document, FORECASTING)
         assert not any("inputs['inside']" in error and ("plan" in error or "fallback" in error) for error in errors)
 
@@ -2239,8 +2261,8 @@ class TestWhatAPlanReadsAhead:
 class TestWhatIsSaidAboutAPlan:
     def test_a_plan_with_no_model_yet(self):
         document = a_planning_control()
-        del document["parameters"]["model_self"]
-        assert any("hold no model" in warning for warning in control_warnings(document))
+        del document["model"]["self"]
+        assert any("there is no model" in warning for warning in control_warnings(document))
 
     def test_a_limit_that_applies_where_the_control_can_never_act(self):
         document = a_planning_control(lower="dew + 3")
@@ -2251,7 +2273,7 @@ class TestWhatIsSaidAboutAPlan:
 
     def test_a_window_that_can_widen_is_not_warned_about(self):
         document = a_planning_control(lower="dew + 3")
-        document["active_period"]["also_when"] = "outside < -5"
+        document["acting"]["period"]["also_when"] = "outside < -5"
         assert not any(warning.startswith("plan.lower") for warning in control_warnings(document))
 
 
@@ -2336,3 +2358,240 @@ class TestASideMeasurementInput:
             e.endswith("source 'octopus_planned_dispatch_revisions' is not one this build collects from")
             for e in errors
         ), errors
+
+
+#: The 7.0 layout of the shipped example with a model, every moved key at its old location.
+SEVEN_ZERO = {
+    "name": "overnight_heater",
+    "enabled": True,
+    "timezone": "Europe/London",
+    "parameters": {
+        "floor": 8.0,
+        "model_constant": 0.0,
+        "model_self": -0.9,
+        "model_noise": 0.004,
+        "model_device_heater": 1.2,
+        "model_input_outside": 0.9,
+    },
+    "inputs": copy.deepcopy(CONTROL_EXAMPLES["with_a_plan"]["document"]["inputs"]),
+    "pid": {"input": "inside", "setpoint": "floor", "kp": 500.0, "ki": 0.1, "kd": 0.0},
+    "output": copy.deepcopy(CONTROL_EXAMPLES["with_a_plan"]["document"]["output"]),
+    "devices": copy.deepcopy(CONTROL_EXAMPLES["with_a_plan"]["document"]["devices"]),
+    "enable_when": "outside < 12",
+    "safe_state": "unenergised",
+    "active_period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"},
+    "plan": copy.deepcopy(CONTROL_EXAMPLES["with_a_plan"]["document"]["plan"]),
+}
+
+
+class TestTheSevenZeroLayout:
+    """A 7.0 document keeps working: each moved key is read from its new location where it is
+    there, and otherwise from its old one, and the move is reported."""
+
+    def test_it_is_converted_to_the_current_layout_in_the_documented_order(self):
+        current, _moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))
+        assert current == {
+            "name": "overnight_heater",
+            "enabled": True,
+            "timezone": "Europe/London",
+            "controls": "inside",
+            "inputs": SEVEN_ZERO["inputs"],
+            "parameters": {"floor": 8.0},
+            "devices": SEVEN_ZERO["devices"],
+            "output": SEVEN_ZERO["output"],
+            "acting": {
+                "period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"},
+                "when": "outside < 12",
+                "safe_state": "unenergised",
+            },
+            "model": {
+                "constant": 0.0,
+                "self": -0.9,
+                "noise": 0.004,
+                "devices": {"heater": 1.2},
+                "inputs": {"outside": 0.9},
+            },
+            "plan": SEVEN_ZERO["plan"],
+            "pid": {"setpoint": "floor", "kp": 500.0, "ki": 0.1, "kd": 0.0},
+        }
+        assert list(current) == [
+            "name",
+            "enabled",
+            "timezone",
+            "controls",
+            "inputs",
+            "parameters",
+            "devices",
+            "output",
+            "acting",
+            "model",
+            "plan",
+            "pid",
+        ]
+        assert list(current["acting"]) == ["period", "when", "safe_state"]
+        assert list(current["model"]) == ["constant", "self", "noise", "devices", "inputs"]
+
+    def test_each_moved_key_is_named_with_both_locations(self):
+        _current, moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))
+        assert sorted((move.old, move.new) for move in moves) == sorted(
+            [
+                ("pid.input", "controls"),
+                ("parameters.model_constant", "model.constant"),
+                ("parameters.model_self", "model.self"),
+                ("parameters.model_noise", "model.noise"),
+                ("parameters.model_device_heater", "model.devices.heater"),
+                ("parameters.model_input_outside", "model.inputs.outside"),
+                ("active_period", "acting.period"),
+                ("enable_when", "acting.when"),
+                ("safe_state", "acting.safe_state"),
+            ]
+        )
+        assert not any(move.ignored for move in moves)
+        line = next(move for move in moves if move.old == "pid.input").at_load()
+        assert "pid.input" in line and "controls" in line and "7.0" in line
+
+    def test_the_document_given_is_not_changed(self):
+        given = copy.deepcopy(SEVEN_ZERO)
+        upgrade_layout(given)
+        assert given == SEVEN_ZERO
+
+    def test_a_current_document_comes_back_as_it_was(self):
+        document = a_valid_control()
+        current, moves = upgrade_layout(document)
+        assert current is document and moves == []
+
+    def test_the_converted_document_is_valid(self):
+        current, _moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))
+        assert validate_control("overnight_heater", current) == []
+
+    def test_a_key_at_both_locations_takes_the_new_one_and_says_the_old_is_ignored(self):
+        document = copy.deepcopy(SEVEN_ZERO) | {"controls": "outside", "acting": {"when": "outside < 5"}}
+        document["model"] = {"self": -0.5}
+        current, moves = upgrade_layout(document)
+        assert current["controls"] == "outside"
+        assert current["acting"]["when"] == "outside < 5"
+        assert current["model"]["self"] == -0.5
+        ignored = {move.old: move for move in moves if move.ignored}
+        assert set(ignored) == {"pid.input", "enable_when", "parameters.model_self"}
+        assert "enable_when" not in current and "input" not in current["pid"]
+        assert (
+            ignored["enable_when"].at_load()
+            == "enable_when is ignored because acting.when is also set; remove enable_when"
+        )
+        assert "acting.when is the one in force" in ignored["enable_when"].on_save()
+
+    def test_a_parameter_of_the_user_s_own_stays_a_parameter(self):
+        document = copy.deepcopy(SEVEN_ZERO)
+        document["parameters"]["model_year"] = 2024.0
+        current, _moves = upgrade_layout(document)
+        assert current["parameters"] == {"floor": 8.0, "model_year": 2024.0}
+
+    def test_parameters_emptied_by_the_move_are_not_written(self):
+        document = copy.deepcopy(SEVEN_ZERO)
+        document["parameters"] = {"model_constant": 0.0, "model_self": -0.9}
+        document["plan"]["lower"] = "8"
+        document["pid"]["setpoint"] = "8"
+        current, _moves = upgrade_layout(document)
+        assert "parameters" not in current
+
+    @pytest.mark.parametrize(
+        "value", ["x", ["x"], 5, [], "", 0, False], ids=["string", "list", "number", "[]", "''", "0", "false"]
+    )
+    def test_a_container_of_the_wrong_shape_is_left_for_validation(self, value):
+        """A key whose new container is not a mapping stays where it is, and validation names
+        the container rather than the conversion crashing."""
+        document = copy.deepcopy(SEVEN_ZERO) | {"acting": value, "model": value}
+        current, _moves = upgrade_layout(document)
+        assert current["acting"] == value and "enable_when" in current
+        errors = validate_control_structure("overnight_heater", current)
+        assert any(error.startswith("acting: must be a mapping") for error in errors), errors
+        assert any(error.startswith("model: must be a mapping") for error in errors), errors
+
+    @pytest.mark.parametrize("section", ["model", "acting"])
+    def test_a_section_with_nothing_under_it_takes_what_moves_into_it(self, section):
+        """`model:` with nothing indented under it is no model, not a reason to leave the terms
+        in `parameters`, where nothing reads them and the control would never plan."""
+        document = copy.deepcopy(SEVEN_ZERO) | {section: None}
+        current, moves = upgrade_layout(document)
+        assert current["model"]["constant"] == 0.0 and current["parameters"] == {"floor": 8.0}
+        assert current["acting"]["when"] == "outside < 12" and "enable_when" not in current
+        assert len(moves) == 9
+        assert validate_control("overnight_heater", current) == []
+
+    def test_a_model_of_the_wrong_shape_is_named_once_not_by_every_rule_reading_it(self):
+        current, _moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))
+        current["model"] = "x"
+        current["pid"]["starting_output"] = "model_constant"
+        errors = validate_control("overnight_heater", current)
+        assert any(error.startswith("model: must be a mapping") for error in errors), errors
+        assert not any("model_constant" in error for error in errors), errors
+
+    @pytest.mark.parametrize("name", sorted(CONTROL_EXAMPLES))
+    def test_the_shipped_examples_are_written_in_the_documented_order(self, name):
+        """The order a converted document is written in, and the one CONTROLS.md explains."""
+        document = CONTROL_EXAMPLES[name]["document"]
+        assert list(document) == sorted(document, key=CONTROL_KEY_ORDER.index)
+        assert upgrade_layout(document) == (document, [])
+
+    def test_a_rule_still_reads_the_model_by_its_old_name(self):
+        current, _moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))
+        current["pid"]["starting_output"] = "-model_constant / model_device_heater"
+        assert validate_control("overnight_heater", current) == []
+        assert rule_constants(current)["model_device_heater"] == 1.2
+        assert "model_input_outside" in rule_names(current)
+
+    def test_an_input_named_as_the_model_is_read_is_refused(self):
+        current, _moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))
+        current["inputs"]["model_constant"] = {"source": "openmeteo", "field": "temperature_2m"}
+        errors = validate_control_structure("overnight_heater", current)
+        assert any("'model_constant' is also the name a rule reads the model by" in error for error in errors), errors
+
+    def test_a_model_term_for_a_device_that_is_gone_is_a_warning_not_a_refusal(self):
+        """In 7.0 it was a parameter that did nothing, and the move must not stop the control."""
+        document = copy.deepcopy(SEVEN_ZERO)
+        document["parameters"]["model_device_removed"] = 0.3
+        current, _moves = upgrade_layout(document)
+        assert validate_control("overnight_heater", current) == []
+        assert any(
+            warning.startswith("model.devices: 'removed' names no entry") for warning in control_warnings(current)
+        )
+
+    @pytest.mark.parametrize("value", ["fast", True, None])
+    def test_a_model_number_that_is_not_one_is_refused(self, value):
+        current, _moves = upgrade_layout(copy.deepcopy(SEVEN_ZERO))
+        current["model"]["devices"]["heater"] = value
+        errors = validate_control_structure("overnight_heater", current)
+        assert any(error.startswith("model.devices['heater']: must be a number") for error in errors), errors
+
+
+class TestAStoredSevenZeroDocument:
+    def _store(self, state_dir):
+        directory = state_dir / "controls"
+        directory.mkdir(exist_ok=True)
+        (directory / "overnight_heater.yaml").write_text(yaml.safe_dump(SEVEN_ZERO, sort_keys=False))
+
+    def test_it_loads_in_the_current_layout(self, state_dir):
+        self._store(state_dir)
+        assert load_control("overnight_heater") == upgrade_layout(copy.deepcopy(SEVEN_ZERO))[0]
+
+    def test_the_file_is_not_rewritten_by_reading_it(self, state_dir):
+        self._store(state_dir)
+        before = (state_dir / "controls" / "overnight_heater.yaml").read_text()
+        load_control("overnight_heater")
+        assert load_stored_control("overnight_heater") == SEVEN_ZERO
+        assert (state_dir / "controls" / "overnight_heater.yaml").read_text() == before
+
+    def test_its_moves_come_with_it(self, state_dir):
+        self._store(state_dir)
+        _document, moves = load_control_moves("overnight_heater")
+        assert len(moves) == 9
+
+    def test_check_config_names_each_moved_key_once(self, state_dir):
+        self._store(state_dir)
+        warnings = validate_stored_controls()
+        moved = [warning for warning in warnings if "where a 7.0 document put it" in warning]
+        assert len(moved) == 9
+        assert (
+            "control 'overnight_heater': pid.input was read from where a 7.0 document put it; move it to controls"
+            in moved
+        )

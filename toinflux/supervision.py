@@ -51,6 +51,7 @@ from toinflux.controls import (
     control_is_enabled,
     control_path,
     load_control,
+    section,
     validate_control,
 )
 from toinflux.exceptions import ConfigError, SourceConnectionError
@@ -1008,7 +1009,8 @@ class Supervisor:
         enabled = self.enabled | (child.enabled if child is not None else frozenset())
         for document in self._documents_for(name):
             try:
-                commands = commands_for(document.get("safe_state", "unenergised"), document.get("devices") or {})
+                safe_state = section(document, "acting").get("safe_state", "unenergised")
+                commands = commands_for(safe_state, document.get("devices") or {})
                 if commands is None:
                     # leave_unchanged, which is an answer rather than an omission.
                     continue

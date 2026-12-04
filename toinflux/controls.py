@@ -8,7 +8,7 @@ rather than by an admin with a text editor.
 
 This module owns where those documents live, how they are read and written, and whether
 their *shape* is right. It deliberately does not understand rule expressions: the strings
-in ``setpoint``, ``enable_when`` and the rest are checked to be strings here and parsed
+in ``setpoint``, ``acting.when`` and the rest are checked to be strings here and parsed
 elsewhere, so that a syntax error in a rule and a missing key are reported by the code
 that actually knows about each.
 """
@@ -23,7 +23,9 @@ import os
 import re
 import stat
 import tempfile
+from dataclasses import dataclass
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
 import yaml
 from toinflux.exceptions import ConfigError
 from toinflux.general import render_external, render_values, resolve_state_dir
@@ -105,11 +107,24 @@ BUILT_IN_SAFE_STATES = (SAFE_STATE_UNENERGISED, SAFE_STATE_ENERGISED, SAFE_STATE
 # neither is a stage's `set`, whose keys are checked against the device list instead.
 INPUT_KEYS = frozenset({"source", "field", "instance", "max_age", "difference", "fallback"})
 DEVICE_KEYS = frozenset({"source", "device", "instance", "min_transition_seconds", "parameter", "power"})
-PID_KEYS = frozenset({"input", "setpoint", "kp", "ki", "kd", "starting_output"})
+PID_KEYS = frozenset({"setpoint", "kp", "ki", "kd", "starting_output"})
 OUTPUT_KEYS = frozenset({"cycle_seconds", "min_transition_seconds", "max_level", "stages"})
 STAGE_KEYS = frozenset({"level", "set"})
+ACTING_KEYS = frozenset({"period", "when", "safe_state"})
 ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state", "also_when"})
+MODEL_KEYS = frozenset({"constant", "self", "noise", "devices", "inputs"})
 PLAN_KEYS = frozenset({"step_minutes", "horizon_hours", "lower", "upper", "cost", "bias_hours"})
+
+#: The key naming the reading a control holds: a rule, usually one input's name. Top-level
+#: because both controllers work on it - the PID steers it and the plan predicts it.
+CONTROLLED_KEY = "controls"
+
+#: The name a rule reads each of the model's numbers by, from its key in ``model``. The names
+#: are those the numbers had when they sat in ``parameters``, so no rule needed rewriting when
+#: they moved.
+MODEL_RULE_NAMES = {"constant": "model_constant", "self": "model_self", "noise": "model_noise"}
+MODEL_DEVICE_PREFIX = "model_device_"
+MODEL_INPUT_PREFIX = "model_input_"
 
 #: The plan's step length where the document names none, in minutes. Short against most plants'
 #: time constants, which is what a step must be to see the reading move within it, and half a
@@ -139,19 +154,37 @@ CONTROL_KEYS = frozenset(
         "name",
         "enabled",
         "timezone",
-        "parameters",
+        CONTROLLED_KEY,
         "inputs",
-        "pid",
-        "output",
+        "parameters",
         "devices",
-        "enable_when",
-        "safe_state",
-        "active_period",
+        "output",
+        "acting",
+        "model",
         "plan",
+        "pid",
     }
 )
 
-REQUIRED_CONTROL_KEYS = ("inputs", "pid", "output", "devices")
+REQUIRED_CONTROL_KEYS = (CONTROLLED_KEY, "inputs", "devices", "output", "pid")
+
+#: The order a document's keys are written in when :func:`upgrade_layout` converts one: what
+#: both controllers share, then the model, the plan and the PID. CONTROLS.md explains a
+#: document in this order, and its examples are written in it.
+CONTROL_KEY_ORDER = (
+    "name",
+    "enabled",
+    "timezone",
+    CONTROLLED_KEY,
+    "inputs",
+    "parameters",
+    "devices",
+    "output",
+    "acting",
+    "model",
+    "plan",
+    "pid",
+)
 
 #: One line per permitted key, for a client that has to write a control document rather
 #: than read one. Beside CONTROL_KEYS rather than in prose somewhere, and checked against it
@@ -160,22 +193,21 @@ REQUIRED_CONTROL_KEYS = ("inputs", "pid", "output", "devices")
 CONTROL_KEY_HELP = {
     "name": "the control's own name, which must match the file it is stored as",
     "enabled": "true or false; false keeps the document without running the loop",
-    "timezone": "an IANA zone name for the active period; absent means this machine's local time",
-    "parameters": "constants the rules may read, such as a target temperature, adjustable at runtime",
+    "timezone": "an IANA zone name for acting.period; absent means this machine's local time",
+    CONTROLLED_KEY: (
+        "a rule giving the reading the control holds, usually one input's name. Shared: the pid "
+        "steers it and a plan predicts it"
+    ),
     "inputs": (
         "name -> {source, field, instance, max_age, difference, fallback}: the readings the rules "
         "may use, including a collected forecast field such as temperature_2m_forecast_4h. "
         "difference: true gives the newest value minus the one before it, sign kept. fallback: a "
         "number the rules use where the reading is unusable, rather than failing the cycle; "
-        "refused on any input pid.input reads. Source "
+        f"refused on any input {CONTROLLED_KEY} reads. Source "
         f"{CLOCK_SOURCE!r} is built in and gives the local time, as field "
         + " or ".join(repr(field) for field in CLOCK_FIELDS)
     ),
-    "pid": (
-        "the loop itself: input and setpoint rules, the kp, ki and kd gains, and an optional "
-        "starting_output rule giving the integral to start from when there is no memory to resume"
-    ),
-    "output": "cycle_seconds, min_transition_seconds, an optional max_level rule, and the stage ladder",
+    "parameters": "your own constants the rules may read, such as a target temperature, adjustable at runtime",
     "devices": (
         "name -> {source, device, instance, min_transition_seconds, parameter, power}: what the control "
         "drives. A device with no `parameter` is switched on and off; one that names a parameter "
@@ -183,16 +215,26 @@ CONTROL_KEY_HELP = {
         "required where there is a plan, is what it draws in the unit plan.cost prices: a number "
         "for a switched device (its draw when on), or value -> draw for a driven one"
     ),
-    "enable_when": "a rule gating actuation; the control acts only while it evaluates non-zero",
-    "safe_state": "what the devices do at startup, on failure and at shutdown",
-    "active_period": (
-        "{from, to, end_state, also_when}: a daily wall-clock window in the control's own timezone. "
-        "also_when is a rule: while it holds the control also acts outside the window, and it "
-        "returns to end_state when it stops holding"
+    "output": "cycle_seconds, min_transition_seconds, an optional max_level rule, and the stage ladder",
+    "acting": (
+        "{period, when, safe_state}: when the control may act, and what its devices do when it may "
+        "not. period is {from, to, end_state, also_when}, a daily wall-clock window in the control's "
+        "own timezone; also_when is a rule, and while it holds the control also acts outside the "
+        "window, returning to end_state when it stops holding. when is a rule gating actuation: the "
+        "control acts only while it evaluates non-zero. safe_state is what the devices do at "
+        "startup, on failure and at shutdown"
+    ),
+    "model": (
+        "{constant, self, noise, devices, inputs}: the plant model fit_control_model returns, which "
+        "a plan needs: the rate the reading changes at per hour is constant + self * reading + each "
+        "device's coefficient (devices: device -> number) times its output + each input's "
+        "(inputs: input -> number) times its value. noise is the sensor's noise variance; the plan "
+        "filters the reading by it. Rules read these as model_constant, model_self, model_noise, "
+        "model_device_<device> and model_input_<input>"
     ),
     "plan": (
         "{lower, upper, cost, step_minutes, horizon_hours, bias_hours}: drive the devices from a plan made "
-        "ahead from the model in parameters and stored forecasts; each cycle commands the plan's first step, "
+        "ahead from the model and stored forecasts; each cycle commands the plan's first step, "
         "and the pid section runs only on a cycle no plan can be made. lower and upper are rules on the "
         "reading, held at every step where the plant can; write them with the clock for the hours they "
         "matter. cost is a rule pricing a unit of power for an hour at each step; without one the plan "
@@ -200,17 +242,22 @@ CONTROL_KEY_HELP = {
         f"step_minutes is {DEFAULT_PLAN_STEP_MINUTES} where absent and no shorter than output.cycle_seconds. "
         "bias_hours is how quickly the plan corrects a model that is consistently off, the model's own "
         "time constant where absent. Every input the plan "
-        "reads ahead but the one pid.input names, including what the gate and cap read, needs a forecast "
-        "this installation collects, to be the clock, or a fallback. Without a usable model or stored "
-        "forecasts the control runs on its pid section. The gate and output.max_level are honoured at every "
-        "step; one that reads the input pid.input names is worked out at the reading the plan predicts, "
-        "and lower and upper may not read it. Where the devices are left unchanged while the control may "
-        "not act (leave_unchanged), the plan decides what they are left at, and commands it before the "
-        "control stops; that is refused where enable_when or also_when reads the input pid.input names. "
+        f"reads ahead but the one {CONTROLLED_KEY} names, including what the gate and cap read, needs a "
+        "forecast this installation collects, to be the clock, or a fallback. Without a usable model or "
+        "stored forecasts the control runs on its pid section. The gate and output.max_level are honoured "
+        f"at every step; one that reads the input {CONTROLLED_KEY} names is worked out at the reading the "
+        "plan predicts, and lower and upper may not read it. Where the devices are left unchanged while "
+        "the control may not act (leave_unchanged), the plan decides what they are left at, and commands "
+        "it before the control stops; that is refused where acting.when or acting.period.also_when reads "
+        f"the input {CONTROLLED_KEY} names. "
         "Choose a plan to keep a reading within a limit at least cost, above all where prices vary or a "
         "window closes; the pid section alone to hold a target, or without a model that fits. A plan "
-        "holds the reading just inside its limit, so put any margin wanted in the limit. Save the fit's "
-        "model_noise with its other parameters: the plan filters the reading by it"
+        "holds the reading just inside its limit, so put any margin wanted in the limit"
+    ),
+    "pid": (
+        "the PID, which drives the devices where there is no plan and on any cycle a plan cannot be "
+        "made: a setpoint rule, the kp, ki and kd gains, and an optional starting_output rule giving "
+        "the integral to start from when there is no memory to resume"
     ),
 }
 
@@ -223,7 +270,7 @@ SETPOINT_NAME = "setpoint"
 #: actual reason for the slot in front of the operator rather than one that is true of another.
 _SETPOINT_REFUSED = {
     "pid.setpoint": "the setpoint would be defined in terms of itself",
-    "pid.input": (
+    CONTROLLED_KEY: (
         "a reading defined in terms of the setpoint would make the error a function of the "
         "setpoint rather than a measurement"
     ),
@@ -231,8 +278,8 @@ _SETPOINT_REFUSED = {
         "a cap that moves with the setpoint is no cap, because the setpoint can rise to any value, "
         "and a plan choosing the setpoint would be moving its own limit; read a parameter instead"
     ),
-    "enable_when": "the gate decides it before the setpoint is worked out",
-    "active_period.also_when": "the gate decides it before the setpoint is worked out",
+    "acting.when": "the gate decides it before the setpoint is worked out",
+    "acting.period.also_when": "the gate decides it before the setpoint is worked out",
     "plan.lower": "it is worked out at future steps, where the setpoint is what the plan decides",
     "plan.upper": "it is worked out at future steps, where the setpoint is what the plan decides",
     "plan.cost": "it is worked out at future steps, where the setpoint is what the plan decides",
@@ -250,11 +297,11 @@ _SETPOINT_REFUSED = {
 #: fails the build where the runtime parses a number of slots this table does not describe.
 CONTROL_RULE_SLOTS = (
     (("pid", "setpoint"), "pid.setpoint", False, False),
-    (("pid", "input"), "pid.input", False, False),
+    ((CONTROLLED_KEY,), CONTROLLED_KEY, False, False),
     (("pid", "starting_output"), "pid.starting_output", True, True),
     (("output", "max_level"), "output.max_level", True, False),
-    (("enable_when",), "enable_when", True, False),
-    (("active_period", "also_when"), "active_period.also_when", True, False),
+    (("acting", "when"), "acting.when", True, False),
+    (("acting", "period", "also_when"), "acting.period.also_when", True, False),
     (("plan", "lower"), "plan.lower", True, False),
     (("plan", "upper"), "plan.upper", True, False),
     (("plan", "cost"), "plan.cost", True, False),
@@ -267,14 +314,14 @@ CONTROL_RULE_SLOTS = (
 #: a shipped one and a tested one that drift.
 #:
 #: It is the design note's conservatory example. That example was wrong for as long as it
-#: existed - it read `outside` in `enable_when` and declared no such input - and nothing
+#: existed - it read `outside` in `acting.when` and declared no such input - and nothing
 #: could see it until rules were validated. Being the thing tests are built on is what
 #: keeps this one honest.
 CONTROL_EXAMPLE = {
     "name": "conservatory",
     "enabled": True,
     "timezone": "Europe/London",
-    "parameters": {"target": 18.0},
+    "controls": "inside",
     "inputs": {
         # At or under `output.cycle_seconds`, and it is the *feedback* input that has to be:
         # a loop acting three times on one reading looks exactly like three times the gain,
@@ -282,21 +329,18 @@ CONTROL_EXAMPLE = {
         # on purpose - an outdoor temperature and a grid carbon figure are legitimately old.
         "inside": {"source": "hue", "field": "temperature_conservatory", "instance": "bridge1", "max_age": 300},
         "dew": {"source": "openmeteo", "field": "dew_point_2m", "max_age": 1800},
-        # `outside` and `grid_co2` are declared because `enable_when` and `max_level`
+        # `outside` and `grid_co2` are declared because `acting.when` and `max_level`
         # read them. They were missing until the rule check existed, so this fixture -
         # and the design-note example it mirrors - described a control that passed
         # every structural check and would have died at startup naming them.
         "outside": {"source": "openmeteo", "field": "temperature_2m", "max_age": 1800},
         "grid_co2": {"source": "carbonintensity", "field": "intensity_actual", "max_age": 3600},
     },
-    # **Gains are in the ladder's own units.** `level` is a scale the operator chooses - here
-    # watts, since the rungs are a 750W heater and a pair of them - so a gain has to be in
-    # that scale per degree, and `kp = top rung / the error you want full output at` is the
-    # whole of it. This example shipped kp=12 against a ladder topping out at 1500, which
-    # needed a 125-degree error to reach the top and delivered nothing at all below four
-    # degrees: numbers that look like a tuning and are three orders of magnitude out.
-    # 500 puts full output at three degrees below setpoint.
-    "pid": {"input": "inside", "setpoint": "max(target, dew + 5)", "kp": 500.0, "ki": 0.15, "kd": 0.0},
+    "parameters": {"target": 18.0},
+    "devices": {
+        "heater_far": {"source": "hue", "device": "Conservatory heater far"},
+        "heater_near": {"source": "hue", "device": "Conservatory heater near"},
+    },
     "output": {
         "cycle_seconds": 300,
         "min_transition_seconds": 60,
@@ -307,13 +351,19 @@ CONTROL_EXAMPLE = {
             {"level": 1500, "set": {"heater_far": True, "heater_near": True}},
         ],
     },
-    "devices": {
-        "heater_far": {"source": "hue", "device": "Conservatory heater far"},
-        "heater_near": {"source": "hue", "device": "Conservatory heater near"},
+    "acting": {
+        "period": {"from": "23:35", "to": "05:25", "end_state": "unenergised"},
+        "when": "outside < 15",
+        "safe_state": "unenergised",
     },
-    "enable_when": "outside < 15",
-    "safe_state": "unenergised",
-    "active_period": {"from": "23:35", "to": "05:25", "end_state": "unenergised"},
+    # **Gains are in the ladder's own units.** `level` is a scale the operator chooses - here
+    # watts, since the rungs are a 750W heater and a pair of them - so a gain has to be in
+    # that scale per degree, and `kp = top rung / the error you want full output at` is the
+    # whole of it. This example shipped kp=12 against a ladder topping out at 1500, which
+    # needed a 125-degree error to reach the top and delivered nothing at all below four
+    # degrees: numbers that look like a tuning and are three orders of magnitude out.
+    # 500 puts full output at three degrees below setpoint.
+    "pid": {"setpoint": "max(target, dew + 5)", "kp": 500.0, "ki": 0.15, "kd": 0.0},
 }
 
 
@@ -425,22 +475,12 @@ CONTROL_EXAMPLES = {
             "name": "conservatory_staged",
             "enabled": True,
             "timezone": "Europe/London",
-            "parameters": {"target": 18.0},
+            "controls": "inside",
             "inputs": {
                 "inside": {"source": "hue", "field": "temperature_conservatory", "max_age": 300},
                 "outside": {"source": "openmeteo", "field": "temperature_2m", "max_age": 1800},
             },
-            # Same ladder, same units: full output three degrees below setpoint.
-            "pid": {"input": "inside", "setpoint": "target", "kp": 500.0, "ki": 0.15, "kd": 0.0},
-            "output": {
-                "cycle_seconds": 300,
-                "min_transition_seconds": 60,
-                "stages": [
-                    {"level": 0, "set": {"heater_far": False, "heater_near": False}},
-                    {"level": 750, "set": {"heater_far": True, "heater_near": False}},
-                    {"level": 1500, "set": {"heater_far": True, "heater_near": True}},
-                ],
-            },
+            "parameters": {"target": 18.0},
             "devices": {
                 # The far heater carries the steady load and is slow to read, so it is held
                 # for longer. This governs only the 0 <-> 750 rungs, which are the ones it
@@ -452,8 +492,18 @@ CONTROL_EXAMPLES = {
                 },
                 "heater_near": {"source": "hue", "device": "Conservatory heater near"},
             },
-            "enable_when": "outside < 15",
-            "safe_state": "unenergised",
+            "output": {
+                "cycle_seconds": 300,
+                "min_transition_seconds": 60,
+                "stages": [
+                    {"level": 0, "set": {"heater_far": False, "heater_near": False}},
+                    {"level": 750, "set": {"heater_far": True, "heater_near": False}},
+                    {"level": 1500, "set": {"heater_far": True, "heater_near": True}},
+                ],
+            },
+            "acting": {"when": "outside < 15", "safe_state": "unenergised"},
+            # Same ladder, same units: full output three degrees below setpoint.
+            "pid": {"setpoint": "target", "kp": 500.0, "ki": 0.15, "kd": 0.0},
         },
     },
     "dimming": {
@@ -476,11 +526,10 @@ CONTROL_EXAMPLES = {
             "name": "office_lamp",
             "enabled": True,
             "timezone": "Europe/London",
-            "parameters": {"target": 300.0},
+            "controls": "brightness",
             "inputs": {"brightness": {"source": "hue", "field": "light_level_office", "max_age": 30}},
-            # The input is lux, so the gain is per lux: 1000 of ladder over the 200 lux
-            # short of target at which the lamp should be fully up.
-            "pid": {"input": "brightness", "setpoint": "target", "kp": 5.0, "ki": 0.02, "kd": 0.0},
+            "parameters": {"target": 300.0},
+            "devices": {"lamp": {"source": "hue", "device": "Office Lamp", "parameter": "brightness_pct"}},
             "output": {
                 "cycle_seconds": 30,
                 # How often the lamp is adjusted, which is what a minimum means for a device
@@ -492,8 +541,10 @@ CONTROL_EXAMPLES = {
                     {"level": 1000, "set": {"lamp": 100}},
                 ],
             },
-            "devices": {"lamp": {"source": "hue", "device": "Office Lamp", "parameter": "brightness_pct"}},
-            "safe_state": "unenergised",
+            "acting": {"safe_state": "unenergised"},
+            # The input is lux, so the gain is per lux: 1000 of ladder over the 200 lux
+            # short of target at which the lamp should be fully up.
+            "pid": {"setpoint": "target", "kp": 5.0, "ki": 0.02, "kd": 0.0},
         },
     },
     "fast_adjustment": {
@@ -511,10 +562,10 @@ CONTROL_EXAMPLES = {
             "name": "propagator",
             "enabled": True,
             "timezone": "Europe/London",
-            "parameters": {"target": 21.0},
+            "controls": "tray",
             "inputs": {"tray": {"source": "hue", "field": "temperature_propagator", "max_age": 60}},
-            # A seed tray has almost no thermal mass, so full output one degree down.
-            "pid": {"input": "tray", "setpoint": "target", "kp": 1000.0, "ki": 2.0, "kd": 0.0},
+            "parameters": {"target": 21.0},
+            "devices": {"mat": {"source": "hue", "device": "Propagator mat"}},
             "output": {
                 "cycle_seconds": 60,
                 "min_transition_seconds": 10,
@@ -523,8 +574,9 @@ CONTROL_EXAMPLES = {
                     {"level": 1000, "set": {"mat": True}},
                 ],
             },
-            "devices": {"mat": {"source": "hue", "device": "Propagator mat"}},
-            "safe_state": "unenergised",
+            "acting": {"safe_state": "unenergised"},
+            # A seed tray has almost no thermal mass, so full output one degree down.
+            "pid": {"setpoint": "target", "kp": 1000.0, "ki": 2.0, "kd": 0.0},
         },
     },
     "with_a_fallback": {
@@ -544,16 +596,17 @@ CONTROL_EXAMPLES = {
             "name": "grow_lamp",
             "enabled": True,
             "timezone": "Europe/London",
-            "parameters": {"target": 2000.0},
+            "controls": "light",
             "inputs": {
                 # No fallback: the loop steers on this, so without a reading the lamp goes to
                 # its safe state, and the store refuses a fallback here anyway.
                 "light": {"source": "hue", "field": "light_level_seedlings", "max_age": 60},
                 # A fallback: an outage of the grid feed assumes a dirty grid, which keeps the
-                # lamp off through enable_when rather than failing the cycle.
+                # lamp off through acting.when rather than failing the cycle.
                 "grid": {"source": "carbonintensity", "field": "intensity_actual", "max_age": 3600, "fallback": 300},
             },
-            "pid": {"input": "light", "setpoint": "target", "kp": 2.0, "ki": 0.01, "kd": 0.0},
+            "parameters": {"target": 2000.0},
+            "devices": {"lamp": {"source": "hue", "device": "Seedling lamp", "parameter": "brightness_pct"}},
             "output": {
                 "cycle_seconds": 60,
                 "min_transition_seconds": 60,
@@ -562,36 +615,31 @@ CONTROL_EXAMPLES = {
                     {"level": 1000, "set": {"lamp": 100}},
                 ],
             },
-            "devices": {"lamp": {"source": "hue", "device": "Seedling lamp", "parameter": "brightness_pct"}},
-            "enable_when": "grid < 250",
-            "safe_state": "unenergised",
-            # The seedlings' day: the lamp tops up daylight only inside it.
-            "active_period": {"from": "06:00", "to": "22:00", "end_state": "unenergised"},
+            "acting": {
+                # The seedlings' day: the lamp tops up daylight only inside it.
+                "period": {"from": "06:00", "to": "22:00", "end_state": "unenergised"},
+                "when": "grid < 250",
+                "safe_state": "unenergised",
+            },
+            "pid": {"setpoint": "target", "kp": 2.0, "ki": 0.01, "kd": 0.0},
         },
     },
     "with_a_plan": {
         "use_when": (
             "the cost of running varies through the day and the plant holds heat or cold for a while, so "
             "acting early at a cheap time can replace acting later at a dear one. Needs a model fitted with "
-            "fit_control_model; until its coefficients are in parameters the control runs on pid.setpoint"
+            "fit_control_model; until its coefficients are in model the control runs on its pid section"
         ),
         "tuning": (
             "kp 500 against a ladder topping out at 1000 means full output at 2 degrees below the planned "
             "setpoint, which the plan moves cycle by cycle, so the PID only has to correct the model's error. "
-            "The model_ parameters here are placeholders: fit your own. See `tuning` in the schema"
+            "The model here is a placeholder: fit your own. See `tuning` in the schema"
         ),
         "document": {
             "name": "overnight_heater",
             "enabled": True,
             "timezone": "Europe/London",
-            "parameters": {
-                "floor": 8.0,
-                # Placeholders for the coefficients fit_control_model returns for your own plant.
-                "model_constant": 0.0,
-                "model_self": -0.9,
-                "model_device_heater": 1.2,
-                "model_input_outside": 0.9,
-            },
+            "controls": "inside",
             "inputs": {
                 "inside": {"source": "hue", "field": "workshop_temperature", "max_age": 300},
                 # Read ahead from the stored forecast where Open-Meteo collects one; the fallback
@@ -599,7 +647,8 @@ CONTROL_EXAMPLES = {
                 "outside": {"source": "openmeteo", "field": "temperature_2m", "max_age": 10800, "fallback": 5.0},
                 "time": {"source": "clock", "field": "minute_of_day"},
             },
-            "pid": {"input": "inside", "setpoint": "floor", "kp": 500.0, "ki": 0.1, "kd": 0.0},
+            "parameters": {"floor": 8.0},
+            "devices": {"heater": {"source": "hue", "device": "Workshop heater", "power": 2.0}},
             "output": {
                 "cycle_seconds": 300,
                 "min_transition_seconds": 300,
@@ -608,16 +657,20 @@ CONTROL_EXAMPLES = {
                     {"level": 1000, "set": {"heater": True}},
                 ],
             },
-            "devices": {"heater": {"source": "hue", "device": "Workshop heater", "power": 2.0}},
-            "safe_state": "unenergised",
-            # The cheap overnight hours, when the heater may run.
-            "active_period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"},
+            "acting": {
+                # The cheap overnight hours, when the heater may run.
+                "period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"},
+                "safe_state": "unenergised",
+            },
+            # Placeholders for the model fit_control_model returns for your own plant.
+            "model": {"constant": 0.0, "self": -0.9, "devices": {"heater": 1.2}, "inputs": {"outside": 0.9}},
             "plan": {
                 # Held from 23:30 to 08:00: the plan heats before 05:30 to carry it past then.
                 "lower": "if(time >= 1410 or time < 480, floor, 0)",
                 "cost": "if(time >= 1410 or time < 330, 6.6, 36.3)",
                 "horizon_hours": 24,
             },
+            "pid": {"setpoint": "floor", "kp": 500.0, "ki": 0.1, "kd": 0.0},
         },
     },
 }
@@ -636,15 +689,284 @@ def rule_names(document):
     Args:
         document (dict): the control document
 
+    The model's numbers follow, by the names :func:`model_parameters` gives them, so a rule
+    reads them as it did when they sat in ``parameters``.
+
     Returns:
-        tuple: the declared input and parameter names, or empty where neither is a mapping
+        tuple: the declared input and parameter names, and the model's, or empty where none is a
+        mapping
     """
     names: tuple = ()
     for key in ("inputs", "parameters"):
         section = document.get(key)
         if isinstance(section, dict):
             names += tuple(section)
-    return names
+    return names + tuple(model_parameters(document))
+
+
+def model_parameters(document):
+    """Return the model's numbers by the names a rule reads them by.
+
+    ``model.constant`` as ``model_constant``, ``model.devices.heater`` as
+    ``model_device_heater`` and so on: the names they had as parameters, which is also the
+    form :meth:`toinflux.plant_model.PlantModel.from_parameters` reads. Whatever is not a
+    mapping where one belongs is passed over, for validation to report.
+
+    Args:
+        document (dict): the control document, in the current layout
+
+    Returns:
+        dict: rule name -> value
+    """
+    model = section(document, "model")
+    named = {MODEL_RULE_NAMES[key]: model[key] for key in MODEL_RULE_NAMES if key in model}
+    for key, prefix in (("devices", MODEL_DEVICE_PREFIX), ("inputs", MODEL_INPUT_PREFIX)):
+        named.update({f"{prefix}{name}": value for name, value in section(model, key).items()})
+    return named
+
+
+def rule_constants(document):
+    """Return what a rule reads besides the inputs: the parameters, and the model's numbers.
+
+    Args:
+        document (dict): the control document, in the current layout
+
+    Returns:
+        dict: name -> value
+    """
+    return {**section(document, "parameters"), **model_parameters(document)}
+
+
+@dataclass(frozen=True)
+class LayoutMove:
+    """One key a document held where the 7.0 layout put it.
+
+    Attributes:
+        old (str): where it was, such as ``pid.input``
+        new (str): where it belongs now, such as ``controls``
+        ignored (bool): True where the new location was also set, so this one was dropped
+            rather than moved
+    """
+
+    old: str
+    new: str
+    ignored: bool = False
+
+    def at_load(self):
+        """Say what reading a document with this key in it did, for the log and ``--check-config``.
+
+        Returns:
+            str: one line naming both locations
+        """
+        if self.ignored:
+            return f"{self.old} is ignored because {self.new} is also set; remove {self.old}"
+        return f"{self.old} was read from where a 7.0 document put it; move it to {self.new}"
+
+    def on_save(self):
+        """Say what storing a document with this key in it did, for ``save_control``'s warnings.
+
+        Returns:
+            str: one line naming both locations
+        """
+        if self.ignored:
+            return f"{self.old} was not stored because {self.new} is also set, and {self.new} is the one in force"
+        return f"{self.old} was stored as {self.new}, where it now belongs; it means the same there"
+
+
+#: Where each top-level key of the 7.0 layout went, and where in ``acting``.
+_ACTING_MOVES = (("active_period", "period"), ("enable_when", "when"), ("safe_state", "safe_state"))
+
+
+def upgrade_layout(document):
+    """Return a control document in the current layout, and what had to move to get it there.
+
+    **A 7.0 document keeps working because of this**, and nothing else reads the old
+    locations: every key that moved is read from its new place if present and otherwise from
+    its old one, and where both are set the new one is kept and the old dropped, so an edit to
+    the old copy is reported rather than silently lost. The mapping:
+
+    - ``pid.input`` -> ``controls``
+    - ``parameters.model_constant``, ``model_self`` and ``model_noise`` -> ``model.constant``,
+      ``model.self`` and ``model.noise``
+    - ``parameters.model_device_<device>`` -> ``model.devices.<device>``, and
+      ``parameters.model_input_<input>`` -> ``model.inputs.<input>``
+    - ``active_period``, ``enable_when`` and ``safe_state`` -> ``acting.period``,
+      ``acting.when`` and ``acting.safe_state``
+
+    Only shape moves, never a value, so a document runs the same in either layout. A key
+    whose new container is there but is not a mapping is left where it is, for validation to
+    report the container. A converted document's keys are put in :data:`CONTROL_KEY_ORDER`;
+    one with nothing to move is returned as it was, in its own order.
+
+    Args:
+        document (dict): a parsed control document, in either layout. Not changed
+
+    Returns:
+        tuple: ``(document, moves)``, the document in the current layout and a list of
+        :class:`LayoutMove`, empty where it was already in it
+    """
+    if not isinstance(document, dict):
+        return document, []
+    current = dict(document)
+    moves: list = []
+    _move_controlled(current, moves)
+    _move_model(current, moves)
+    _move_acting(current, moves)
+    if not moves:
+        return document, []
+    if isinstance(current.get("model"), dict):
+        current["model"] = {key: current["model"][key] for key in sorted(current["model"], key=_model_order)}
+    return {key: current[key] for key in sorted(current, key=_key_order)}, moves
+
+
+def _place(holder, key, value, old, new, moves) -> None:
+    """Put one moved value at its new location, unless that is already set.
+
+    Args:
+        holder (dict): the mapping the new location is in
+        key (object): the key there
+        value (object): the value from the old location
+        old (str): the old location, for the report
+        new (str): the new location, for the report
+        moves (list): appended to with the :class:`LayoutMove`
+    """
+    if key in holder:
+        moves.append(LayoutMove(old, new, ignored=True))
+    else:
+        holder[key] = value
+        moves.append(LayoutMove(old, new))
+
+
+def _move_controlled(current, moves) -> None:
+    """Move ``pid.input`` to ``controls``.
+
+    Args:
+        current (dict): the document being converted, a copy changed in place
+        moves (list): appended to with what moved
+    """
+    pid = current.get("pid")
+    if isinstance(pid, dict) and "input" in pid:
+        pid = dict(pid)
+        current["pid"] = pid
+        _place(current, CONTROLLED_KEY, pid.pop("input"), "pid.input", CONTROLLED_KEY, moves)
+
+
+def _move_model(current, moves) -> None:
+    """Move the model's ``parameters`` into ``model``.
+
+    Args:
+        current (dict): the document being converted, a copy changed in place
+        moves (list): appended to with what moved
+    """
+    parameters = current.get("parameters")
+    # A `model:` with nothing under it is no model, and the terms still in `parameters` must
+    # move into it rather than be left there unread. Only None: an empty value of the wrong
+    # type, such as `[]`, is left for validation to name, not replaced without a word.
+    model = current.get("model")
+    model = {} if model is None else model
+    if not (isinstance(parameters, dict) and isinstance(model, dict)):
+        return
+    model = {key: dict(value) if isinstance(value, dict) else value for key, value in model.items()}
+    kept = {}
+    for name, value in parameters.items():
+        target = _model_target(name, model)
+        if target is None:
+            kept[name] = value
+        else:
+            holder, key, new = target
+            _place(holder, key, value, f"parameters.{name}", new, moves)
+    if len(kept) == len(parameters):
+        return
+    current["model"] = model
+    if kept:
+        current["parameters"] = kept
+    else:
+        # Emptied by the move: `parameters: {}` would say nothing, and was not written.
+        del current["parameters"]
+
+
+def _move_acting(current, moves) -> None:
+    """Move ``active_period``, ``enable_when`` and ``safe_state`` into ``acting``.
+
+    Args:
+        current (dict): the document being converted, a copy changed in place
+        moves (list): appended to with what moved
+    """
+    acting = current.get("acting")
+    acting = {} if acting is None else acting
+    if not (isinstance(acting, dict) and any(old in current for old, _new in _ACTING_MOVES)):
+        return
+    acting = dict(acting)
+    for old, key in _ACTING_MOVES:
+        if old in current:
+            _place(acting, key, current.pop(old), old, f"acting.{key}", moves)
+    current["acting"] = {key: acting[key] for key in sorted(acting, key=_acting_order)}
+
+
+def _model_target(name, model):
+    """Return where in ``model`` a 7.0 parameter belongs, or None for one of the user's own.
+
+    Args:
+        name (object): the parameter's name
+        model (dict): the model section being built, changed in place to hold any sub-mapping
+            the parameter needs
+
+    Returns:
+        tuple or None: ``(mapping, key, new location)``
+    """
+    if not isinstance(name, str):
+        return None
+    for key, rule_name in MODEL_RULE_NAMES.items():
+        if name == rule_name:
+            return model, key, f"model.{key}"
+    for key, prefix in (("devices", MODEL_DEVICE_PREFIX), ("inputs", MODEL_INPUT_PREFIX)):
+        if name.startswith(prefix) and len(name) > len(prefix):
+            terms = model.setdefault(key, {})
+            if not isinstance(terms, dict):
+                # A `model.devices` that is not a mapping cannot take the term: left where it
+                # is, and validation reports the section.
+                return None
+            item = name[len(prefix) :]
+            return terms, item, f"model.{key}.{item}"
+    return None
+
+
+def _key_order(key):
+    """Sort key putting a document's keys in :data:`CONTROL_KEY_ORDER`, unknown ones last.
+
+    Args:
+        key (object): a top-level key
+
+    Returns:
+        int: its place
+    """
+    return CONTROL_KEY_ORDER.index(key) if key in CONTROL_KEY_ORDER else len(CONTROL_KEY_ORDER)
+
+
+def _acting_order(key):
+    """Sort key for ``acting``: period, when, safe_state.
+
+    Args:
+        key (object): a key in ``acting``
+
+    Returns:
+        int: its place
+    """
+    order = ("period", "when", "safe_state")
+    return order.index(key) if key in order else len(order)
+
+
+def _model_order(key):
+    """Sort key for ``model``: constant, self, noise, devices, inputs.
+
+    Args:
+        key (object): a key in ``model``
+
+    Returns:
+        int: its place
+    """
+    order = ("constant", "self", "noise", "devices", "inputs")
+    return order.index(key) if key in order else len(order)
 
 
 def control_dir(settings_file=None):
@@ -741,7 +1063,44 @@ def list_controls(settings_file=None):
 
 
 def load_control(name, settings_file=None):
-    """Read one control's document.
+    """Read one control's document, in the current layout whatever layout it is stored in.
+
+    What everything that runs or checks a control reads. A document stored in the 7.0 layout
+    comes back converted by :func:`upgrade_layout`; :func:`load_control_moves` says what moved,
+    and :func:`load_stored_control` gives the file as it is.
+
+    Args:
+        name (str): the control's name
+        settings_file (str or None): the settings path the process was started with
+
+    Returns:
+        dict: the parsed document, in the current layout
+
+    Raises:
+        ConfigError: the control does not exist, cannot be read, is not valid YAML, or
+            does not parse to a mapping
+    """
+    return load_control_moves(name, settings_file)[0]
+
+
+def load_control_moves(name, settings_file=None):
+    """Read one control's document in the current layout, with what was at a 7.0 location.
+
+    Args:
+        name (str): the control's name
+        settings_file (str or None): the settings path the process was started with
+
+    Returns:
+        tuple: ``(document, moves)``, as :func:`upgrade_layout` returns them
+
+    Raises:
+        ConfigError: as :func:`load_control`
+    """
+    return upgrade_layout(load_stored_control(name, settings_file))
+
+
+def load_stored_control(name, settings_file=None):
+    """Read one control's document exactly as it is stored, in whichever layout that is.
 
     Args:
         name (str): the control's name
@@ -982,9 +1341,8 @@ def _check_pid(document, errors) -> None:
         if pid is not None:
             errors.append(f"pid: must be a mapping, got {type(pid).__name__}")
         return
-    for field in ("input", "setpoint"):
-        if not isinstance(pid.get(field), str) or not pid[field].strip():
-            errors.append(f"pid.{field}: is required and must be a rule expression")
+    if not isinstance(pid.get("setpoint"), str) or not pid["setpoint"].strip():
+        errors.append("pid.setpoint: is required and must be a rule expression")
     for field in ("kp", "ki", "kd"):
         if field in pid and not _is_number(pid[field]):
             errors.append(f"pid.{field}: must be a number, got {pid[field]!r}")
@@ -1181,6 +1539,29 @@ def _check_one_stage(where, stage, device_names, driven, errors) -> None:
         )
 
 
+def _check_acting(document, errors) -> None:
+    """Check when a control may act: its period, its gate and its safe state.
+
+    Args:
+        document (dict): the control document
+        errors (list): appended to with any problems found
+    """
+    acting = document.get("acting")
+    if acting is not None and not isinstance(acting, dict):
+        errors.append(f"acting: must be a mapping, got {type(acting).__name__}")
+        return
+    acting = acting or {}
+    _check_no_unknown_keys("acting", acting, ACTING_KEYS, errors)
+    if "when" in acting and not isinstance(acting["when"], str):
+        errors.append("acting.when: must be a rule expression")
+    safe_state = acting.get("safe_state", SAFE_STATE_UNENERGISED)
+    before = len(errors)
+    _check_safe_state("acting.safe_state", safe_state, errors)
+    if len(errors) == before:
+        _check_state_reaches_the_devices("acting.safe_state", safe_state, document, errors)
+    _check_active_period(document, errors)
+
+
 def _check_active_period(document, errors) -> None:
     """Check the active period's shape and its time format.
 
@@ -1188,31 +1569,31 @@ def _check_active_period(document, errors) -> None:
         document (dict): the control document
         errors (list): appended to with any problems found
     """
-    period = document.get("active_period")
+    period = section(document, "acting").get("period")
     if period is None:
         return
     if not isinstance(period, dict):
-        errors.append(f"active_period: must be a mapping, got {type(period).__name__}")
+        errors.append(f"acting.period: must be a mapping, got {type(period).__name__}")
         return
-    _check_no_unknown_keys("active_period", period, ACTIVE_PERIOD_KEYS, errors)
+    _check_no_unknown_keys("acting.period", period, ACTIVE_PERIOD_KEYS, errors)
     if "also_when" in period and not isinstance(period["also_when"], str):
-        errors.append("active_period.also_when: must be a rule expression")
+        errors.append("acting.period.also_when: must be a rule expression")
     for field in ("from", "to"):
         value = period.get(field)
         # fullmatch: `$` matches before a trailing newline, so "23:35\n" passed this and
         # became an active-period boundary carrying a line break.
         if not isinstance(value, str) or not re.fullmatch(CLOCK_TIME_PATTERN, value):
             errors.append(
-                f"active_period.{field}: is required and must be a 24-hour HH:MM time, got {value!r}"
+                f"acting.period.{field}: is required and must be a 24-hour HH:MM time, got {value!r}"
                 + (_unquoted_time_hint(value) if isinstance(value, int) and not isinstance(value, bool) else "")
             )
     end_state = period.get("end_state", SAFE_STATE_UNENERGISED)
     before = len(errors)
-    _check_safe_state("active_period.end_state", end_state, errors)
+    _check_safe_state("acting.period.end_state", end_state, errors)
     if len(errors) == before:
         # Only where the value itself is usable: asking the runtime about a state already
         # known to be wrong would name the same fault twice in different words.
-        _check_state_reaches_the_devices("active_period.end_state", end_state, document, errors)
+        _check_state_reaches_the_devices("acting.period.end_state", end_state, document, errors)
 
 
 def _check_plan(document, devices, errors) -> None:
@@ -1253,7 +1634,7 @@ def _check_plan(document, devices, errors) -> None:
 
 
 def _check_no_model_term_for_the_reading(document, errors) -> None:
-    """Refuse a model term for the input ``pid.input`` names, which a plan has no future value of.
+    """Refuse a model term for the input ``controls`` names, which a plan has no future value of.
 
     Args:
         document (dict): the control document
@@ -1262,9 +1643,8 @@ def _check_no_model_term_for_the_reading(document, errors) -> None:
     from toinflux.lookahead import controlled_input, controlled_model_term_problem
 
     controlled = controlled_input(document)
-    parameters = document.get("parameters")
-    if controlled is not None and isinstance(parameters, dict) and f"model_input_{controlled}" in parameters:
-        errors.append(f"parameters.model_input_{controlled}: {controlled_model_term_problem(controlled)}")
+    if controlled is not None and controlled in section(section(document, "model"), "inputs"):
+        errors.append(f"model.inputs.{controlled}: {controlled_model_term_problem(controlled)}")
 
 
 def _check_plan_step(document, plan, errors) -> None:
@@ -1312,7 +1692,7 @@ def _check_plan_knows_what_is_held(document, errors) -> None:
     if _plan_closing_state(document) == SAFE_STATE_LEAVE_UNCHANGED and gate_reads_reading(document):
         errors.append(
             "plan: the devices are left unchanged while the control may not act, and whether it acts depends on "
-            "the reading pid.input gives, so a plan cannot know in advance which steps hold what; use "
+            f"the reading {CONTROLLED_KEY} gives, so a plan cannot know in advance which steps hold what; use "
             f"{SAFE_STATE_UNENERGISED!r}, {SAFE_STATE_ENERGISED!r} or a value, or a gate on something else"
         )
 
@@ -1320,9 +1700,9 @@ def _check_plan_knows_what_is_held(document, errors) -> None:
 def _plan_closing_state(document):
     """Return the state a plan costs at steps where the control may not act, or None.
 
-    The active period's ``end_state`` where there is a period; ``safe_state`` where only
-    ``enable_when`` can stop the control; None where nothing can, because such a control always
-    acts and ``safe_state`` then governs only startup, failure and shutdown, none of which a plan
+    The active period's ``end_state`` where there is a period; ``acting.safe_state`` where only
+    ``acting.when`` can stop the control; None where nothing can, because such a control always
+    acts and its safe state then governs only startup, failure and shutdown, none of which a plan
     costs. As the gate has it, in ``closing_state()``.
 
     Args:
@@ -1331,11 +1711,12 @@ def _plan_closing_state(document):
     Returns:
         str or float or None: the state
     """
-    period = document.get("active_period")
+    acting = section(document, "acting")
+    period = acting.get("period")
     if isinstance(period, dict):
         return period.get("end_state", SAFE_STATE_UNENERGISED)
-    if document.get("enable_when") is not None:
-        return document.get("safe_state", SAFE_STATE_UNENERGISED)
+    if acting.get("when") is not None:
+        return acting.get("safe_state", SAFE_STATE_UNENERGISED)
     return None
 
 
@@ -1494,6 +1875,39 @@ def _check_timezone_and_parameters(document, errors) -> None:
             errors.append(f"parameters[{parameter!r}]: must be a number, got {value!r}")
 
 
+def _check_model(document, errors) -> None:
+    """Check the model section: numbers, and a term per device or input by name.
+
+    A term naming no device or input is a warning rather than a refusal (see
+    :func:`_warn_about_the_model`): a 7.0 document could hold one in ``parameters``, where it
+    did nothing, and refusing it now would stop a control that ran.
+
+    Args:
+        document (dict): the control document
+        errors (list): appended to with any problems found
+    """
+    model = document.get("model")
+    if model is None:
+        return
+    if not isinstance(model, dict):
+        errors.append(f"model: must be a mapping, got {type(model).__name__}")
+        return
+    _check_no_unknown_keys("model", model, MODEL_KEYS, errors)
+    for key in MODEL_RULE_NAMES:
+        if key in model and not _is_number(model[key]):
+            errors.append(f"model.{key}: must be a number, got {model[key]!r}")
+    for key in ("devices", "inputs"):
+        terms = model.get(key)
+        if terms is None:
+            continue
+        if not isinstance(terms, dict):
+            errors.append(f"model.{key}: must be a mapping of name -> number, got {type(terms).__name__}")
+            continue
+        for name, value in terms.items():
+            if not _is_number(value):
+                errors.append(f"model.{key}[{name!r}]: must be a number, got {value!r}")
+
+
 def _check_scalars(name, document, errors) -> None:
     """Check the document's own top-level values, as distinct from its sections.
 
@@ -1508,16 +1922,12 @@ def _check_scalars(name, document, errors) -> None:
         errors.append(f"name: is {document['name']!r} but the file is named {name!r}")
     if "enabled" in document and not isinstance(document["enabled"], bool):
         errors.append(f"enabled: must be true or false, got {document['enabled']!r}")
-    if "enable_when" in document and not isinstance(document["enable_when"], str):
-        errors.append("enable_when: must be a rule expression")
+    controlled = document.get(CONTROLLED_KEY)
+    if controlled is not None and (not isinstance(controlled, str) or not controlled.strip()):
+        errors.append(f"{CONTROLLED_KEY}: must be a rule expression giving the reading the control holds")
 
     _check_timezone_and_parameters(document, errors)
-
-    safe_state = document.get("safe_state", SAFE_STATE_UNENERGISED)
-    before = len(errors)
-    _check_safe_state("safe_state", safe_state, errors)
-    if len(errors) == before:
-        _check_state_reaches_the_devices("safe_state", safe_state, document, errors)
+    _check_model(document, errors)
 
 
 def validate_control(name, document, settings=None):
@@ -1596,10 +2006,10 @@ def validate_control_sources(document, settings=None):
 def _check_rules_on_the_reading(document, plan, errors) -> None:
     """Refuse a rule a plan cannot work out ahead because it reads the controlled reading.
 
-    The plan predicts the reading ``pid.input`` gives. A gate, a cap or a cost that reads the one
-    input ``pid.input`` names is worked out at the reading the plan predicts. A limit cannot
+    The plan predicts the reading ``controls`` gives. A gate, a cap or a cost that reads the one
+    input ``controls`` names is worked out at the reading the plan predicts. A limit cannot
     be: the plan keeps the reading within its limits by predicting it, so a limit that moved
-    with the reading would have no fixed place to keep it. And where ``pid.input`` combines
+    with the reading would have no fixed place to keep it. And where ``controls`` combines
     several inputs, none of them is the reading, so no rule the plan works out ahead may read
     one.
 
@@ -1615,12 +2025,13 @@ def _check_rules_on_the_reading(document, plan, errors) -> None:
     if not steered:
         return
     names = rule_names(document)
-    period = document.get("active_period") if isinstance(document.get("active_period"), dict) else {}
+    acting = section(document, "acting")
+    period = section(acting, "period")
     for where, text in (("plan.lower", plan.get("lower")), ("plan.upper", plan.get("upper"))):
         read = sorted(rule_reads(text, names) & steered) if isinstance(text, str) else []
         if read:
             errors.append(
-                f"{where}: reads {_render_names(read)}, which pid.input reads; the plan keeps the reading "
+                f"{where}: reads {_render_names(read)}, which {CONTROLLED_KEY} reads; the plan keeps the reading "
                 f"within its limits by predicting it, so a limit is a rule on everything else"
             )
     if controlled_input(document) is not None:
@@ -1628,17 +2039,17 @@ def _check_rules_on_the_reading(document, plan, errors) -> None:
     cap = section(document, "output").get("max_level")
     ahead = [
         ("plan.cost", plan.get("cost")),
-        ("enable_when", document.get("enable_when")),
-        ("active_period.also_when", period.get("also_when")),
+        ("acting.when", acting.get("when")),
+        ("acting.period.also_when", period.get("also_when")),
         ("output.max_level", cap),
     ]
     for where, text in ahead:
         read = sorted(rule_reads(text, names) & steered) if isinstance(text, str) else []
         if read:
             errors.append(
-                f"{where}: reads {_render_names(read)}, which pid.input combines into the reading; the plan "
+                f"{where}: reads {_render_names(read)}, which {CONTROLLED_KEY} combines into the reading; the plan "
                 f"predicts the reading, not the inputs it is made of, so it cannot work this rule out ahead. "
-                f"Have pid.input name a single input, or write the rule without it"
+                f"Have {CONTROLLED_KEY} name a single input, or write the rule without it"
             )
 
 
@@ -1954,15 +2365,15 @@ def validate_control_rules(document):
     malformed expression passed ``--check-config``, was written, and killed the control at
     startup instead.
 
-    **Skipped entirely where a name source is unusable.** Names come from the ``inputs``
-    and ``parameters`` sections, so without them every rule reports every name it uses as
-    undeclared - a cascade of consequences from one fault the structural check already
-    names precisely.
+    **Skipped entirely where a name source is unusable.** Names come from the ``inputs``,
+    ``parameters`` and ``model`` sections, so without them every rule reports every name it
+    uses as undeclared - a cascade of consequences from one fault the structural check
+    already names precisely.
 
-    Unusable means two different things for the two sections, because one is required and
-    one is not. ``inputs`` must be a mapping, and a document without it has none of the
-    names its rules will read; ``parameters`` is optional, so an absent one is ordinary and
-    must not suppress anything.
+    Unusable means two different things, because one section is required and the others are
+    not. ``inputs`` must be a mapping, and a document without it has none of the names its
+    rules will read; ``parameters`` and ``model`` are optional, so an absent one is ordinary
+    and must not suppress anything.
 
     Takes no ``name``: a rule does not know which control it is in, and every message here
     names its slot instead, which is what an operator needs to find it.
@@ -1975,7 +2386,7 @@ def validate_control_rules(document):
     """
     from toinflux.rules import RuleSyntaxError, parse_rule
 
-    for key in ("inputs", "parameters"):
+    for key in ("inputs", "parameters", "model"):
         section = document.get(key)
         if not isinstance(section, dict) and (key in REQUIRED_CONTROL_KEYS or section is not None):
             return []
@@ -2001,7 +2412,7 @@ def validate_control_rules(document):
 
 
 def _check_no_fallback_steers(document, names, errors) -> None:
-    """Refuse a ``fallback`` on any input the ``pid.input`` rule reads.
+    """Refuse a ``fallback`` on any input the ``controls`` rule reads.
 
     A fallback is a guess, and steering on a guessed measurement of the very thing being
     controlled is worse than stopping: the loop would drive the devices for as long as the
@@ -2019,7 +2430,7 @@ def _check_no_fallback_steers(document, names, errors) -> None:
     """
     from toinflux.rules import RuleSyntaxError, parse_rule
 
-    text = section(document, "pid").get("input")
+    text = document.get(CONTROLLED_KEY)
     if not isinstance(text, str):
         return
     try:
@@ -2035,7 +2446,7 @@ def _check_no_fallback_steers(document, names, errors) -> None:
             parse_rule(text, allowed_names=tuple(other for other in names if other != name))
         except RuleSyntaxError:
             errors.append(
-                f"inputs[{name!r}]: has a fallback, but pid.input reads it - steering on a guessed "
+                f"inputs[{name!r}]: has a fallback, but {CONTROLLED_KEY} reads it - steering on a guessed "
                 f"measurement of the thing being controlled is worse than stopping, so a reading "
                 f"the loop steers on goes to the safe state when it is unusable instead"
             )
@@ -2117,7 +2528,7 @@ def validate_control_structure(name, document):
     _check_one_key_per_actuator(document, devices, errors)
     _check_pid(document, errors)
     _check_stages(document, devices, errors)
-    _check_active_period(document, errors)
+    _check_acting(document, errors)
     _check_plan(document, devices, errors)
     return errors
 
@@ -2293,8 +2704,31 @@ def control_warnings(document, settings=None):
     """
     warnings = []
     _warn_about_stale_feedback(document, settings, warnings)
+    _warn_about_the_model(document, warnings)
     _warn_about_the_plan(document, warnings)
     return warnings
+
+
+def _warn_about_the_model(document, warnings) -> None:
+    """Warn about a model term naming no device or input, which has no effect.
+
+    A warning and not a refusal: a 7.0 document held its model in ``parameters``, where a
+    term for a device since removed did nothing and stopped nothing, and the move must not
+    stop a control that ran.
+
+    Args:
+        document (dict): the control document
+        warnings (list): appended to with anything worth saying
+    """
+    model = section(document, "model")
+    for key in ("devices", "inputs"):
+        declared = section(document, key)
+        unknown = [name for name in section(model, key) if name not in declared]
+        if unknown:
+            warnings.append(
+                f"model.{key}: {_render_names(unknown)} names no entry in {key}, so it has no effect; "
+                f"remove it, or fit the model again"
+            )
 
 
 def _warn_about_the_plan(document, warnings) -> None:
@@ -2313,13 +2747,13 @@ def _warn_about_the_plan(document, warnings) -> None:
     plan = document.get("plan")
     if not isinstance(plan, dict):
         return
-    parameters = document.get("parameters") or {}
-    if not ("model_constant" in parameters and "model_self" in parameters):
+    model = section(document, "model")
+    if not ("constant" in model and "self" in model):
         warnings.append(
-            "plan: the parameters hold no model, so the control runs on pid.setpoint until one is fitted "
-            "(fit_control_model) and its coefficients saved into parameters"
+            "plan: there is no model, so the control runs on its pid section until one is fitted "
+            "(fit_control_model) and saved as the model section"
         )
-    period = document.get("active_period")
+    period = section(document, "acting").get("period")
     if not isinstance(period, dict) or "also_when" in period:
         return
     inputs = document.get("inputs") or {}
@@ -2360,7 +2794,7 @@ def _warn_about_stale_feedback(document, settings, warnings) -> None:
     so the usual response is to detune until it stops, which buys stability by making the
     control slow instead of making it informed.
 
-    Only the PID's own input. Every other input is an observation rather than feedback: an
+    Only the controlled reading. Every other input is an observation rather than feedback: an
     outdoor temperature, a dew point or a grid carbon figure is legitimately hours old, and
     warning about those would be noise that teaches people to skim warnings.
 
@@ -2371,7 +2805,7 @@ def _warn_about_stale_feedback(document, settings, warnings) -> None:
     """
     from toinflux.inputs import input_max_age
 
-    feedback = section(document, "pid").get("input")
+    feedback = document.get(CONTROLLED_KEY)
     spec = (section(document, "inputs").get(feedback)) if isinstance(feedback, str) else None
     if not isinstance(spec, dict):
         return
@@ -2398,7 +2832,7 @@ def safe_state_problem(where, value):
 
     **One predicate because there were three, and they disagreed.** The validator learned to
     accept a number when driven devices arrived; `Gate` and `parse_active_period` did not,
-    so a document naming `safe_state: 40` passed `--check-config` and every MCP tool, and
+    so a document naming a safe state of 40 passed `--check-config` and every MCP tool, and
     then refused to start - with the code that handles the number sitting downstream, correct
     and unreachable.  A rule stated once cannot drift from itself.
 
@@ -2511,16 +2945,22 @@ def _check_no_name_is_both_an_input_and_a_parameter(document, errors) -> None:
     """
     inputs = document.get("inputs")
     parameters = document.get("parameters")
-    if not isinstance(inputs, dict) or not isinstance(parameters, dict):
+    if not isinstance(inputs, dict):
         # Whichever is the wrong shape is reported by its own check, and a comparison
         # against something that is not a mapping would invent a second complaint.
         return
-    both = set(inputs) & set(parameters)
-    if both:
-        errors.append(
-            f"inputs and parameters both declare {_render_names(both)}: a rule reads one set "
-            f"of names, so the parameter would be shadowed by the reading and never used"
-        )
+    if isinstance(parameters, dict):
+        both = set(inputs) & set(parameters)
+        if both:
+            errors.append(
+                f"inputs and parameters both declare {_render_names(both)}: a rule reads one set "
+                f"of names, so the parameter would be shadowed by the reading and never used"
+            )
+    # The model's numbers are read by the names they had as parameters, so an input of one of
+    # those names would shadow it in the same way.
+    shadowed = set(inputs) & set(model_parameters(document))
+    if shadowed:
+        errors.append(f"inputs: {_render_names(shadowed)} is also the name a rule reads the model by; rename the input")
 
 
 def _check_no_name_is_reserved(document, errors) -> None:
@@ -2709,10 +3149,11 @@ def validate_stored_controls(settings_file=None, settings=None):
     documents = {}
     for name in list_controls(settings_file):
         try:
-            document = load_control(name, settings_file)
+            document, moves = load_control_moves(name, settings_file)
         except ConfigError as exc:
             problems.append(str(exc))
             continue
+        warnings.extend(f"control {name!r}: {move.at_load()}" for move in moves)
         errors = validate_control(name, document, settings)
         problems.extend(f"control {name!r}: {error}" for error in errors)
         if not errors:

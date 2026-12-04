@@ -320,6 +320,13 @@ twice.
 `--check-config` validates every stored control: they are configuration even though they do not
 live in `settings.yaml`, and that mode answers whether this installation would start cleanly.
 
+- **The 7.0 layout is read in one place**: `upgrade_layout()`, which `load_control()` and
+  `save_control`'s MCP path call, so everything past them sees the current layout and no reader
+  falls back to an old location by itself. Digests are taken over that converted form, so
+  converting a document keeps its memory; memory stored by 7.0 does not match, so each control
+  starts afresh once at the upgrade to 7.1. Accepted: a projection back to the 7.0 form would
+  have kept it, at the cost of a second mapping kept in step for a one-time event.
+
 ### A control never uses a disabled source
 
 A source left out of `sources:` is switched off for controls as for collection, whatever its
@@ -418,7 +425,7 @@ this is how it is wired and what must not change.
 - **Which cycles are recorded is decided in `ControlProcess.cycle()`**: `active` after a window
   was spent, `fail_safe` where the cycle failed while the gate had it operating. A gate that
   raises counts as operating, because its rules are only evaluated once the control is enabled:
-  `enable_when` inside its period, and `active_period.also_when` outside it, where the answer
+  `acting.when` inside its period, and `acting.period.also_when` outside it, where the answer
   decides whether it acts. A failure of the *closing edge's* command also takes the fail-safe
   path, and is not recorded: that cycle is the first outside the period. Which inputs used a
   `fallback` is logged, from what `gather()` reports through its `fallbacks` argument, and not
@@ -457,10 +464,12 @@ A first-order linear model of how a control's reading responds to its devices an
 plant", has the formula and what each value means; the MCP tool is `fit_control_model` in
 `toinflux/mcp_controls.py`. This is what must not change and why.
 
-- **One model for the fit and for a planner.** `PlantModel.rate()`, `step()`, `parameters()` and
-  `from_parameters()` are the whole contract, and the parameter names (`model_constant`,
-  `model_self`, `model_device_<device>`, `model_input_<input>`, and `model_noise`, the sensor's
-  noise variance the plan filters the reading by) are what a control document holds them as. A planner steps the same class a fit produced, so the two cannot disagree about what a
+- **One model for the fit and for a planner.** `PlantModel.rate()`, `step()`, `parameters()`,
+  `from_parameters()` and `document_section()` are the whole contract. A document holds the model
+  as its `model` section (`constant`, `self`, `devices`, `inputs`, and `noise`, the sensor's
+  noise variance the plan filters the reading by); `controls.model_parameters()` names each as a
+  rule reads it (`model_constant`, `model_device_<device>` and so on), which is the form
+  `from_parameters()` takes. A planner steps the same class a fit produced, so the two cannot disagree about what a
   number means. `TestTheParametersRoundTrip` in `tests/test_plant_model.py` holds the names.
 - **`PlantModel.step()` is the exact solution over the step**, the reading relaxing exponentially
   toward where the rate is zero with the outputs and inputs held. Rejected: one straight-line
@@ -639,12 +648,12 @@ parses only the plan's own three rule slots, which
   moment and its neighbour, times the span), because its own points are written that far apart.
 - **Only inputs the plan reads are asked for future values** (`inputs_read()`, shared with
   validation): the model's input terms, and every input read by `plan.lower`, `plan.upper`,
-  `plan.cost`, `enable_when`, `active_period.also_when` and `output.max_level` - less the input
-  `pid.input` names, which the plan predicts rather than reads. An input nothing there reads neither
+  `plan.cost`, `acting.when`, `acting.period.also_when` and `output.max_level` - less the input
+  `controls` names, which the plan predicts rather than reads. An input nothing there reads neither
   shortens the horizon nor needs a fallback. Which names a rule reads is asked of the parser, by
   `plant_model.rule_reads()`, shared with the fit.
 - **The gate and `output.max_level` are honoured at every step.** Rules that read nothing of the
-  controlled reading are worked out once per step; one that reads the input `pid.input` names is
+  controlled reading are worked out once per step; one that reads the input `controls` names is
   worked out at each reading the plan considers, through the Step's `allowed` and `pricing`, with
   the answer shared by every option at that reading. The cap is applied as `staging.cap_ladder()`
   reads one: a rung above it is removed, and so is any mix that spends time on one. `max_level`
@@ -709,35 +718,35 @@ to. This is what must not change and why.
   integral, which is two controllers making one decision. **Rejected: feed-forward plus a PID
   trim** (demand = plan level + PID), which brings back a setpoint anchored to the reading now
   and two loops reacting to one error.
-- **The plan starts from the reading filtered by `model_noise`** (`plant_model.StateEstimate`, a
+- **The plan starts from the reading filtered by `model.noise`** (`plant_model.StateEstimate`, a
   steady-state Kalman filter; the reading itself without it), and its limits move in by
   `StateEstimate.backoff()`. Both are stored with the bias across a restart. **Rejected: learning
   the noise at run time**: a night of a slow plant's cycles is too few, so the fit measures it.
 - **Integral action comes from a bias estimate**, not a PID: offset-free model predictive
   control. Each cycle's miss against the filtered prediction is turned into the constant rate
-  that would have explained it (`plant_model.rate_offset()`, the inverse of what a change to `model_constant`
+  that would have explained it (`plant_model.rate_offset()`, the inverse of what a change to `model.constant`
   does to `PlantModel.step()`), and folded into `plant_model.BiasEstimate` with a weight of the
   cycle's share of the time constant. The process plans and predicts with the model corrected by
   it (`_planning_model()`), so what it integrates is what is still unexplained and it settles
   where the corrected model predicts the plant. Learned wherever there is an error to learn from,
   planned cycle or not. **From the filtered miss, not the raw error**, or a filter that leans on the
   model trusts a wrong one until the bias learns. The time constant is `plan.bias_hours`, else the model's own,
-  `1 / |model_self|` (`bias_hours()`), so a fast plant corrects in minutes and a slow one over
+  `1 / |model.self|` (`bias_hours()`), so a fast plant corrects in minutes and a slow one over
   hours with nothing set; one hour where the model has no time constant. Bounded by what every
-  device at full output could move the reading by (`bias_bound()`), not by `model_constant`,
+  device at full output could move the reading by (`bias_bound()`), not by `model.constant`,
   which may be near zero in a model carrying its drift on an input.
 - **The bias is kept, unlike the PID's integral.** An integral is a demand, right for the stretch
   it was earned in, and a stale one drives the devices directly, so a hold longer than
   `RESUMABLE_HOLD_SECONDS` drops it and a restart resumes it only within `RESUMABLE_CYCLES`. The
   bias is how far the model is off this plant, which mostly holds from one night to the next, and
   a stale one only nudges a plan that still starts from the measured reading and still keeps its
-  limits. So it is held through any idle gap - `active_period.also_when` can bring a control in at
+  limits. So it is held through any idle gap - `acting.period.also_when` can bring a control in at
   any moment - and resumed after a restart however old (`TransitionLog.bias_state()`, its own
   `bias` section, written with the loop state each cycle), judged only by its fingerprint,
-  `controller.bias_fingerprint()`: the loop's own fingerprint less the PID section bar
-  `pid.input`, less the plan section, since gains, setpoint, limits, cost, step, horizon and
+  `controller.bias_fingerprint()`: the loop's own fingerprint less the PID section, less the
+  plan section, since gains, setpoint, limits, cost, step, horizon and
   `bias_hours` change what is chased or how fast, not what the model gets wrong, and less every
-  parameter but the model's own and those `pid.input` names, a device's `power`, and
+  parameter but those `controls` names, a device's `power`, and
   `output.max_level` and `output.cycle_seconds`. Limits are usually written as a parameter (a
   `floor` that `plan.lower` reads), so keeping every parameter made the commonest tuning edit
   discard the bias. Exclusion rather than inclusion, for the reason `Controller.fingerprint`
@@ -762,7 +771,7 @@ to. This is what must not change and why.
 - **No plan never means no control.** A `PlanningError` (no model, forecasts too short or ending
   before now, the deadline passed) or a `SourceConnectionError` reading the forecasts leaves the
   cycle to the PID on `pid.setpoint`, exactly as a control without a plan, and records `planned`
-  false. A `RuleEvaluationError` from `pid.input` still fails the cycle, as it would without a
+  false. A `RuleEvaluationError` from `controls` still fails the cycle, as it would without a
   plan, and a `ConfigError` still stops the control. A first step that runs the state the
   devices are left in, which only a gate reading the reading can produce while the cycle acts,
   has no level to command, so the PID decides that cycle.

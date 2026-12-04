@@ -71,7 +71,7 @@ INPUT_SOURCE_PREFIX = "from_"
 ACTIVE = "active"
 
 #: ``state`` for a cycle inside the active period, or outside it deciding whether
-#: ``active_period.also_when`` held, that could not run the loop - an input
+#: ``acting.period.also_when`` held, that could not run the loop - an input
 #: stale or unreadable, a rule that could not be evaluated - and fell to the safe state.
 #: Not ``held``: that word already means a device inside its ``min_transition_seconds``, in
 #: the ``-v`` line and in ``get_control_state``, and one word with two meanings in the same
@@ -241,7 +241,7 @@ class ControlRecord(DataHandler):
         "model_bias": {
             "kind": "gauge",
             "description": "How far the model is off the plant, in input's units per hour, learned from "
-            "prediction_error and added to model_constant for planning: the planned control's integral action. "
+            "prediction_error and added to model.constant for planning: the planned control's integral action. "
             "Negative where the reading falls faster than the model says. Settles where the corrected model "
             "predicts the plant; a large or steadily drifting value means the model wants refitting. Kept "
             "across idle hours and restarts; starts from zero after the model or the plant's description "
@@ -250,13 +250,13 @@ class ControlRecord(DataHandler):
         "estimate": {
             "kind": "gauge",
             "description": "Where the plan took input to be, in input's units: input filtered by what the "
-            "model predicted of it, by the sensor's noise the fit measured (model_noise). The same as input "
-            "where the model has no model_noise. Written only where planned is true.",
+            "model predicted of it, by the sensor's noise the fit measured (model.noise). The same as input "
+            "where the model has no model.noise. Written only where planned is true.",
         },
         "backoff": {
             "kind": "gauge",
             "description": "How far the plan moves its limits in, in input's units, for how far input may truly "
-            "be from estimate: twice the uncertainty a cycle on, from model_noise, plus any miss model_bias "
+            "be from estimate: twice the uncertainty a cycle on, from model.noise, plus any miss model_bias "
             "has not yet absorbed where the plant is doing worse than the model. The plan keeps lower plus "
             "this, and upper less it; where they are closer than twice this, they meet in the middle "
             "instead. Written only where planned is true.",
@@ -270,11 +270,11 @@ class ControlRecord(DataHandler):
         "state": {
             "kind": "state",
             "description": "Whether the loop ran: 'active' where it did this cycle, 'fail_safe' where the "
-            "cycle was inside the active period, or outside it deciding whether active_period.also_when held, "
+            "cycle was inside the active period, or outside it deciding whether acting.period.also_when held, "
             "but could not run the loop (an input stale or unreadable, "
             "or a rule that could not be evaluated), so the devices went to their safe state and no other "
             "field was written. No point at all is written while a control is disabled, outside its active "
-            "period or gated off by enable_when.",
+            "period or gated off by acting.when.",
         },
     }
 

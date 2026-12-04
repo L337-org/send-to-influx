@@ -27,6 +27,7 @@ from simple_pid import PID
 from toinflux.exceptions import ConfigError
 from toinflux.general import render_values
 from toinflux.controls import (
+    CONTROLLED_KEY,
     DEFAULT_CYCLE_SECONDS,
     RESUMABLE_HOLD_SECONDS,
     SETPOINT_NAME,
@@ -77,10 +78,11 @@ class StepTerms:
 #: fingerprint is everything else, so a key added to the format is covered without anybody
 #: remembering to add it - which is the mistake this list exists to stop repeating.
 #:
-#: `name` and `enabled` are bookkeeping. `timezone` and `active_period` say when a control
-#: acts, `enable_when` says whether, and `safe_state` says what happens when it does not -
-#: none of which changes the units or the range of an error accumulated while it was acting.
-_LOOP_IRRELEVANT_KEYS = frozenset({"name", "enabled", "timezone", "enable_when", "safe_state", "active_period"})
+#: `name` and `enabled` are bookkeeping. `timezone` and `acting.period` say when a control
+#: acts, `acting.when` says whether, and `acting.safe_state` says what happens when it does
+#: not - none of which changes the units or the range of an error accumulated while it was
+#: acting, so the whole of `acting` is left out.
+_LOOP_IRRELEVANT_KEYS = frozenset({"name", "enabled", "timezone", "acting"})
 
 #: The same, at the positions the format puts them. `max_age` decides how fresh a reading must
 #: be rather than what it measures, `fallback` what to assume when there is none, and a
@@ -122,7 +124,7 @@ def document_digest(document):
     document that was running", for a report a control wrote about itself.
 
     Args:
-        document (dict): the control document
+        document (dict): the control document, in the current layout
 
     Returns:
         str: a short digest, stable across processes and Python versions
@@ -134,8 +136,12 @@ def document_digest(document):
 def _loop_material(document):
     """Return the document reduced to what the loop's memory is meaningful against.
 
+    Taken over the current layout, which a 7.0 document is converted to on load, so converting
+    a document keeps its memory. Memory stored by 7.0 does not match, so each control starts
+    afresh once at the upgrade to 7.1.
+
     Args:
-        document (dict): the control document
+        document (dict): the control document, in the current layout
 
     Returns:
         dict: the same document without the parts that do not bear on the memory
@@ -179,36 +185,28 @@ def bias_fingerprint(document):
     gives: a missed exclusion costs some re-learning, a missed inclusion resumes from an
     estimate about another plant. Its few are the loop's, and:
 
-    - the plan's own section and the PID's bar the reading it names: gains, a setpoint rule,
-      limits, cost, step, horizon and the bias's own time constant change what is chased or
-      how quickly, not what the model gets wrong;
-    - every parameter except the model's own and any the controlled reading is built from, so
-      editing the floor a limit reads keeps the bias as editing the limit itself does. A
-      parameter is kept where its name merely appears in ``pid.input``, which errs towards
-      keeping it;
+    - the plan's own section and the PID's: gains, a setpoint rule, limits, cost, step,
+      horizon and the bias's own time constant change what is chased or how quickly, not what
+      the model gets wrong;
+    - the parameters, except any the controlled reading is built from: editing the floor a
+      limit reads keeps the bias as editing the limit itself does. A parameter is kept where
+      its name merely appears in ``controls``, which errs towards keeping it;
     - a device's ``power``, and ``output.max_level`` and ``output.cycle_seconds``.
 
     The model, the devices and their ladder, what each input reads and the controlled reading
     are all still in it.
 
     Args:
-        document (dict): the control document
+        document (dict): the control document, in the current layout
 
     Returns:
         str: a short digest, stable across processes and Python versions
     """
-    material = {key: value for key, value in _loop_material(document).items() if key != "plan"}
-    pid = material.get("pid")
-    reading = ""
-    if isinstance(pid, dict):
-        material["pid"] = {key: value for key, value in pid.items() if key == "input"}
-        reading = str(pid.get("input") or "")
+    material = {key: value for key, value in _loop_material(document).items() if key not in ("plan", "pid")}
     parameters = material.get("parameters")
     if isinstance(parameters, dict):
-        read = set(_NAME.findall(reading))
-        material["parameters"] = {
-            name: value for name, value in parameters.items() if str(name).startswith("model_") or name in read
-        }
+        read = set(_NAME.findall(str(document.get(CONTROLLED_KEY) or "")))
+        material["parameters"] = {name: value for name, value in parameters.items() if name in read}
     for section, setting in _BIAS_IRRELEVANT_AT:
         entries = material.get(section)
         if isinstance(entries, dict):
@@ -272,7 +270,7 @@ class Controller:
         # Only the starting output may read the setpoint - see `CONTROL_RULE_SLOTS`.
         tunings = document.get("pid") or {}
         self._setpoint_rule = _rule(tunings.get("setpoint"), names, "pid.setpoint")
-        self._input_rule = _rule(tunings.get("input"), names, "pid.input")
+        self._input_rule = _rule(document.get(CONTROLLED_KEY), names, CONTROLLED_KEY)
         self._starting_rule = _rule(
             tunings.get("starting_output"), names + (SETPOINT_NAME,), "pid.starting_output", optional=True
         )
@@ -330,7 +328,7 @@ class Controller:
         return self._max_level_rule
 
     def reading(self, bindings):
-        """Return the controlled reading, ``pid.input`` evaluated with this cycle's bindings.
+        """Return the controlled reading, ``controls`` evaluated with this cycle's bindings.
 
         For a caller that needs it before stepping, such as a planner planning from it.
 
@@ -343,7 +341,7 @@ class Controller:
         Raises:
             RuleEvaluationError: where it could not be evaluated, or is not a finite number
         """
-        return finite(self._input_rule.evaluate(bindings), "pid.input")
+        return finite(self._input_rule.evaluate(bindings), CONTROLLED_KEY)
 
     def step(self, bindings, dt=None, frozen=frozenset(), states=None):
         """Run one cycle and return how the window should be spent.
@@ -380,7 +378,7 @@ class Controller:
         # however good the data becomes. A control that fails safe for ever after one bad
         # rule evaluation is worse than one that skips a cycle.
         setpoint = finite(self._setpoint_rule.evaluate(bindings), "pid.setpoint")
-        process_variable = finite(self._input_rule.evaluate(bindings), "pid.input")
+        process_variable = finite(self._input_rule.evaluate(bindings), CONTROLLED_KEY)
         # The setpoint as a name, for the starting output. Its value rather than its text, so a
         # rule reading it cannot drift from the setpoint actually in force.
         later = {**bindings, SETPOINT_NAME: setpoint}
@@ -498,7 +496,7 @@ class Controller:
         """
         level = finite(level, "the planned level")
         setpoint = finite(setpoint, "the plan's target")
-        process_variable = finite(self._input_rule.evaluate(bindings), "pid.input")
+        process_variable = finite(self._input_rule.evaluate(bindings), CONTROLLED_KEY)
         ladder, curve = self._ladders(bindings, frozen, states)
         plan = plan_window(ladder, level, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
         low, high = self.pid.output_limits
@@ -612,7 +610,7 @@ class Controller:
         `max_level` changes the range the integral is clamped into - both left this digest
         identical, so a loop earned against one scale was handed back for another.
 
-        Deliberately not the whole document: a changed `enable_when`, safe state or input
+        Deliberately not the whole document: a changed `acting.when`, safe state or input
         max_age does not make the accumulated error wrong, and discarding it for those would
         throw away the settling time this exists to save.
 
@@ -665,7 +663,7 @@ class Controller:
         had:
 
         A restart that lands while the control is not acting - outside its window, or with
-        `enable_when` false - is never held by anything, and simple-pid only resets on a real
+        `acting.when` false - is never held by anything, and simple-pid only resets on a real
         manual-to-automatic change, so `resume` at the next opening did nothing and this
         integral was used hours later with no age check at all.
 
@@ -707,7 +705,7 @@ class Controller:
     def hold(self) -> None:
         """Stop the integral accumulating while the control is not actuating.
 
-        A control outside its active period, or gated off by ``enable_when``, is not
+        A control outside its active period, or gated off by ``acting.when``, is not
         controlling anything - so an error term measured against a setpoint nobody is
         chasing is not information, and integrating it means resuming with a demand built
         from a period when the actuators were deliberately idle.

@@ -147,7 +147,7 @@ def states_were_declared(bridge, control, settle=2.0):
     bridge is: with one of two heaters never commanded, a genuinely undeclared combination
     reports clean. In practice the startup safe-state assertion commands every device before
     a cycle runs, so the set completes immediately - but that cover disappears under
-    ``safe_state: leave_unchanged``, which commands nothing, and after any ``bridge.clear()``.
+    ``acting.safe_state: leave_unchanged``, which commands nothing, and after any ``bridge.clear()``.
     Pair this with :func:`devices_unenergised`, which reads the bridge directly and needs no
     command history.
 

@@ -32,7 +32,7 @@ isn't covered here, look in `architecture/`.
 │   ├── supervision.py      # the parent side: starts one child per control, watchdog, backoff, safe state
 │   ├── control_process.py  # the child side: one control's cycle - gather, decide, command, fail safe
 │   ├── controller.py       # the PID itself, on simple-pid, and the checks that keep it out of nan
-│   ├── gating.py           # whether a control may act this cycle (enabled/period/enable_when), DeviceGuard
+│   ├── gating.py           # whether a control may act this cycle (enabled, acting.period, acting.when), DeviceGuard
 │   ├── schedule.py         # the active period in the control's own zone, across daylight saving
 │   ├── staging.py          # the stage ladder and time-proportioning between adjacent rungs
 │   ├── transitions.py      # when each device last moved and what the loop had learned, so

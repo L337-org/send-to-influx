@@ -556,8 +556,7 @@ class TestSavingAControl:
         """A plan with no model yet runs on its setpoint rule: valid, and worth saying to the
         client composing it, which never sees `--check-config`."""
         document = copy.deepcopy(CONTROL_EXAMPLES["with_a_plan"]["document"])
-        for parameter in [name for name in document["parameters"] if name.startswith("model_")]:
-            del document["parameters"][parameter]
+        del document["model"]
         result = _save_control_result(document["name"], document, state_directory.settings_file, _Reloading())
         assert any("model" in warning for warning in result["warnings"]), result
         plain = _save_control_result("conservatory", conservatory(), state_directory.settings_file, _Reloading())
@@ -1028,7 +1027,7 @@ class TestTheWriteToolsDoNotInterleave:
 
         state_directory.write_control(conservatory(enabled=False))
         held = []
-        real = module.load_control
+        real = module.load_control_moves
 
         def watched(name, settings_file=None):
             """Record whether the lock is held while the document is read.
@@ -1038,16 +1037,16 @@ class TestTheWriteToolsDoNotInterleave:
                 settings_file (str or None): the settings path
 
             Returns:
-                dict: the loaded document
+                tuple: the loaded document and what converting it moved
             """
             held.append(module._WRITE_LOCK.locked())
             return real(name, settings_file)
 
-        module.load_control = watched
+        module.load_control_moves = watched
         try:
             _set_enabled_result("conservatory", True, state_directory.settings_file, _Reloading())
         finally:
-            module.load_control = real
+            module.load_control_moves = real
         assert held == [True], "the document was read outside the lock, so an edit can land between"
 
 
@@ -1139,11 +1138,12 @@ class TestReportingWhatAControlHasWorkedOut:
 
         installation.bridge.lights["9"] = bulb("office-lamp")
         document = conservatory(name="lamp")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         document["parameters"] = {"target": 1000}
+        document["controls"] = "lux"
         document["inputs"] = {"lux": {"source": "hue", "field": "L", "max_age": 60}}
-        document["pid"] = {"input": "lux", "setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0}
+        document["pid"] = {"setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0}
         document["devices"] = {"lamp": {"source": "hue", "device": "office-lamp", "parameter": "brightness_pct"}}
         document["output"] = {
             "cycle_seconds": 60,
@@ -1346,7 +1346,7 @@ class TestReportingWhatAControlHasWorkedOut:
         log = TransitionLog("conservatory", state_directory.settings_file)
         report = {
             "planning": False,
-            "reason": "the parameters hold no usable model",
+            "reason": "there is no usable model",
             "since": 1000.0,
             "last_planned_at": 900.0,
             "reaches": None,
@@ -1560,7 +1560,7 @@ class TestFittingAControlsModel:
 
         def fake(*args):
             calls.append(args)
-            return {"parameters": {}}
+            return {"model": {}}
 
         monkeypatch.setattr(plant_model, "fit_control_model", fake)
         yield calls
@@ -1578,7 +1578,7 @@ class TestFittingAControlsModel:
             "control": "conservatory",
             "start": "2026-11-01T00:00:00Z",
             "end": "2026-11-02T00:00:00Z",
-            "parameters": {},
+            "model": {},
         }
         (args,) = fitted
         name, document, settings, settings_file, start, end, fields, extra = args
@@ -1617,3 +1617,161 @@ class TestFittingAControlsModel:
     def test_extra_inputs_that_are_not_a_mapping_are_refused(self, state_directory, fitted):
         with pytest.raises(ToolParamError, match="extra_inputs must map a name"):
             _fit_model_result("conservatory", "-1d", "now", None, ["solar"], state_directory.settings_file)
+
+
+def _in_the_7_0_layout(**overrides):
+    """Return the harness's conservatory written as a 7.0 document, with a model to move too.
+
+    Built by hand, so a fault in the conversion cannot be mirrored in the fixture it is
+    tested against.
+
+    Args:
+        **overrides: top-level keys to set on the result
+
+    Returns:
+        dict: the document, in the 7.0 layout
+    """
+    current = conservatory()
+    document = {
+        "name": current["name"],
+        "enabled": current["enabled"],
+        "timezone": current["timezone"],
+        "inputs": current["inputs"],
+        "parameters": {"target": 18.0, "model_constant": 0.5, "model_self": -0.2, "model_device_far": 1.0},
+        "pid": {"input": current["controls"], **current["pid"]},
+        "devices": current["devices"],
+        "output": current["output"],
+        "safe_state": current["acting"]["safe_state"],
+        "active_period": current["acting"]["period"],
+    }
+    document.update(overrides)
+    return document
+
+
+def _on_disk(installation, name="conservatory"):
+    """Return a control's file exactly as stored, in the order it was written.
+
+    Args:
+        installation (Installation): the state directory
+        name (str): the control
+
+    Returns:
+        dict: the parsed file
+    """
+    from toinflux.controls import control_path
+
+    with open(control_path(name, installation.settings_file), encoding="utf-8") as handle:
+        return yaml.safe_load(handle)
+
+
+class TestADocumentInThe70Layout:
+    """Saved over MCP, a document is stored in the current layout whatever layout it was sent
+    in, and the result says so: storing something other than what was sent is acceptable only
+    where nobody comparing the two is surprised."""
+
+    MOVED = (
+        "pid.input",
+        "parameters.model_constant",
+        "parameters.model_self",
+        "parameters.model_device_far",
+        "safe_state",
+        "active_period",
+    )
+
+    def test_saving_one_stores_it_in_the_current_layout(self, state_directory):
+        from toinflux.controls import upgrade_layout
+
+        sent = _in_the_7_0_layout()
+        expected, _moves = upgrade_layout(copy.deepcopy(sent))
+        _save_control_result("conservatory", copy.deepcopy(sent), state_directory.settings_file, _Reloading())
+        stored = _on_disk(state_directory)
+        assert stored == expected
+        # The order too: the documented one, which is the whole of what makes a converted file
+        # read as the documentation explains it.
+        assert list(stored) == [
+            "name",
+            "enabled",
+            "timezone",
+            "controls",
+            "inputs",
+            "parameters",
+            "devices",
+            "output",
+            "acting",
+            "model",
+            "pid",
+        ]
+        assert list(stored["acting"]) == ["period", "safe_state"]
+        assert stored["controls"] == "inside"
+        assert stored["parameters"] == {"target": 18.0}
+        assert stored["model"] == {"constant": 0.5, "self": -0.2, "devices": {"far": 1.0}}
+        assert "input" not in stored["pid"]
+
+    def test_saving_one_lists_each_key_it_moved(self, state_directory):
+        from toinflux.controls import upgrade_layout
+
+        sent = _in_the_7_0_layout()
+        _expected, moves = upgrade_layout(copy.deepcopy(sent))
+        result = _save_control_result("conservatory", sent, state_directory.settings_file, _Reloading())
+        assert result["warnings"][: len(moves)] == [move.on_save() for move in moves]
+        for old in self.MOVED:
+            assert any(warning.startswith(f"{old} was stored as ") for warning in result["warnings"]), old
+
+    def test_a_key_at_both_locations_keeps_the_new_one_and_says_the_old_was_not_stored(self, state_directory):
+        sent = _in_the_7_0_layout(controls="inside")
+        sent["pid"]["input"] = "outside"
+        result = _save_control_result("conservatory", sent, state_directory.settings_file, _Reloading())
+        stored = _on_disk(state_directory)
+        assert stored["controls"] == "inside"
+        assert "input" not in stored["pid"]
+        assert "pid.input was not stored because controls is also set, and controls is the one in force" in (
+            result["warnings"]
+        )
+
+    def test_get_control_returns_it_as_stored_and_says_so(self, state_directory):
+        from toinflux.controls import save_control as store, upgrade_layout
+
+        sent = _in_the_7_0_layout()
+        store("conservatory", sent, state_directory.settings_file)
+        result = _get_control_result("conservatory", state_directory.settings_file)
+        assert result["document"] == sent
+        _expected, moves = upgrade_layout(sent)
+        assert result["warnings"][:-1] == [move.at_load() for move in moves]
+        assert "save it back unchanged with save_control" in result["warnings"][-1]
+
+    def test_saving_back_what_get_control_returned_converts_it(self, state_directory):
+        """The whole migration over MCP: read, and save back unchanged."""
+        from toinflux.controls import save_control as store, upgrade_layout
+
+        sent = _in_the_7_0_layout()
+        store("conservatory", sent, state_directory.settings_file)
+        read = _get_control_result("conservatory", state_directory.settings_file)["document"]
+        _save_control_result("conservatory", read, state_directory.settings_file, _Reloading())
+        assert _on_disk(state_directory) == upgrade_layout(sent)[0]
+        assert "warnings" not in _get_control_result("conservatory", state_directory.settings_file)
+
+    def test_a_current_document_comes_back_without_warnings(self, stored):
+        assert "warnings" not in _get_control_result("conservatory", stored.settings_file)
+
+    def test_enabling_one_stores_it_converted_and_says_so(self, state_directory):
+        from toinflux.controls import save_control as store, upgrade_layout
+
+        sent = _in_the_7_0_layout(enabled=False)
+        store("conservatory", sent, state_directory.settings_file)
+        result = _set_enabled_result("conservatory", True, state_directory.settings_file, _Reloading())
+        converted, moves = upgrade_layout(sent)
+        assert _on_disk(state_directory) == dict(converted, enabled=True)
+        assert result["warnings"] == [move.on_save() for move in moves]
+
+    def test_a_refusal_says_where_each_moved_key_now_is(self, state_directory):
+        """The problems name the current locations, which the client did not send, so the
+        refusal says what it read each one as."""
+        sent = _in_the_7_0_layout()
+        sent["active_period"] = dict(sent["active_period"], **{"from": "25:00"})
+        with pytest.raises(ToolParamError) as refused:
+            _save_control_result("conservatory", sent, state_directory.settings_file, _Reloading())
+        message = str(refused.value)
+        assert "acting.period.from" in message
+        assert "active_period is now acting.period" in message
+        assert "pid.input is now controls" in message
+        assert not os.path.exists(os.path.join(state_directory.state_dir, "controls", "conservatory.yaml"))

@@ -19,6 +19,7 @@ import pytest
 
 from tests.harness.installation import Installation, conservatory
 from toinflux.control_record import ACTIVE, FAIL_SAFE, ControlRecord
+from toinflux.controls import model_parameters
 from toinflux.mcp_controls import _fit_model_result
 from toinflux.openmeteo import OpenMeteo
 from toinflux.plant_model import PlantModel
@@ -88,9 +89,10 @@ def test_a_recorded_plant_is_fitted_from_what_the_server_returns(installation):
     result = _fit_model_result(
         "conservatory", "2023-11-14T00:00:00Z", "2023-11-16T00:00:00Z", ["outside"], None, installation.settings_file
     )
+    fitted = model_parameters({"model": result["model"]})
     for name, value in TRUTH.parameters().items():
         if value:
-            assert result["parameters"][name] == pytest.approx(value, rel=0.1), name
+            assert fitted[name] == pytest.approx(value, rel=0.1), name
     # The fail-safe cycle carries `state` alone, and breaks the step into it and the one out.
     assert result["skipped"] == {"not_acting": 2, "gap": 0, "no_device_point": 0, "inputs": {}}
     assert result["samples"]["fitted"] + result["samples"]["held_out"] == STEPS - 3

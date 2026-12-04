@@ -69,8 +69,11 @@ from toinflux.controls import (
     control_writes_enabled,
     controls_enabled,
     load_control,
+    load_control_moves,
+    load_stored_control,
     require_valid_control_name,
     section,
+    upgrade_layout,
     validate_control,
 )
 
@@ -360,17 +363,16 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
         """Store a control loop document under `name`, replacing any control of that name,
         and put it into effect at once.
 
-        Call `get_control_schema` first: the document must be valid in full, and it is
-        checked before anything is written. An invalid one is refused and changes nothing -
-        the control that was there keeps running the document it already had - and every
-        problem comes back together rather than one per attempt.
+        Call `get_control_schema` first: the whole document is checked before anything is
+        written. An invalid one is refused and changes nothing, and every problem comes back
+        at once.
 
-        An enabled control actuates devices from its next cycle, without a restart. To
-        write one without running it yet, save it with `enabled: false` and turn it on
-        with `set_control_enabled` once you are happy with it.
+        An enabled control actuates devices from its next cycle, without a restart. To store
+        one without running it, save it with `enabled: false` and turn it on later with
+        `set_control_enabled`.
 
-        Replacing a running control stops it, makes its devices safe, and starts the new
-        document - so an edit is a restart rather than a change applied mid-cycle.
+        Replacing a running control stops it, makes its devices safe and starts the new
+        document: an edit is a restart, not a change applied mid-cycle.
 
         To change one thing about a control that exists, read it with `get_control`, alter
         that key and send the whole document back. Composing a replacement from memory is
@@ -378,6 +380,9 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
         `sections` is everything that differs, `device_plan` the subset deciding which
         devices are commanded and when. An unexpected entry there means you changed more
         than you meant to. `warnings` says what is valid but likely unintended.
+
+        A document in the 7.0 layout is stored in the current one, meaning the same, and
+        `warnings` lists each key moved: saving back what `get_control` returned converts it.
         """
         return await anyio.to_thread.run_sync(_save_control_result, name, document, settings_file, supervisor)
 
@@ -395,9 +400,9 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
         devices safe rather than leaving them wherever the last cycle put them. Both take
         effect without restarting the service. An unknown control is an error.
 
-        The separate tool exists because this is the common edit and the safe one: unlike
-        `save_control` it cannot change what a control does, only whether it does it. Use it to park a loop
-        you want to keep, or to commission one saved with `enabled: false`.
+        Unlike `save_control` it cannot change what a control does, only whether it does
+        it: use it to park a loop, or to commission one saved with `enabled: false`. A
+        document in the 7.0 layout is stored in the current one, as `warnings` says.
 
         Already in the requested state is success, not an error, and says so. Use
         `list_controls` for the names and which are on.
@@ -747,14 +752,14 @@ def _register_model_fit(server, settings, settings_file):
             """Fit a model of how a control's reading responds to its devices and inputs, from
             its recorded cycles, and measure how well it predicts.
 
-            Per hour: rate = model_constant + model_self * reading + sum(model_device_<device> *
-            output) + sum(model_input_<input> * value). Output is a switched device's share of
-            the cycle on (0 to 1), or a driven one's value. A positive device coefficient raises
-            the reading, a negative one lowers it; `rungs` gives each rung's rate and the level it
-            suggests. The `parameters` go in the control's `parameters`.
+            Per hour: rate = constant + self * reading + sum(devices[device] * output) +
+            sum(inputs[input] * value). Output is a switched device's share of the cycle on (0
+            to 1), or a driven one's value. A positive device coefficient raises the reading, a
+            negative one lowers it; `rungs` gives each rung's rate and the level it suggests.
+            `model` is the control's `model` section as it should be saved.
 
             `fields`: declared input names to fit against; default every input except the
-            clock and what `pid.input` reads. `extra_inputs`: name -> input declaration, for an
+            clock and what `controls` reads. `extra_inputs`: name -> input declaration, for an
             undeclared field. `start`/`end`: `now`, an offset such as `-14d`, or ISO 8601.
 
             The last quarter is held out: `prediction` gives the one-step and free-run error
@@ -1055,7 +1060,8 @@ def _control_schema_result(settings, settings_file=None, supervisor=None):
                 for _path, where, optional, reads in CONTROL_RULE_SLOTS
             ],
             "names": (
-                "a rule may read the keys of `inputs` and `parameters` and nothing else; "
+                "a rule may read the keys of `inputs` and `parameters`, and the model as model_constant, "
+                "model_self, model_noise, model_device_<device> and model_input_<input>, and nothing else; "
                 "an undeclared name is refused when the document is validated. A slot marked "
                 f"`reads_setpoint` may also read `{SETPOINT_NAME}`, the setpoint as evaluated "
                 f"this cycle, and no input or parameter may be called `{SETPOINT_NAME}`"
@@ -1201,7 +1207,7 @@ def _reload_outcome(supervisor, name):
     }
 
 
-def _validated_document(name, document, settings_file=None):
+def _validated_document(name, document, settings_file=None, moves=()):
     """Return a document fit to store, or raise with everything wrong with it.
 
     **Validation is here and not in** :func:`toinflux.controls.save_control`, which writes
@@ -1218,6 +1224,8 @@ def _validated_document(name, document, settings_file=None):
         document (dict): the document as the client sent it
         settings_file (str or None): the settings path the process was started with, so a
             source can be checked against this installation and not only against the build
+        moves (collections.abc.Iterable): what converting it from the 7.0 layout moved, so a
+            refusal naming a key's new location also says where it was sent
 
     Returns:
         dict: the same document, once it is known to be valid
@@ -1232,9 +1240,16 @@ def _validated_document(name, document, settings_file=None):
         )
     errors = validate_control(name, document, load_settings(settings_file))
     if errors:
+        moved = [move for move in moves if not move.ignored]
+        layout = (
+            " The document is in the 7.0 layout and was checked as converted, so problems name "
+            "where each key now belongs: " + "; ".join(f"{move.old} is now {move.new}" for move in moved) + "."
+            if moved
+            else ""
+        )
         raise ToolParamError(
             f"control {name!r} is not valid and nothing has been written; "
-            f"call get_control_schema for the format. Problems: " + "; ".join(errors)
+            f"call get_control_schema for the format. Problems: " + "; ".join(errors) + layout
         )
     return document
 
@@ -1296,25 +1311,32 @@ def _save_control_result(name, document, settings_file, supervisor):
         settings_file (str or None): the settings path the process was started with
         supervisor (Supervisor or None): the running supervisor, where there is one
 
+    **A document in the 7.0 layout is stored in the current one**, with each key it moved
+    named in the result's ``warnings``: the meaning is unchanged, and storing something other
+    than what was sent is acceptable only where the result says so.
+
     Returns:
         dict: the tool's result
 
     Raises:
         ToolParamError: the document is not valid
     """
-    document = _validated_document(name, document, settings_file)
+    document, moves = upgrade_layout(document)
+    document = _validated_document(name, document, settings_file, moves)
     with _WRITE_LOCK:
-        return _save_validated(name, document, settings_file, supervisor)
+        return _save_validated(name, document, settings_file, supervisor, moves)
 
 
-def _save_validated(name, document, settings_file, supervisor):
+def _save_validated(name, document, settings_file, supervisor, moves=()):
     """Store a document already known to be valid, under the write lock.
 
     Args:
         name (str): the control's name
-        document (dict): the document to store, already validated
+        document (dict): the document to store, already validated and in the current layout
         settings_file (str or None): the settings path the process was started with
         supervisor (Supervisor or None): the running supervisor, where there is one
+        moves (collections.abc.Iterable): :class:`toinflux.controls.LayoutMove`, what
+            converting the document as sent to the current layout moved
 
     Returns:
         dict: the tool's result
@@ -1376,7 +1398,13 @@ def _save_validated(name, document, settings_file, supervisor):
     # What `--check-config` would say of it: valid, but likely not what was meant - a plan with
     # no model yet, a limit that holds round the clock. Here because the client composing the
     # document is the one who can act on it, and it never sees `--check-config`.
-    warnings = control_warnings(document, load_settings(settings_file))
+    warnings = [move.on_save() for move in moves] + control_warnings(document, load_settings(settings_file))
+    if moves:
+        logging.info(
+            "Control %r was sent in the 7.0 layout and stored in the current one: %s",
+            name,
+            "; ".join(move.on_save() for move in moves),
+        )
     if warnings:
         result["warnings"] = warnings
     return result
@@ -1388,7 +1416,7 @@ def _save_validated(name, document, settings_file, supervisor):
 # purpose, and flagging those would warn on every ordinary edit until nobody read the warning.
 # The split is "did you change the machinery" against "did you change the target", because the
 # first is the one somebody does by accident while meaning to do the second.
-DEVICE_PLAN_SECTIONS = ("output", "devices", "safe_state", "active_period", "enable_when", "enabled")
+DEVICE_PLAN_SECTIONS = ("output", "devices", "acting", "enabled")
 
 
 def _changes_against_stored(name, document, settings_file):
@@ -1476,7 +1504,7 @@ def _set_enabled_locked(name, enabled, settings_file, supervisor):
     Raises:
         ToolParamError: the stored document is not valid
     """
-    document = load_control(name, settings_file)
+    document, moves = load_control_moves(name, settings_file)
     # `get(..., True)` for the same reason as the save result: an omitted key is enabled,
     # so `is True` made enabling an already-enabled control look like a change and rewrite
     # the document for nothing.
@@ -1501,15 +1529,19 @@ def _set_enabled_locked(name, enabled, settings_file, supervisor):
                 f"Disable {owner!r} first, then enable {name!r}"
             )
     document["enabled"] = enabled
-    _validated_document(name, document, settings_file)
+    _validated_document(name, document, settings_file, moves)
     store_control(name, document, settings_file)
     logging.info("Control %r was %s over MCP", name, "enabled" if enabled else "disabled")
-    return {
+    result = {
         "control": name,
         "enabled": enabled,
         "changed": True,
         "reload": _reload_outcome(supervisor, name),
     }
+    if moves:
+        # Written back in the current layout, as any save over MCP is, and said so.
+        result["warnings"] = [move.on_save() for move in moves]
+    return result
 
 
 def _delete_control_result(name, settings_file, supervisor):
@@ -1595,10 +1627,19 @@ def _get_control_result(name, settings_file):
         settings_file (str or None): the settings path the process was started with
 
     Returns:
-        dict: the tool's result
+        dict: the tool's result: the document as stored, and ``warnings`` where it is in the 7.0
+        layout, saying which keys to move and that saving it back unchanged moves them
 
     Raises:
         ConfigError: the name is unusable, the control does not exist, or its document
             cannot be parsed
     """
-    return {"name": name, "document": load_control(name, settings_file)}
+    stored = load_stored_control(name, settings_file)
+    result = {"name": name, "document": stored}
+    _current, moves = upgrade_layout(stored)
+    if moves:
+        result["warnings"] = [move.at_load() for move in moves] + [
+            "this document is in the 7.0 layout, and runs as it is; save it back unchanged with "
+            "save_control to store it in the current one"
+        ]
+    return result

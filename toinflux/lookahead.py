@@ -16,8 +16,8 @@ made from can be read back.
 the plan reads, so it can never run past the data; ``plan.horizon_hours`` caps it, and is the
 only bound where the plan reads no forecast at all.
 
-**The plan respects the gate.** A step where ``active_period``, ``also_when`` or
-``enable_when`` would stop the control offers only the state its devices are left in, costed
+**The plan respects the gate.** A step where ``acting.period``, its ``also_when`` or
+``acting.when`` would stop the control offers only the state its devices are left in, costed
 from what they draw there, so a plan acts ahead of a window closing rather than planning output
 it will never be allowed to deliver.
 
@@ -36,13 +36,22 @@ import time
 from dataclasses import dataclass
 
 from toinflux.controller import Controller
-from toinflux.controls import DEFAULT_PLAN_STEP_MINUTES, is_clock_input, parameter_devices, rule_names, section
+from toinflux.controls import (
+    CONTROLLED_KEY,
+    DEFAULT_PLAN_STEP_MINUTES,
+    is_clock_input,
+    model_parameters,
+    parameter_devices,
+    rule_constants,
+    rule_names,
+    section,
+)
 from toinflux.exceptions import ConfigError, ToolParamError
 from toinflux.gating import Gate, commands_for
 from toinflux.general import render_external
 from toinflux.influx import forecast_field_name, forecast_field_parts
 from toinflux.inputs import history_points, source_handler
-from toinflux.plant_model import INPUT_PREFIX, PlantModel, rule_reads
+from toinflux.plant_model import PlantModel, rule_reads
 from toinflux.planner import (
     Commitment,
     Option,
@@ -192,14 +201,14 @@ class Lookahead:
         self.inputs = document.get("inputs") or {}
         self.gate = Gate(document)
         self.zone = control_zone(document)
-        # The model is read here rather than per cycle because its parameters are part of the
-        # document, and an edit restarts the process. A model that cannot be built is not a
-        # configuration fault: the control runs on its setpoint rule and says why.
-        # The input the plan predicts rather than reads: `pid.input` where it names one input. A
+        # The model is read here rather than per cycle because it is part of the document, and
+        # an edit restarts the process. A model that cannot be built is not a configuration
+        # fault: the control runs on its setpoint rule and says why.
+        # The input the plan predicts rather than reads: `controls` where it names one input. A
         # gate, cap or cost that reads it is worked out at each reading the plan considers.
         self.controlled = controlled_input(document)
         try:
-            self.model = PlantModel.from_parameters(document.get("parameters") or {}, self.devices, self.inputs)
+            self.model = PlantModel.from_parameters(model_parameters(document), self.devices, self.inputs)
             self.model_problem = None
         except ToolParamError as exc:
             self.model, self.model_problem = None, str(exc)
@@ -304,7 +313,7 @@ class Lookahead:
         last one's rather than adding a plan's worth of points every cycle.
 
         Args:
-            reading (float): the controlled reading now, ``pid.input`` as this cycle evaluated it
+            reading (float): the controlled reading now, ``controls`` as this cycle evaluated it
             bindings (dict): name -> value, as this cycle gathered them
             now (float): unix seconds, the start of this cycle
             forecasts (dict): from :func:`stored_forecasts`
@@ -330,7 +339,7 @@ class Lookahead:
             PlanningError: where no plan can be made, saying why
         """
         if self.model is None:
-            raise PlanningError(f"the parameters hold no usable model: {self.model_problem}")
+            raise PlanningError(f"there is no usable model: {self.model_problem}")
         end = self.horizon(forecasts, now)
         starts = self._starts(now, end)
         if not starts:
@@ -493,7 +502,7 @@ class Lookahead:
         Raises:
             PlanningError: where an input the plan reads has no value for the step
         """
-        values = dict(self.document.get("parameters") or {})
+        values = rule_constants(self.document)
         origin = {}
         for name in sorted(self.reads):
             spec = self.inputs[name]
@@ -813,7 +822,7 @@ class Lookahead:
 
         For the last cycle before the devices are left unchanged. The clock is known ahead, so the
         active period and every clock input are taken at that moment, as a plan's step takes
-        them; so a window written as ``enable_when: time < 1307`` closes when it says. Other
+        them; so a window written as ``acting.when: time < 1307`` closes when it says. Other
         inputs are taken as they stand, since the next cycle's readings are not yet known.
 
         Args:
@@ -954,12 +963,12 @@ def inputs_read(document, model_inputs=None):
     Shared by the plan and by validation, so what one asks for and what the other checks are
     the same set. The model's input terms, and every input read by the limits, the cost, the
     gate's rules and the cap - less
-    the input ``pid.input`` names, which the plan predicts rather than reads.
+    the input ``controls`` names, which the plan predicts rather than reads.
 
     Args:
         document (dict): the control document
         model_inputs (set or None): the inputs the model has terms for; read from the
-            document's ``model_input_<input>`` parameters where None
+            document's ``model.inputs`` where None
 
     Returns:
         frozenset: input names
@@ -967,13 +976,13 @@ def inputs_read(document, model_inputs=None):
     inputs = document.get("inputs") or {}
     names = rule_names(document)
     if model_inputs is None:
-        parameters = document.get("parameters") or {}
-        model_inputs = {name for name in inputs if f"{INPUT_PREFIX}{name}" in parameters}
+        model_inputs = {name for name in section(section(document, "model"), "inputs") if name in inputs}
     read = set(model_inputs)
     plan = document.get(PLAN_KEY) or {}
+    acting = section(document, "acting")
     texts = [plan.get(key) for key in ("lower", "upper", "cost")] + [
-        document.get("enable_when"),
-        section(document, "active_period").get("also_when"),
+        acting.get("when"),
+        section(acting, "period").get("also_when"),
     ]
     texts.append(section(document, "output").get("max_level"))
     for text in texts:
@@ -988,23 +997,23 @@ def controlled_model_term_problem(name):
     One message for validation and the running plan.
 
     Args:
-        name (str): the input ``pid.input`` names
+        name (str): the input ``controls`` names
 
     Returns:
         str: the reason
     """
     return (
-        f"model_input_{name} is a term for the input pid.input names, which the plan predicts rather than "
-        f"reads, so it has no value of it ahead; the model's own term for the reading is model_self, so "
-        f"remove model_input_{name} and fit the model again"
+        f"model.inputs.{name} is a term for the input {CONTROLLED_KEY} names, which the plan predicts rather "
+        f"than reads, so it has no value of it ahead; the model's own term for the reading is model.self, so "
+        f"remove model.inputs.{name} and fit the model again"
     )
 
 
 def controlled_input(document):
-    """Return the input ``pid.input`` names, where it names exactly one, or None.
+    """Return the input ``controls`` names, where it names exactly one, or None.
 
     The plan predicts the controlled reading rather than reading it, so a rule that reads this
-    input is worked out at the reading the plan considers. Where ``pid.input`` combines inputs,
+    input is worked out at the reading the plan considers. Where ``controls`` combines inputs,
     no single input is the reading, and validation refuses a rule the plan works out ahead that
     reads one of them.
 
@@ -1012,49 +1021,33 @@ def controlled_input(document):
         document (dict): the control document
 
     Returns:
-        str or None: the input's name; None too where ``pid`` is not a mapping, which structural
+        str or None: the input's name; None too where ``controls`` is not text, which structural
         validation reports
     """
-    text = _pid_input(document)
+    text = document.get(CONTROLLED_KEY)
     if isinstance(text, str) and text.strip() in section(document, "inputs"):
         return text.strip()
     return None
 
 
 def pid_inputs(document):
-    """Return the inputs ``pid.input`` reads.
+    """Return the inputs ``controls`` reads.
 
     Args:
         document (dict): the control document
 
     Returns:
-        set: input names, empty where ``pid`` is not a mapping
+        set: input names, empty where ``controls`` is not text
     """
-    text = _pid_input(document)
+    text = document.get(CONTROLLED_KEY)
     inputs = document.get("inputs") or {}
     return (
         {name for name in rule_reads(text, rule_names(document)) if name in inputs} if isinstance(text, str) else set()
     )
 
 
-def _pid_input(document):
-    """Return the ``pid.input`` text, or None where it is absent or ``pid`` is not a mapping.
-
-    Validation calls on before the document's shape is known good, and a ``pid`` that is a
-    string must be reported as the wrong shape, not crash the check that reads it.
-
-    Args:
-        document (dict): the control document
-
-    Returns:
-        object: the slot's value, whatever its type
-    """
-    pid = document.get("pid")
-    return pid.get("input") if isinstance(pid, dict) else None
-
-
 def gate_reads_reading(document):
-    """Return whether the gate, ``enable_when`` or ``active_period.also_when``, reads the controlled reading.
+    """Return whether the gate, ``acting.when`` or ``acting.period.also_when``, reads the controlled reading.
 
     One answer for validation and the running plan, so the two cannot disagree about which
     documents can be planned.
@@ -1063,18 +1056,18 @@ def gate_reads_reading(document):
         document (dict): the control document
 
     Returns:
-        bool: True where either reads an input ``pid.input`` reads; False where ``pid.input`` does
+        bool: True where either reads an input ``controls`` reads; False where ``controls`` does
             not name one input, which validation refuses separately for a gate that reads it
     """
     if controlled_input(document) is None:
         return False
-    period = document.get("active_period")
-    period = period if isinstance(period, dict) else {}
-    return any(_reads_controlled(text, document) for text in (document.get("enable_when"), period.get("also_when")))
+    acting = section(document, "acting")
+    texts = (acting.get("when"), section(acting, "period").get("also_when"))
+    return any(_reads_controlled(text, document) for text in texts)
 
 
 def _reads_controlled(text, document):
-    """Return whether a rule reads an input ``pid.input`` reads.
+    """Return whether a rule reads an input ``controls`` reads.
 
     Args:
         text (object): the rule, or None

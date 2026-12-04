@@ -91,16 +91,17 @@ def room(outside=0.0, floor=7.0, cost="1"):
         "name": "conservatory",
         "enabled": True,
         "timezone": "Europe/London",
+        "controls": "inside",
         "inputs": {
             "inside": {"source": "hue", "field": "conservatory_temperature", "max_age": 600},
             "outside": {"source": "openmeteo", "field": "temperature_2m", "max_age": 10800, "fallback": outside},
             "time": {"source": "clock", "field": "minute_of_day"},
         },
-        "parameters": {"floor": floor, **model.parameters()},
+        "parameters": {"floor": floor},
+        "model": model.document_section(),
         # As fitted and tuned on the real one, starting output included, so a plan must not run
         # the heaters on a warm night however much the PID would start from.
         "pid": {
-            "input": "inside",
             "setpoint": "floor",
             "kp": 1.0,
             "ki": 0.0002,
@@ -121,8 +122,10 @@ def room(outside=0.0, floor=7.0, cost="1"):
                 {"level": 3, "set": {"far": True, "near": True}},
             ],
         },
-        "active_period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"},
-        "safe_state": "unenergised",
+        "acting": {
+            "period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"},
+            "safe_state": "unenergised",
+        },
         # The floor only while the control can act: written for all day, the plan would heat ahead
         # to hold the room up through the hours after 05:30, when the heaters are off.
         "plan": {
@@ -151,19 +154,21 @@ def small_room(outside=5.0, floor=18.0):
         "name": "study",
         "enabled": True,
         "timezone": "Europe/London",
+        "controls": "inside",
         "inputs": {
             "inside": {"source": "hue", "field": "study_temperature", "max_age": 120},
             "outside": {"source": "openmeteo", "field": "temperature_2m", "max_age": 10800, "fallback": outside},
         },
-        "parameters": {"floor": floor, **model.parameters()},
-        "pid": {"input": "inside", "setpoint": "floor", "kp": 0.5, "ki": 0.001, "kd": 0.0},
+        "parameters": {"floor": floor},
+        "model": model.document_section(),
+        "pid": {"setpoint": "floor", "kp": 0.5, "ki": 0.001, "kd": 0.0},
         "devices": {"fan": {"source": "hue", "device": "fan", "power": 2.0}},
         "output": {
             "cycle_seconds": 60,
             "min_transition_seconds": 20,
             "stages": [{"level": 0, "set": {"fan": False}}, {"level": 1, "set": {"fan": True}}],
         },
-        "safe_state": "unenergised",
+        "acting": {"safe_state": "unenergised"},
         "plan": {"lower": "floor", "step_minutes": 5, "horizon_hours": 1},
     }
     return Plant(document, model, "study_temperature", 60, 2.0, "lower", floor)
@@ -183,16 +188,18 @@ def cold_store(ceiling=4.0):
         "name": "store",
         "enabled": True,
         "timezone": "Europe/London",
+        "controls": "store",
         "inputs": {"store": {"source": "hue", "field": "store_temperature", "max_age": 600}},
-        "parameters": {"ceiling": ceiling, **model.parameters()},
-        "pid": {"input": "store", "setpoint": "ceiling - 1", "kp": -1.0, "ki": -0.0003, "kd": 0.0},
+        "parameters": {"ceiling": ceiling},
+        "model": model.document_section(),
+        "pid": {"setpoint": "ceiling - 1", "kp": -1.0, "ki": -0.0003, "kd": 0.0},
         "devices": {"compressor": {"source": "hue", "device": "compressor", "power": 0.15}},
         "output": {
             "cycle_seconds": 300,
             "min_transition_seconds": 60,
             "stages": [{"level": 0, "set": {"compressor": False}}, {"level": 1, "set": {"compressor": True}}],
         },
-        "safe_state": "energised",
+        "acting": {"safe_state": "energised"},
         "plan": {"upper": "ceiling", "step_minutes": 30, "horizon_hours": NIGHT_HOURS + 2},
     }
     return Plant(document, model, "store_temperature", 300, NIGHT_HOURS, "upper", ceiling)
@@ -467,7 +474,7 @@ class TestAColdNight:
         room itself then stays within 0.03 of the floor, closer than the same night planned on the
         raw reading, as the test above runs it, keeps."""
         plant = room()
-        plant.document["parameters"]["model_noise"] = 0.15**2 / 3
+        plant.document["model"]["noise"] = 0.15**2 / 3
         result = night(plant, 9.0, noise=0.15)
         assert result.missed_hours == 0.0
         assert min(result.readings) > plant.bound - 0.03
