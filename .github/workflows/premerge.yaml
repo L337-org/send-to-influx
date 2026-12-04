@@ -52,8 +52,7 @@ jobs:
   pytest-run:
     runs-on: [ubuntu-latest]
     name: Run pytest
-    # 188s observed max across the 3.10-3.14 matrix. 15 minutes still covers a serial run if
-    # xdist ever has to come out.
+    # Enough for a serial run, if xdist ever has to come out.
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -103,7 +102,7 @@ jobs:
     # ruleset too.
     runs-on: [ubuntu-latest]
     name: Run integration tests
-    # 148s observed max with the broker alone; the InfluxDB image pull adds to that.
+    # Generous, because pulling the InfluxDB image adds an unpredictable wait.
     timeout-minutes: 20
     steps:
       - name: Check out source repository
@@ -216,7 +215,6 @@ jobs:
     runs-on: [ubuntu-latest]
 
     name: Run flake8
-    # 42s observed max.
     timeout-minutes: 10
     steps:
       - name: Check out source repository
@@ -247,7 +245,6 @@ jobs:
     runs-on: [ubuntu-latest]
 
     name: Run mypy
-    # 58s observed max.
     timeout-minutes: 10
     steps:
       - name: Check out source repository
@@ -270,20 +267,38 @@ jobs:
       - name: Run mypy
         run: mypy toinflux sendtoinflux.py
 
-  arm64-verify:
-    # packaging/deb/build-deb.sh ships the .deb as Architecture: all (no separate per-arch
-    # build) on the assumption that the app and every dependency has a working
-    # pure-Python fallback for any optional compiled accelerator (PyYAML's/
-    # charset-normalizer's C extensions are stripped post-install for exactly this
-    # reason). This job builds and installs that same .deb on a real arm64 runner and
-    # smoke-tests it, to catch a future dependency change that makes a compiled
-    # extension load-bearing rather than optional. Runs on every push/PR (not gated
-    # to main) and is a required status check, so a regression here blocks the merge
-    # instead of only being noticed after it's already on main.
+  deb-build:
+    # The package is built once, the way release.yaml builds the one people install, and the
+    # two jobs below install that same file. It is Architecture: all and version-independent
+    # (see build-deb.sh), so installing it on arm64 and on Debian 12's Python is the path a
+    # release actually takes. It must be a required check itself, not only the two jobs after
+    # it: a failed build skips them, and a skipped job satisfies a required check.
+    runs-on: [ubuntu-latest]
+    name: Build .deb
+    timeout-minutes: 10
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build .deb package
+        run: packaging/deb/build-deb.sh
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: send-to-influx-deb
+          path: send-to-influx_*.deb
+          if-no-files-found: error
+          # Only the jobs of this run read it.
+          retention-days: 1
+
+  arm64-test:
+    # The unit suite on a real arm64 runner, and build-deb.sh run there too, since the README
+    # says the package can be built on any Debian/Ubuntu machine. Kept apart from arm64-verify
+    # so neither waits on the other.
     runs-on: [ubuntu-24.04-arm]
-    name: Verify .deb build on arm64
-    # 284s observed max - runs the unit suite, builds the .deb and runs the scenario suite.
-    timeout-minutes: 20
+    name: Run pytest and build the .deb on arm64
+    timeout-minutes: 15
     steps:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -303,9 +318,34 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Run pytest
-        # Without the closed-loop nights, which test what the planner decides rather than
-        # whether the package runs on arm64; pytest-run runs them.
+        # Without the closed-loop nights: they test what the planner decides, which does not
+        # vary by platform, and pytest-run runs them.
         run: pytest -v -n auto --ignore=tests/test_closed_loop.py
+
+      - name: Build .deb package
+        run: packaging/deb/build-deb.sh
+
+  arm64-verify:
+    # packaging/deb/build-deb.sh ships the .deb as Architecture: all (no separate per-arch
+    # build) on the assumption that the app and every dependency has a working
+    # pure-Python fallback for any optional compiled accelerator (PyYAML's/
+    # charset-normalizer's C extensions are stripped post-install for exactly this
+    # reason). This job installs the package deb-build made on a real arm64 runner and
+    # smoke-tests it, to catch a future dependency change that makes a compiled
+    # extension load-bearing rather than optional. Runs on every push/PR (not gated
+    # to main), so a regression here is caught before it reaches main.
+    needs: deb-build
+    runs-on: [ubuntu-24.04-arm]
+    name: Verify .deb on arm64
+    timeout-minutes: 15
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the .deb deb-build made
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: send-to-influx-deb
 
       - name: Ensure rsyslog and logrotate are present
         # Recommends:, not Depends: (see build-deb.sh) - typically present on
@@ -317,9 +357,6 @@ jobs:
         uses: L337-org/github-workflows/actions/apt-install@v2
         with:
           packages: rsyslog logrotate
-
-      - name: Build .deb package
-        run: packaging/deb/build-deb.sh
 
       - name: Generate a random test secret for the Hue credential
         # Generated fresh and masked each run, rather than a fixed string
@@ -334,7 +371,7 @@ jobs:
 
       - name: Run the packaging scenario tests
         # packaging/deb/test-packaging.sh exercises the full install lifecycle
-        # against the just-built .deb on this runner's real systemd: upgrade
+        # against the built .deb on this runner's real systemd: upgrade
         # over the latest published release (obsolete-conffile handover, no
         # re-prompts), fresh seeded install (Hue as the representative source -
         # one of each prompt type; InfluxDB identity/secret deliberately left
@@ -360,13 +397,19 @@ jobs:
     # a bookworm Pi. No systemd is *running* in the container, so the
     # restart-on-upgrade scenario self-skips - arm64-verify covers that; this
     # job exists for the systemd-creds *tooling* version coverage.
+    needs: deb-build
     runs-on: [ubuntu-latest]
     name: Verify .deb on Debian 12 (systemd 252)
-    # 119s observed max - the same suite in a container.
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the .deb deb-build made
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: send-to-influx-deb
+          path: dist
 
       - name: Generate a random test secret for the Hue credential
         # Same reasoning as arm64-verify's copy of this step.
@@ -375,7 +418,7 @@ jobs:
           echo "::add-mask::$secret"
           echo "HUE_TEST_SECRET=$secret" >> "$GITHUB_ENV"
 
-      - name: Build the .deb and run the packaging scenario tests in a debian:12 container
+      - name: Run the packaging scenario tests in a debian:12 container
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -386,9 +429,7 @@ jobs:
             debian:12 bash -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -q >/dev/null
-              apt-get install -yq python3 python3-venv python3-pip systemd adduser curl rsyslog logrotate >/dev/null
+              apt-get install -yq python3 systemd adduser curl rsyslog logrotate >/dev/null
               systemd-creds --version | head -1
-              cp -r /src /build && cd /build
-              bash packaging/deb/build-deb.sh /tmp/test.deb >/dev/null
-              bash packaging/deb/test-packaging.sh /tmp/test.deb
+              bash /src/packaging/deb/test-packaging.sh /src/dist/send-to-influx_*_all.deb
             '

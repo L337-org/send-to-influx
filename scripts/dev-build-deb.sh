@@ -2,9 +2,9 @@
 # Developer convenience wrapper around packaging/deb/build-deb.sh: builds the
 # .deb into the (gitignored) dist/ directory for local/manual testing.
 #
-# Dev use only - CI (premerge.yaml's arm64-verify/bookworm-verify jobs and
-# release.yaml) invokes packaging/deb/build-deb.sh directly and must keep
-# doing so; nothing here may become load-bearing for an automated build.
+# Dev use only - CI (premerge.yaml and release.yaml) invokes
+# packaging/deb/build-deb.sh directly and must keep doing so; nothing here may
+# become load-bearing for an automated build.
 #
 # Builds are version-stamped so an installed dev build is never mistaken for
 # the release: 4.4 becomes 4.4~dev<UTC timestamp>.g<short sha> (plus .dirty if
@@ -24,8 +24,8 @@
 #                pyproject.toml - for reproducing the release artifact locally
 #
 # Environment:
-#   BUILD_IMAGE       container image (default: debian:12, matching CI's
-#                     bookworm-verify job and the oldest supported target)
+#   BUILD_IMAGE       container image (default: debian:12, the oldest
+#                     supported target)
 #   CONTAINER_ENGINE  docker or podman (default: whichever is found)
 set -euo pipefail
 
@@ -102,9 +102,9 @@ PATCH_PYPROJECT="import re,sys;p=sys.argv[1];s=open(p).read();open(p,'w').write(
 if [ "$MODE" = container ]; then
     ENGINE="$(find_engine)" || { echo "error: no container engine (docker/podman) found" >&2; exit 1; }
     echo "Building $OUT_NAME in a $BUILD_IMAGE container via $ENGINE..."
-    # Source mounted read-only and copied inside, mirroring CI's bookworm-verify
-    # job; only dist/ is writable, and the finished package is chown'ed back to
-    # the invoking user so it isn't left root-owned.
+    # Source mounted read-only and copied inside; only dist/ is writable, and
+    # the finished package is chown'ed back to the invoking user so it isn't
+    # left root-owned.
     #
     # shellcheck disable=SC2016  # single quotes are deliberate: these expand
     # inside the container, from -e, not here.
