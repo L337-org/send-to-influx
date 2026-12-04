@@ -19,6 +19,7 @@ __license__ = "MIT"
 import copy
 import dataclasses
 import datetime
+import os
 import random
 
 import pytest
@@ -35,12 +36,19 @@ NIGHT = datetime.datetime(2026, 12, 2, 23, 30, tzinfo=datetime.timezone.utc)
 #: How far below a floor, or above a ceiling, counts as missing it, beyond the plan's own grid.
 MARGIN = 0.1
 
+#: How long the conservatory's and the store's nights run, in hours. Two on every run, which keeps
+#: the suite to a few minutes; the nightly 'Chaos run' workflow sets ``CLOSED_LOOP_HOURS`` to six,
+#: long enough for a bias to settle and a whole night's economics to show.
+NIGHT_HOURS = float(os.environ.get("CLOSED_LOOP_HOURS", "2"))
+#: The minute of the day the night ends, from its 23:30 start.
+NIGHT_ENDS = round(23 * 60 + 30 + NIGHT_HOURS * 60) % (24 * 60)
+
 
 #: The least each night below could draw, in device-hours, keeping its limit throughout: worked
 #: out by dynamic programming over every cycle, every rung and split of a cycle between two in
 #: twentieths, and every device's minimum, with the model known exactly and the reading on a grid
 #: of 2001 points on the safe side of the limit, so a bound the true least is at or below.
-LEAST = {"conservatory from 9": 4.562, "small room from 19": 1.336}
+LEAST = {"conservatory from 9": {2.0: 1.021, 6.0: 4.562}[NIGHT_HOURS], "small room from 19": 1.336}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -117,13 +125,14 @@ def room(outside=0.0, floor=7.0, cost="1"):
         # The floor only while the control can act: written for all day, the plan would heat ahead
         # to hold the room up through the hours after 05:30, when the heaters are off.
         "plan": {
-            "lower": "if(time >= 1410 or time <= 330, floor, 0)",
+            # The floor ends with the night, so the plan holds nothing in reserve past it.
+            "lower": f"if(time >= 1410 or time <= {NIGHT_ENDS}, floor, 0)",
             "cost": cost,
             "step_minutes": 30,
-            "horizon_hours": 8,
+            "horizon_hours": NIGHT_HOURS + 2,
         },
     }
-    return Plant(document, model, "conservatory_temperature", 300, 6.0, "lower", floor)
+    return Plant(document, model, "conservatory_temperature", 300, NIGHT_HOURS, "lower", floor)
 
 
 def small_room(outside=5.0, floor=18.0):
@@ -183,9 +192,9 @@ def cold_store(ceiling=4.0):
             "stages": [{"level": 0, "set": {"compressor": False}}, {"level": 1, "set": {"compressor": True}}],
         },
         "safe_state": "energised",
-        "plan": {"upper": "ceiling", "step_minutes": 30, "horizon_hours": 8},
+        "plan": {"upper": "ceiling", "step_minutes": 30, "horizon_hours": NIGHT_HOURS + 2},
     }
-    return Plant(document, model, "store_temperature", 300, 6.0, "upper", ceiling)
+    return Plant(document, model, "store_temperature", 300, NIGHT_HOURS, "upper", ceiling)
 
 
 @dataclasses.dataclass
@@ -427,14 +436,13 @@ class TestAColdNight:
 
     def test_from_the_floor_it_draws_little_more_than_holding_it_needs(self, night):
         """Holding 7 against 0 outside needs 1.61 an hour of heater effect, which the stronger
-        heater gives at 87% of the time: 5.2 heater-hours over six. The plan's mixes come in
-        quarters and the weaker heater may switch only every ten minutes, so it may draw a
-        little more, and no less without dropping below the floor."""
+        heater gives at 87% of the time. The weaker heater may switch only every ten minutes, so
+        the plan may draw a little more, and no less without dropping below the floor."""
         plant = room()
         result = night(plant, 7.0)
         assert result.missed_hours == 0.0
         assert_no_switch_too_soon(plant, result)
-        assert sum(result.on_hours.values()) < 5.2 * 1.1
+        assert sum(result.on_hours.values()) < 0.87 * NIGHT_HOURS * 1.1
 
     @pytest.mark.parametrize("share", [0.2, -0.17], ids=["model-too-warm", "model-too-cold"])
     def test_a_model_that_is_wrong_is_corrected_by_its_bias(self, night, share):
@@ -459,34 +467,36 @@ class TestAColdNight:
         assert result.missed_hours == 0.0
 
     def test_heat_is_bought_while_it_is_cheap(self, night):
-        """Cheap until 01:30, six times dearer after. Against the same night priced flat, the plan
-        heats more while it is cheap and less after, and the night costs less, while still
-        keeping the floor."""
+        """Cheap for the first half of the night, six times dearer after. Against the same night
+        priced flat, the plan heats more while it is cheap and less after, and the night costs
+        less, while still keeping the floor."""
+        # One load entry a minute from 23:30; the cheap stretch ends half way, on the clock.
+        cheap = int(NIGHT_HOURS * 30)
+        ends = (23 * 60 + 30 + cheap) % (24 * 60)
 
         def bill(load):
-            # One entry a minute from 23:30, so 01:30 is the 120th.
-            return 5 * sum(load[:120]) + 30 * sum(load[120:])
+            return 5 * sum(load[:cheap]) + 30 * sum(load[cheap:])
 
-        # Four hours: two cheap, two dear, which is all the comparison needs.
-        flat = night(dataclasses.replace(room(), hours=4.0), 8.0)
-        priced = night(dataclasses.replace(room(cost="if(time >= 1410 or time < 90, 5, 30)"), hours=4.0), 8.0)
+        flat = night(room(), 8.0)
+        priced = night(room(cost=f"if(time >= 1410 or time < {ends}, 5, 30)"), 8.0)
         assert priced.missed_hours == 0.0
-        assert sum(priced.load[:120]) > sum(flat.load[:120])
+        assert sum(priced.load[:cheap]) > sum(flat.load[:cheap])
         assert bill(priced.load) < bill(flat.load)
 
 
 class TestARestartPartWayThrough:
     def test_the_night_carries_on_with_what_the_control_had_learned(self, night):
-        """A restart an hour and a half in, as an edit or an upgrade would make: the new process
+        """A restart half way through, as an edit or an upgrade would make: the new process
         resumes the bias it had learned rather than starting from zero, and the floor is kept.
         The restart does switch the heaters off once, since every control asserts its safe
         state as its process starts."""
-        plant = dataclasses.replace(room(), hours=3.0)
+        plant = room()
         truth = faster(plant, 0.2)
+        half = int(NIGHT_HOURS * 3600 / plant.cycle / 2)
         straight = night(plant, 9.0, truth=truth)
-        restarted = night(plant, 9.0, truth=truth, restart_after=17)
-        assert restarted.biases[18] != 0.0
-        assert restarted.biases[18] == pytest.approx(straight.biases[18], rel=0.5)
+        restarted = night(plant, 9.0, truth=truth, restart_after=half - 1)
+        assert restarted.biases[half] != 0.0
+        assert restarted.biases[half] == pytest.approx(straight.biases[half], rel=0.5)
         assert restarted.missed_hours <= straight.missed_hours + 0.1
         assert_no_switch_too_soon(plant, restarted)
 
