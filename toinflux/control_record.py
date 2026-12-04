@@ -255,10 +255,11 @@ class ControlRecord(DataHandler):
         },
         "backoff": {
             "kind": "gauge",
-            "description": "How far the plan moved its limits in, in input's units, for how far input may truly "
+            "description": "How far the plan moves its limits in, in input's units, for how far input may truly "
             "be from estimate: twice the uncertainty a cycle on, from model_noise, plus any miss model_bias "
             "has not yet absorbed where the plant is doing worse than the model. The plan keeps lower plus "
-            "this, and upper less it. Written only where planned is true.",
+            "this, and upper less it; where they are closer than twice this, they meet in the middle "
+            "instead. Written only where planned is true.",
         },
         "planning_share": {
             "kind": "gauge",

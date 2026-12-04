@@ -1063,7 +1063,7 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `prediction_error` | a control with a plan and a model: how far the model, corrected by `model_bias`, missed - see [Judging whether it helps](#judging-whether-it-helps) |
 | `model_bias` | a control with a plan and a model: how far the model is off the plant, in the reading's units per hour - see [When the model is off](#when-the-model-is-off) |
 | `estimate` | where `planned` is true: where the plan took the reading to be - `input` filtered by `model_noise`, the same as `input` where the model has none - see [When the reading is noisy](#when-the-reading-is-noisy) |
-| `backoff` | where `planned` is true: how far the plan moved its limits in, in the reading's units - see [When the reading is noisy](#when-the-reading-is-noisy) |
+| `backoff` | where `planned` is true: how far the plan moves its limits in, in the reading's units, where a `lower` and `upper` are no closer than twice it; closer, they meet in the middle - see [When the reading is noisy](#when-the-reading-is-noisy) |
 | `planning_share` | where `planned` is true: how much of its time allowance planning took, 1 being all of it |
 | `rule_setpoint` | where `planned` is true: what the `pid.setpoint` rule gave, which the PID would aim for were there no plan. Left out where `planned` is false, since `setpoint` is then the rule's |
 
@@ -1625,7 +1625,8 @@ reading as it is.
 **The limits are moved in for what is still uncertain**, recorded as `backoff`: for the noise,
 and for any miss the bias has not yet absorbed where the plant is doing worse than the model - a
 room losing heat faster than its model says, before the bias catches up. For more margin than
-that, set a more cautious limit.
+that, set a more cautious limit. A `lower` and `upper` closer together than twice `backoff` meet
+in the middle instead.
 
 #### When no plan can be made
 
@@ -1817,7 +1818,7 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
   actually told to do. It should hover around zero; a step in it is something the model does not
   know about, such as a door left open.
 * **`estimate`** and **`backoff`**, on a planned cycle, are where the plan took the reading to be
-  and how far it moved its limits in: see [When the reading is noisy](#when-the-reading-is-noisy).
+  and how far it moves its limits in: see [When the reading is noisy](#when-the-reading-is-noisy).
 * **`planned`** says which cycles the plan decided. A control often false is not planning, and
   `get_control_state` says why. **`planning_share`** creeping towards 1 says it soon will not:
   a shorter `horizon_hours` or a longer `step_minutes` plans faster.

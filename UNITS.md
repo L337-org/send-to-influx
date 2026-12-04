@@ -347,7 +347,7 @@ for tuning.
 | `prediction_error` | - | A control with a plan and a model: this cycle's `input` minus what the model, corrected by `model_bias`, expected from what the devices were actually told to do, in `input`'s units |
 | `model_bias` | - | A control with a plan and a model: how far the model is off the plant, in `input`'s units per hour, added to `model_constant` for planning |
 | `estimate` | - | Where `planned` is true: where the plan took `input` to be, filtered by `model_noise`, in `input`'s units |
-| `backoff` | - | Where `planned` is true: how far the plan moved its limits in, in `input`'s units |
+| `backoff` | - | Where `planned` is true: how far the plan moves its limits in, in `input`'s units; a band narrower than twice it meets in the middle |
 | `planning_share` | - | Where `planned` is true: the share of its time allowance planning took, 0 to 1 |
 
 Each cycle also writes one point per device to the `control_device` measurement, tagged `control`,

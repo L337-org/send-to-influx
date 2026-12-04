@@ -33,7 +33,7 @@ What a planned control records changes:
   on cycles the PID decides.
 * New fields: `model_bias`, how far the model is off the plant, and `planning_share`, how much of
   its time allowance planning took; and on planned cycles `estimate`, where the plan took the
-  reading to be, and `backoff`, how far it moved its limits in.
+  reading to be, and `backoff`, how far it moves its limits in.
 * `prediction_error` is now measured against the model corrected by `model_bias`, so it hovers
   around zero; a consistent miss shows in `model_bias` instead.
 * `control_plan` is still written on the plan's step boundaries only, though the plan's first
