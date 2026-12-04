@@ -206,7 +206,11 @@ CONTROL_KEY_HELP = {
         "step; one that reads the input pid.input names is worked out at the reading the plan predicts, "
         "and lower and upper may not read it. Where the devices are left unchanged while the control may "
         "not act (leave_unchanged), the plan decides what they are left at, and commands it before the "
-        "control stops; that is refused where enable_when or also_when reads the input pid.input names"
+        "control stops; that is refused where enable_when or also_when reads the input pid.input names. "
+        "Choose a plan to keep a reading within a limit at least cost, above all where prices vary or a "
+        "window closes; the pid section alone to hold a target, or without a model that fits. A plan "
+        "holds the reading just inside its limit, so put any margin wanted in the limit. Save the fit's "
+        "model_noise with its other parameters: the plan filters the reading by it"
     ),
 }
 
