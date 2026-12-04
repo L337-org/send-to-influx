@@ -73,9 +73,7 @@ NOISE = "model_noise"
 
 #: The plant's own disturbance over a cycle, as a share of the sensor's noise variance, for the
 #: filter: small, so the filter leans on the model and the bias estimate carries what the model
-#: gets wrong. Chosen on simulated plants, with the noisy, wrong-model night the deciding case:
-#: a tenth ran 3% to 10% dearer, a hundredth missed the floor for longer than the planner it
-#: replaced.
+#: gets wrong. Larger costs margin it does not need; smaller trusts a wrong model too long.
 DISTURBANCE_SHARE = 0.03
 
 #: How many standard deviations of where the reading truly is the limits are moved in by.
@@ -85,9 +83,8 @@ BACKOFF_DEVIATIONS = 2.0
 #: absorbed: long enough that noise averages out, short enough to follow the bias as it learns.
 UNABSORBED_CYCLES = 100
 
-#: The fewest consecutive pairs of one-step errors the fit measures the sensor's noise on. The
-#: measurement rests on how consecutive errors correlate, and a night's worth of a slow plant's
-#: cycles leaves its sampling error as large as the noise itself.
+#: The fewest consecutive pairs of one-step errors the fit measures the sensor's noise on: the
+#: measurement rests on how consecutive errors correlate, which few pairs cannot tell from chance.
 MIN_NOISE_PAIRS = 500
 
 #: A device or input name becomes part of a rule name, so it must be one.
@@ -677,8 +674,7 @@ def _sensor_noise(model, samples):
     minus the slope times the noise variance. Anything that varies slowly - weather the model
     does not know, a door left open for an hour - correlates consecutive errors and errors two
     apart alike, so the covariance at two steps apart is taken off first, which leaves the
-    sensor's own. On a month of a slow plant's history it comes within a few percent; on a
-    night it does not, so fewer than :data:`MIN_NOISE_PAIRS` pairs measure nothing.
+    sensor's own. Fewer than :data:`MIN_NOISE_PAIRS` pairs measure nothing.
 
     Args:
         model (PlantModel): the fitted model

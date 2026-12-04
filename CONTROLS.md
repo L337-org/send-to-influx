@@ -1478,6 +1478,25 @@ transition minimums as a PID's demand. The PID runs only on a cycle the plan can
 
 It is opt-in per control, and a control without a `plan` section behaves exactly as before.
 
+### A plan or the PID alone
+
+**A plan suits keeping a reading within a limit at least cost**: a floor or ceiling rather than a
+target, on a plant slow enough that acting ahead pays, and above all where the cost of running
+varies - a tariff, grid carbon - or a window closes when the control may not act. It chooses
+between devices by what each delivers for its draw, and holds the reading just inside the limit
+rather than around a setpoint, so it draws less than a PID aimed far enough inside the limit to
+stay there. It needs a fitted model that describes the plant, and forecasts of what the model
+and rules read.
+
+**The PID alone suits the rest**: holding a target rather than staying within a limit; a plant
+with no model, or one that changes too much for a fit to keep up with; a device whose effect is
+far from proportional to its output; and anything with nothing to plan for - one device, a flat
+price, no window. It needs tuning instead.
+
+**A plan rides its limit**, so anything it cannot foresee - a door left open, a bridge outage that
+forces the devices off - costs time outside the limit. Where that matters, set the limit with the
+margin you want, as you would set a PID's setpoint inside it.
+
 ```yaml
 plan:
   lower: "if(time >= 1410 or time < 480, dew + dew_margin, 0)"   # hold above the dew point, 23:30 to 08:00
@@ -1624,8 +1643,9 @@ what that prediction missed by, so a model that is wrong still shows as a persis
 `model_noise` is the variance of the sensor's reading about the true value, in the reading's
 units squared. `fit_control_model` measures it from how consecutive one-step errors over the
 fitted history correlate, which a slow disturbance the model does not know about does not
-confuse; it needs a few weeks of a slow plant's cycles to measure it well. A model without one,
-such as one written by hand, is planned from the reading as it is.
+confuse. It needs at least 500 consecutive cycles in the period, and the fit's `sensor_noise`
+says when there were too few. A model without one, such as one written by hand, is planned from
+the reading as it is.
 
 **The limits are moved in for what is still uncertain**, recorded as `backoff`: by twice the
 uncertainty of where the reading will be a cycle on, from `model_noise`, and by any prediction
@@ -1856,7 +1876,7 @@ cannot be kept from the reading now, and where `cost` reads the input `pid.input
 is made on a grid of readings instead: as close to the limits as it can come, within about one
 step's price of the cheapest, and knowing the devices' minimums only for the first step. A rule
 on the controlled reading whose answer changes back and forth within a narrow range of readings
-can have that range missed. The filter's figures were chosen on simulated plants. The model is
+can have that range missed. The model is
 first order and linear, and a plan is only as good as it and the forecasts.
 
 ### Tuning it with an assistant

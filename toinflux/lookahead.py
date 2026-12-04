@@ -70,8 +70,7 @@ PLAN_KEY = "plan"
 MIX_SHARES = (0.25, 0.5, 0.75)
 
 #: The same over a step one cycle long, which is what runs: the window carries out any share a
-#: device's minimum allows, and quarters there cost a small plant several percent more than the
-#: least it needs. Twentieths come within a fraction of a percent of it.
+#: device's minimum allows, so finer shares let the plan run no more than it needs.
 CYCLE_MIX_SHARES = tuple(index / 20 for index in range(1, 20))
 
 #: Seconds, or a share of a cycle, that is only rounding: a step a hair short of a cycle is a cycle.

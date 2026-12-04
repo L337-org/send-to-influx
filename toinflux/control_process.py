@@ -1160,8 +1160,8 @@ class ControlProcess:
 
         **The bias learns from what the prediction missed by**, the standard offset-free observer.
         Learning from the raw reading's error instead, a filter that leans on the model trusts a
-        wrong one for as long as the bias takes to learn: on a simulated night, two hours under
-        the floor. Without a noise figure the two errors are the same.
+        wrong one for as long as the bias takes to learn. Without a noise figure the two errors
+        are the same.
 
         Args:
             reading (float): this cycle's reading
