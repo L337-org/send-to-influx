@@ -1619,7 +1619,7 @@ A plan made from a reading that reads high heats too little, and one that keeps 
 then misses it. **Where the model has a `model_noise`, the plan starts from the reading filtered
 by what the model predicted of it**, recorded as `estimate`. `model_noise` is the variance of the
 sensor's reading, in its units squared: `fit_control_model` measures it, given at least 500
-consecutive cycles, and says in `sensor_noise` when it could not. Without one the plan uses the
+pairs of consecutive cycles, and says in `sensor_noise` when it could not. Without one the plan uses the
 reading as it is.
 
 **The limits are moved in for what is still uncertain**, recorded as `backoff`: for the noise,
