@@ -6,6 +6,7 @@ against a lower limit, a cooler against an upper one, a band with both, and pric
 through the horizon, including below zero.
 """
 
+import dataclasses
 import itertools
 import math
 import random
@@ -17,7 +18,7 @@ import pytest
 from toinflux import planner
 from toinflux.plant_model import PlantModel
 from toinflux.planner import (
-    GRID_POINTS,
+    Commitment,
     Option,
     PlanningError,
     Step,
@@ -212,14 +213,79 @@ def exhaustive(model, reading, horizon):
     return best
 
 
+def best_keeping(model, reading, horizon):
+    """Return the best plan that keeps every limit, by trying every sequence of options.
+
+    Judged as the planner judges: what it costs within the horizon plus what the reading it
+    ends at is worth (``planner._terminal``), and among equally good, the one that ends
+    furthest the way the devices push.
+
+    Args:
+        model (PlantModel): the plant
+        reading (float): the reading now
+        horizon (list): the Steps
+
+    Returns:
+        tuple or None: (what it costs, valued as the planner values it, where it ends); None
+        where no sequence keeps every limit
+    """
+    drift = planner.drift_of(model)
+    worth = planner._terminal(model, horizon, drift).slope
+    best = None
+    for sequence in itertools.product(*(step.options for step in horizon)):
+        current, cost, kept = reading, 0.0, True
+        for index, (step, option) in enumerate(zip(horizon, sequence)):
+            if step.holds and option is not sequence[index - 1]:
+                kept = False
+                break
+            if step.allowed is not None and not step.allowed(current, option):
+                kept = False
+                break
+            cost += step.price_at(current) * option.power * step.seconds / 3600.0
+            current = model.step(current, option.outputs, step.inputs, step.seconds)
+            lower = -math.inf if step.lower is None else step.lower
+            upper = math.inf if step.upper is None else step.upper
+            if not lower - 1e-9 <= current <= upper + 1e-9:
+                kept = False
+                break
+        if not kept:
+            continue
+        total = cost + worth * current
+        if (
+            best is None
+            or total < best[0] - 1e-9
+            or (abs(total - best[0]) <= 1e-9 and drift * current > drift * best[1])
+        ):
+            best = (total, current)
+    return best
+
+
+def is_best(model, reading, horizon, plan):
+    """Return whether a plan is the best that keeps every limit, as :func:`best_keeping` judges.
+
+    Args:
+        model (PlantModel): the plant
+        reading (float): the reading now
+        horizon (list): the Steps
+        plan (Plan): the planner's plan
+
+    Returns:
+        bool: True where it is
+    """
+    best = best_keeping(model, reading, horizon)
+    drift = planner.drift_of(model)
+    end = plan.steps[-1].reading
+    total = plan.cost + planner._terminal(model, horizon, drift).slope * end
+    tolerance = 1e-9 * max(1.0, abs(best[0]))
+    return total <= best[0] + tolerance and (total < best[0] - tolerance or drift * end >= drift * best[1] - 1e-9)
+
+
 class TestAgainstEveryPossiblePlan:
     """The planner against exhaustive search over every sequence of rungs, on short horizons.
 
     **It never goes further outside the limits than the best plan does**, because whether a
-    plan can keep them is worked out exactly. **Its cost is the best plan's, or within one
-    step's price of it**: the cost still to come is interpolated on the grid, and where the
-    cheapest plan turns on a threshold between two grid readings it can choose one step dearer,
-    deep in the horizon. Only the first step is ever run before the plan is made again.
+    plan can keep them is worked out exactly. **Where the limits can be kept it is the best
+    plan**, judged as the planner judges, since the cost still to come is worked out exactly too.
     """
 
     KINDS = ("lower", "upper", "band")
@@ -251,18 +317,16 @@ class TestAgainstEveryPossiblePlan:
             yield model, middle + toward * rng.uniform(-0.5, 1.5), horizon
 
     @pytest.mark.parametrize("kind", KINDS)
-    def test_it_never_breaches_more_and_never_costs_more_than_a_step_over_the_best(self, kind):
-        holding, exact = 0, 0
+    def test_it_never_breaches_more_and_is_the_best_where_the_limits_can_be_kept(self, kind):
+        holding = 0
         for model, reading, horizon in self.cases(kind):
             plan = make_plan(model, reading, horizon)
-            excursion, cost = exhaustive(model, reading, horizon)
+            excursion, _ = exhaustive(model, reading, horizon)
             assert plan.excursion <= excursion + 1e-9
             if excursion <= 1e-9:
                 holding += 1
-                assert plan.cost <= cost + max(abs(step.price) for step in horizon) * QUARTER / 3600.0 + 1e-9
-                exact += plan.cost <= cost + 1e-9
+                assert is_best(model, reading, horizon, plan)
         assert holding >= 30, "too few cases can hold the limits to show anything"
-        assert exact >= 0.9 * holding
 
     def test_it_switches_off_where_that_keeps_the_limit_and_saves_cost(self):
         """Off in the second step keeps the limit, narrowly, and is the cheapest plan that does.
@@ -301,12 +365,19 @@ class TestTheTarget:
         assert plan.target == pytest.approx(5.0 * math.exp(0.25 * 7 * QUARTER / 3600.0))
         assert plan.target < plan.steps[0].reading
 
-    def test_where_the_plan_heats_ahead_of_a_dear_stretch_it_aims_where_the_plan_goes(self):
-        """Anything lower would be paid for at the dear price later, so it gives something up."""
+    def test_where_the_plan_heats_ahead_of_a_dear_stretch_it_aims_no_lower_than_that_stretch_allows(self):
+        """The heat comes a whole quarter at a time, so a little below the plan's own reading the
+        same quarters still keep the floor and cost no more; any lower takes another quarter at the
+        dear price, which gives something up."""
         prices = lambda index: 1.0 if index < 8 else 30.0  # noqa: E731
-        plan = make_plan(heater(), 6.0, steps(32, prices, lower=5.0))
+        horizon = steps(32, prices, lower=5.0)
+        plan = make_plan(heater(), 6.0, horizon)
         assert runs(plan)[0]
-        assert plan.target == plan.steps[0].reading
+        assert 5.0 < plan.target < plan.steps[0].reading
+        rest = horizon[1:]
+        costs = [make_plan(heater(), reading, rest) for reading in (plan.target, plan.steps[0].reading)]
+        assert costs[0].cost == pytest.approx(costs[1].cost)
+        assert make_plan(heater(), plan.target - 0.01, rest).cost > costs[1].cost + 1.0
 
     def test_a_store_its_device_cools_aims_at_its_ceiling(self):
         """Settling at 2 with nothing on, against a ceiling of 4: the drift is upward, so the
@@ -427,20 +498,18 @@ class TestOptionsThatDependOnTheReading:
 
     @pytest.mark.parametrize("seed", [1, 2, 3])
     def test_against_every_possible_plan_with_a_cut_out(self, seed):
-        holding, exact = 0, 0
+        holding = 0
         for model, reading, horizon in TestAgainstEveryPossiblePlan().cases("lower", count=40, seed=seed):
             cut = (horizon[0].lower or 0.0) + random.Random(seed).uniform(0.3, 2.0)
             horizon = [Step(**{**vars(step), "allowed": self.cut_out(cut)}) for step in horizon]
             plan = make_plan(model, reading, horizon)
             self.respects(plan, reading)
-            excursion, cost = exhaustive(model, reading, horizon)
+            excursion, _ = exhaustive(model, reading, horizon)
             assert plan.excursion <= excursion + 1e-6
             if excursion <= 1e-9:
                 holding += 1
-                assert plan.cost <= cost + max(abs(step.price) for step in horizon) * QUARTER / 3600.0 + 1e-9
-                exact += plan.cost <= cost + 1e-9
+                assert is_best(model, reading, horizon, plan)
         assert holding >= 10
-        assert exact >= 0.9 * holding
 
 
 class TestStepsThatHoldTheLastChoice:
@@ -482,7 +551,7 @@ class TestStepsThatHoldTheLastChoice:
     @pytest.mark.parametrize("seed", [4, 5])
     def test_against_every_possible_plan(self, seed):
         rng = random.Random(seed)
-        holding, exact = 0, 0
+        holding = 0
         for model, reading, horizon in TestAgainstEveryPossiblePlan().cases("band", count=40, seed=seed):
             start = rng.randrange(2, 6)
             length = rng.randrange(1, 4)
@@ -493,17 +562,15 @@ class TestStepsThatHoldTheLastChoice:
             for index, (step, planned) in enumerate(zip(horizon, plan.steps)):
                 if step.holds:
                     assert planned.option is plan.steps[index - 1].option
-            excursion, cost = exhaustive(model, reading, horizon)
+            excursion, _ = exhaustive(model, reading, horizon)
             # Exact where the limits can be kept; where they cannot, the shortfall is minimised
             # on the grid, so within a small share of the best.
             assert plan.excursion <= excursion * 1.1 + 1e-6
             if excursion <= 1e-9:
                 holding += 1
                 assert plan.excursion <= 1e-6
-                assert plan.cost <= cost + max(abs(step.price) for step in horizon) * QUARTER / 3600.0 + 1e-9
-                exact += plan.cost <= cost + 1e-9
+                assert is_best(model, reading, horizon, plan)
         assert holding >= 10
-        assert exact >= 0.9 * holding
 
 
 class TestStepsWhereTheControlMayNotAct:
@@ -562,16 +629,34 @@ class TestWhatItRefuses:
             with pytest.raises(PlanningError, match="not a finite number"):
                 make_plan(heater(), 5.0, horizon)
 
-    def test_readings_that_can_keep_the_limits_broken_into_too_many_pieces(self, monkeypatch):
+    @staticmethod
+    def splintering():
         """A narrow band at the end, and rungs that each move the reading much further than it is
         wide, by amounts that do not line up: each rung keeps the band only from its own narrow
         range of readings, so each step back multiplies the pieces by the rungs."""
-        monkeypatch.setattr(planner, "MAX_INTERVALS", 8)
         model = PlantModel(constant=0.0, self_rate=0.0, devices={"unit": 40.0}, inputs={})
         rungs = tuple(Option(rung=index, outputs={"unit": share}, power=1.0) for index, share in enumerate((0, 0.3, 1)))
         horizon = steps(3, 1.0, options=rungs)
         horizon[-1] = Step(**{**vars(horizon[-1]), "lower": 0.0, "upper": 0.1})
-        with pytest.raises(PlanningError, match="more than 8 pieces"):
+        return model, horizon
+
+    def test_a_cost_still_to_come_broken_into_too_many_pieces(self, monkeypatch):
+        """Five rungs and prices that vary every quarter: three dozen pieces by the start."""
+        monkeypatch.setattr(planner, "MAX_PIECES", 8)
+        rungs = tuple(
+            Option(rung=index, outputs={"unit": share}, power=share)
+            for index, share in enumerate((0, 0.25, 0.5, 0.75, 1))
+        )
+        horizon = steps(12, lambda index: [1.0, 5.0, 30.0, 2.0][index % 4], lower=5.0, options=rungs)
+        with pytest.raises(PlanningError, match="cost still to come breaks into more than 8 pieces"):
+            make_plan(heater(), 6.0, horizon)
+
+    def test_readings_that_can_keep_the_limits_broken_into_too_many_pieces(self, monkeypatch):
+        """On the grid, where a cost that reads the reading sends the plan."""
+        monkeypatch.setattr(planner, "MAX_INTERVALS", 8)
+        model, horizon = self.splintering()
+        horizon = [Step(**{**vars(step), "pricing": lambda reading: 1.0}) for step in horizon]
+        with pytest.raises(PlanningError, match="keep the limits break into more than 8 pieces"):
             make_plan(model, 0.0, horizon)
 
     @pytest.mark.parametrize("first", [True, False])
@@ -584,24 +669,40 @@ class TestWhatItRefuses:
 
 class TestTiming:
     def test_a_day_of_quarter_hours_over_four_rungs_plans_quickly(self):
-        """A day ahead in fifteen-minute steps over a four-rung ladder, at the default grid.
-        Measured here as a regression bound on CI; the figure for the hardware the service runs
-        on is measured there."""
+        """A day ahead in fifteen-minute steps over a four-rung ladder and its mixes, the first
+        half hour in five-minute cycles with twentieths and a heater that may switch only every
+        ten minutes, as the lookahead lays it out. Measured here as a regression bound on CI; the
+        figure for the hardware the service runs on is measured there."""
         model = PlantModel(constant=0.0, self_rate=-0.9, devices={"a": 1.2, "b": 1.7}, inputs={"outside": 0.9})
-        rungs = tuple(
-            Option(rung=index, outputs={"a": a, "b": b}, power=a * 1.0 + b * 1.5)
+        rungs = [
+            Option(rung=float(index), outputs={"a": a, "b": b}, power=a * 1.0 + b * 1.5)
             for index, (a, b) in enumerate([(0, 0), (1, 0), (0, 1), (1, 1)])
-        )
-        horizon = steps(96, lambda index: 6.6 if index % 96 < 24 else 36.3, lower=8.0, inputs={"outside": 4.0})
-        horizon = [Step(**{**vars(step), "options": rungs}) for step in horizon]
+        ]
+
+        def mixes(shares, dwelt):
+            found = list(rungs)
+            for below, above in ((rungs[0], rungs[1]), (rungs[2], rungs[3])):
+                for share in shares:
+                    outputs = {name: below.outputs[name] * (1 - share) + above.outputs[name] * share for name in "ab"}
+                    dwells = ((1 - share, below.outputs), (share, above.outputs)) if dwelt else ()
+                    power = below.power * (1 - share) + above.power * share
+                    found.append(Option(rung=below.rung + share, outputs=outputs, power=power, dwells=dwells))
+            return tuple(found)
+
+        cycle = mixes([index / 20 for index in range(4, 17)], True)
+        later = mixes((0.25, 0.5, 0.75), False)
+        price = lambda index: 6.6 if index % 96 < 24 else 36.3  # noqa: E731
+        horizon = [Step(index * 300.0, 300.0, {"outside": 4.0}, 8.0, None, 6.6, cycle) for index in range(6)]
+        horizon += [
+            Step(1800.0 + index * QUARTER, QUARTER, {"outside": 4.0}, 8.0, None, price(index), later)
+            for index in range(94)
+        ]
+        commitment = Commitment(cycle_seconds=300.0, cycles={"b": 2}, rung=0.0, remaining={})
         started = time.perf_counter()
-        plan = make_plan(model, 9.0, horizon, points=GRID_POINTS)
+        plan = make_plan(model, 9.0, horizon, commitment=commitment)
         elapsed = time.perf_counter() - started
-        print(
-            f"planned {len(horizon)} steps x {len(rungs)} rungs x {GRID_POINTS} readings in {elapsed:.3f}s",
-            file=sys.stderr,
-        )
-        assert len(plan.steps) == 96
+        print(f"planned {len(horizon)} steps in {elapsed:.3f}s", file=sys.stderr)
+        assert len(plan.steps) == 100
         assert elapsed < 10.0
 
 
@@ -699,3 +800,227 @@ class TestASlotTheCollectorMissed:
 
     def test_a_series_that_ends_before_the_moment_does_not_reach_it(self):
         assert forecast_value({3: [(0.0, 1.0), (self.HOUR, 2.0)]}, 5 * self.HOUR) is None
+
+
+def best_committed(model, reading, horizon, cycles, held):
+    """Return the best plan that keeps every limit at every dwell's end and every device's minimum.
+
+    Every sequence of options is tried. Each device in ``cycles`` that changes commits it for
+    that many steps; ``held`` is how many steps each must still hold at the start, and the
+    devices start at the first option's outputs. Judged as the planner judges.
+
+    Args:
+        model (PlantModel): the plant
+        reading (float): the reading now
+        horizon (list): the Steps, each one cycle
+        cycles (dict): device -> steps a change commits it for
+        held (dict): device -> steps it must still hold now
+
+    Returns:
+        tuple or None: (what it costs, valued as the planner values it, where it ends), or None
+    """
+    drift = planner.drift_of(model)
+    worth = planner._terminal(model, horizon, drift).slope
+    best = None
+    for sequence in itertools.product(*(step.options for step in horizon)):
+        current, cost, locks, state = reading, 0.0, dict(held), dict(horizon[0].options[0].outputs)
+        kept = True
+        for step, option in zip(horizon, sequence):
+            changing = [device for device in cycles if option.outputs[device] != state[device]]
+            if any(locks.get(device, 0) > 0 for device in changing):
+                kept = False
+                break
+            locks = {device: (cycles[device] if device in changing else locks.get(device, 0)) - 1 for device in cycles}
+            state = dict(option.outputs)
+            cost += step.price * option.power * step.seconds / 3600.0
+            for share, outputs in option.dwells or ((1.0, option.outputs),):
+                current = model.step(current, outputs, step.inputs, step.seconds * share)
+                if current < step.lower - 1e-9:
+                    kept = False
+            if not kept:
+                break
+        if not kept:
+            continue
+        total = cost + worth * current
+        if (
+            best is None
+            or total < best[0] - 1e-9
+            or (abs(total - best[0]) <= 1e-9 and drift * current > drift * best[1])
+        ):
+            best = (total, current)
+    return best
+
+
+class TestWhatASwitchCommits:
+    """Over steps a cycle long the plan knows how long a switch commits a device whose minimum is
+    longer than a cycle, and how long each must still hold now."""
+
+    MODEL = PlantModel(constant=0.0, self_rate=-0.5, devices={"slow": 3.0, "quick": 2.0}, inputs={})
+    WHOLE = (
+        Option(rung=0.0, outputs={"slow": 0.0, "quick": 0.0}, power=0.0),
+        Option(rung=1.0, outputs={"slow": 0.0, "quick": 1.0}, power=1.0),
+        Option(rung=2.0, outputs={"slow": 1.0, "quick": 0.0}, power=1.0),
+    )
+
+    def horizon(self, count, lower, options=WHOLE):
+        return [Step(index * 300.0, 300.0, {}, lower, None, 1.0, options) for index in range(count)]
+
+    def test_a_device_inside_its_minimum_is_not_switched(self):
+        """The slow heater was switched on two cycles ago and must hold a third: off is not offered
+        for it, though off would be cheaper, until the third has passed."""
+        horizon = self.horizon(4, 0.0)
+        held = Commitment(cycle_seconds=300.0, cycles={"slow": 3}, rung=2.0, remaining={"slow": 1})
+        plan = make_plan(self.MODEL, 6.0, horizon, commitment=held)
+        assert plan.steps[0].option.outputs["slow"] == 1.0
+        assert plan.steps[1].option.outputs["slow"] == 0.0
+        free = make_plan(self.MODEL, 6.0, horizon, commitment=dataclasses.replace(held, remaining={}))
+        assert free.steps[0].option.outputs["slow"] == 0.0
+
+    def test_switching_on_commits_the_device_for_its_minimum(self):
+        """A floor the slow heater could hold alone, briefly, but a minimum of three cycles: the plan
+        weighs the cycles it commits to, so it is the best of every sequence that keeps them."""
+        horizon = self.horizon(5, 5.0)
+        cycles = {"slow": 3}
+        plan = make_plan(self.MODEL, 5.2, horizon, commitment=Commitment(300.0, cycles, 0.0, {}))
+        best = best_committed(self.MODEL, 5.2, horizon, cycles, {})
+        end = plan.steps[-1].reading
+        total = plan.cost + planner._terminal(self.MODEL, horizon, 1).slope * end
+        assert total == pytest.approx(best[0], abs=1e-9)
+        runs_slow = [planned.option.outputs["slow"] for planned in plan.steps]
+        for index in range(1, len(runs_slow)):
+            if runs_slow[index] != runs_slow[index - 1]:
+                assert all(value == runs_slow[index] for value in runs_slow[index : index + 3])
+
+    @pytest.mark.parametrize("seed", range(6))
+    def test_against_every_possible_plan_with_mixes_and_minimums(self, seed):
+        rng = random.Random(seed)
+        model = PlantModel(
+            constant=rng.uniform(-1.0, 0.5),
+            self_rate=-rng.uniform(0.3, 2.0),
+            devices={"slow": 3.0, "quick": 2.0},
+            inputs={},
+        )
+        mixed = []
+        for share in (0.3, 0.6):
+            below, above = self.WHOLE[0], self.WHOLE[1]
+            mixed.append(
+                Option(
+                    rung=share,
+                    outputs={"slow": 0.0, "quick": share},
+                    power=share,
+                    dwells=((1 - share, below.outputs), (share, above.outputs)),
+                )
+            )
+        options = self.WHOLE + tuple(mixed)
+        lower = rng.uniform(1.0, 3.0)
+        horizon = self.horizon(5, lower, options)
+        cycles, held = {"slow": rng.choice([2, 3])}, {"slow": rng.choice([0, 1])}
+        reading = lower + rng.uniform(0.0, 1.5)
+        best = best_committed(model, reading, horizon, cycles, held)
+        commitment = Commitment(300.0, cycles, 0.0, held)
+        plan = make_plan(model, reading, horizon, commitment=commitment)
+        if best is None:
+            assert plan.excursion >= 0.0
+            return
+        end = plan.steps[-1].reading
+        total = plan.cost + planner._terminal(model, horizon, 1).slope * end
+        assert total == pytest.approx(best[0], abs=1e-9)
+        assert end >= best[1] - 1e-9
+
+
+class TestADwellWithinACycle:
+    def test_the_limit_is_kept_where_the_lower_rung_ends_not_only_at_the_cycle_s_end(self):
+        """Half off then half on ends the cycle above the floor, but dips below it at the half:
+        not offered as keeping it, so the plan runs the heater whole."""
+        model = PlantModel(constant=0.0, self_rate=-1.2, devices={"unit": 120.0}, inputs={})
+        off = Option(rung=0.0, outputs={"unit": 0.0}, power=0.0)
+        on = Option(rung=1.0, outputs={"unit": 1.0}, power=1.0)
+        half = Option(rung=0.5, outputs={"unit": 0.5}, power=0.5, dwells=((0.5, off.outputs), (0.5, on.outputs)))
+        horizon = [Step(0.0, 300.0, {}, 18.0, None, 1.0, (off, half, on))]
+        ends_above = model.step(model.step(18.05, off.outputs, {}, 150.0), on.outputs, {}, 150.0)
+        assert ends_above > 18.0 and model.step(18.05, off.outputs, {}, 150.0) < 18.0
+        assert make_plan(model, 18.05, horizon).steps[0].option is on
+
+    @pytest.mark.parametrize("seed", range(12))
+    def test_against_every_possible_plan_on_a_plant_fast_enough_to_dip_within_a_cycle(self, seed):
+        """What follows is worked out keeping the limits at every dwell's end too: judged at the
+        cycle's end alone, a mix later on would look able to keep them from readings it cannot."""
+        rng = random.Random(seed)
+        model = PlantModel(constant=0.0, self_rate=-rng.uniform(1.0, 3.0), devices={"unit": 120.0}, inputs={})
+        off = Option(rung=0.0, outputs={"unit": 0.0}, power=0.0)
+        on = Option(rung=1.0, outputs={"unit": 1.0}, power=1.0)
+        mixes = tuple(
+            Option(
+                rung=share, outputs={"unit": share}, power=share, dwells=((1 - share, off.outputs), (share, on.outputs))
+            )
+            for share in (0.25, 0.5, 0.75)
+        )
+        floor = rng.uniform(15.0, 25.0)
+        horizon = [
+            Step(index * 300.0, 300.0, {}, floor, None, rng.choice([1.0, 3.0]), (off,) + mixes + (on,))
+            for index in range(4)
+        ]
+        reading = floor + rng.uniform(0.0, 1.0)
+        best = best_committed(model, reading, horizon, {}, {})
+        plan = make_plan(model, reading, horizon)
+        if best is None:
+            return
+        end = plan.steps[-1].reading
+        total = plan.cost + planner._terminal(model, horizon, 1).slope * end
+        assert total == pytest.approx(best[0], abs=1e-9)
+
+
+class TestTheHorizonsEnd:
+    def test_the_reading_is_not_let_sag_over_the_last_steps(self):
+        """With the end worth nothing, a plan would let the room fall to the floor just as the
+        horizon ends; valued at what heat costs to put back, it ends no lower than it would hold."""
+        plan = make_plan(heater(), 6.0, steps(8, 10.0, lower=5.0))
+        worth = planner._terminal(heater(), steps(8, 10.0, lower=5.0), 1).slope
+        assert worth < 0, "a unit of reading above the floor saves heat later"
+        assert worth == pytest.approx(-10.0 * 1.0 / 2.0), "a degree costs a step's price over the heater's lift"
+        assert plan.excursion == pytest.approx(0.0, abs=1e-9)
+
+    def test_where_the_plant_holds_its_limit_by_itself_the_end_is_worth_nothing(self):
+        model = PlantModel(constant=2.5, self_rate=-0.25, devices={"unit": 2.0}, inputs={})
+        assert planner._terminal(model, steps(4, 10.0, lower=5.0), 1).slope == 0.0
+
+    def test_of_two_plans_that_cost_the_same_the_one_ending_further_the_devices_way_wins(self):
+        """Two heaters that draw alike, one lifting more: within one step they cost the same, and
+        the plan runs the stronger, which leaves the room warmer."""
+        model = PlantModel(constant=0.0, self_rate=-0.25, devices={"weak": 2.0, "strong": 2.2}, inputs={})
+        weak = Option(rung=1.0, outputs={"weak": 1.0, "strong": 0.0}, power=1.0)
+        strong = Option(rung=2.0, outputs={"weak": 0.0, "strong": 1.0}, power=1.0)
+        off = Option(rung=0.0, outputs={"weak": 0.0, "strong": 0.0}, power=0.0)
+        # The floor binds at the first step's end only, so the horizon's end is worth nothing and
+        # the two tie within it.
+        horizon = [Step(0.0, QUARTER, {}, 5.0, None, 1.0, (off, weak, strong))]
+        horizon.append(Step(QUARTER, QUARTER, {}, None, None, 1.0, (off, weak, strong)))
+        assert planner._terminal(model, horizon, 1).slope == 0.0
+        plan = make_plan(model, 5.0, horizon)
+        assert plan.steps[0].option is strong
+
+
+class TestTheCostStillToCome:
+    """The backward pass on its own: the forward pass checks each choice again, so a fault here
+    shows only as a plan made on the grid instead, which small cases cannot tell apart."""
+
+    def test_where_two_options_cost_the_same_the_one_ending_further_the_devices_way_is_kept(self):
+        cheap_cold = [(-1.0, 1.0, 5.0, 5.0, 2.0)]
+        cheap_warm = [(-1.0, 1.0, 5.0, 5.0, 3.0)]
+        assert planner._lowest([cheap_cold, cheap_warm], 1) == cheap_warm
+        assert planner._lowest([cheap_warm, cheap_cold], 1) == cheap_warm
+        assert planner._lowest([cheap_cold, cheap_warm], -1) == cheap_cold
+        dearer_warm = [(-1.0, 1.0, 6.0, 6.0, 9.0)]
+        assert planner._lowest([cheap_cold, dearer_warm], 1) == cheap_cold
+
+    def test_a_mix_is_not_counted_as_keeping_a_limit_it_crosses_part_way_through_a_cycle(self):
+        model = PlantModel(constant=0.0, self_rate=-1.2, devices={"unit": 120.0}, inputs={})
+        off = Option(rung=0.0, outputs={"unit": 0.0}, power=0.0)
+        on = Option(rung=1.0, outputs={"unit": 1.0}, power=1.0)
+        half = Option(rung=0.5, outputs={"unit": 0.5}, power=0.5, dwells=((0.5, off.outputs), (0.5, on.outputs)))
+        step = Step(0.0, 300.0, {}, 18.0, None, 1.0, (off, half, on))
+        after = planner._CostToGo([(-math.inf, math.inf, 0.0, 0.0, 0.0)], 0.0, 1.0, 1)
+        pieces = planner._option_back(model, after, [step], half, (0.0, 40.0))
+        lowest = min(piece[0] for piece in pieces)
+        # The lower rung's half must end at or above 18, which takes starting at 18 e^(1.2/24).
+        assert lowest == pytest.approx(18.0 * math.exp(1.2 * 150 / 3600), rel=1e-9)

@@ -36,6 +36,13 @@ NIGHT = datetime.datetime(2026, 12, 2, 23, 30, tzinfo=datetime.timezone.utc)
 MARGIN = 0.1
 
 
+#: The least each night below could draw, in device-hours, keeping its limit throughout: worked
+#: out by dynamic programming over every cycle, every rung and split of a cycle between two in
+#: twentieths, and every device's minimum, with the model known exactly and the reading on a grid
+#: of 2001 points on the safe side of the limit, so a bound the true least is at or below.
+LEAST = {"conservatory from 9": 4.562, "small room from 19": 1.336}
+
+
 @dataclasses.dataclass(frozen=True)
 class Plant:
     """One kind of plant, and the control document that runs it.
@@ -415,6 +422,8 @@ class TestAColdNight:
         rule = night(dataclasses.replace(plant, document=alone), 9.0)
         assert rule.missed_hours == 0.0
         assert sum(result.on_hours.values()) < sum(rule.on_hours.values())
+        # And within a percent of the least any plan could draw on this night.
+        assert sum(result.on_hours.values()) <= LEAST["conservatory from 9"] * 1.01
 
     def test_from_the_floor_it_draws_little_more_than_holding_it_needs(self, night):
         """Holding 7 against 0 outside needs 1.61 an hour of heater effect, which the stronger
@@ -439,6 +448,14 @@ class TestAColdNight:
 
     def test_noise_on_the_reading_does_not_break_the_floor(self, night):
         result = night(room(), 9.0, noise=0.15)
+        assert result.missed_hours == 0.0
+
+    def test_noise_the_model_knows_of_is_filtered_and_the_floor_still_kept(self, night):
+        """Up to 0.15 either way, evenly, which is a variance of 0.0075: filtered by it, the plan
+        no longer takes a high reading for the room, and backs off by what remains uncertain."""
+        plant = room()
+        plant.document["parameters"]["model_noise"] = 0.15**2 / 3
+        result = night(plant, 9.0, noise=0.15)
         assert result.missed_hours == 0.0
 
     def test_heat_is_bought_while_it_is_cheap(self, night):
@@ -483,6 +500,10 @@ class TestOtherPlants:
         result = night(plant, 19.0, truth=faster(plant, share))
         assert result.missed_hours <= 0.1
         assert_no_switch_too_soon(plant, result)
+        if share == 0.0:
+            # Within three percent of the least any plan could draw: whole steps of five minutes
+            # cost it fifteen.
+            assert sum(result.on_hours.values()) <= LEAST["small room from 19"] * 1.03
 
     @pytest.mark.parametrize("leak", [0.0, 1.0], ids=["model-right", "door-seal-leaking"])
     def test_a_slow_plant_cooled_rather_than_heated_keeps_its_ceiling(self, night, leak):

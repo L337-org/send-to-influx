@@ -116,6 +116,8 @@ class TestAPoint:
             "rule_setpoint": 8.0,
             "prediction_error": -0.1,
             "model_bias": -0.2,
+            "estimate": 8.4,
+            "backoff": 0.06,
             "planning_share": 0.05,
         }
         record.write(ACTIVE, TERMS, delivered=750.0, timestamp=1700000000, plan=plan)

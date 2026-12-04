@@ -30,6 +30,7 @@ __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
 import logging
+import math
 
 from toinflux.influx import DataHandler, escape_key_or_tag_value, resolve_db
 
@@ -246,6 +247,19 @@ class ControlRecord(DataHandler):
             "across idle hours and restarts; starts from zero after the model or the plant's description "
             "changes. Written for a control with a plan and a model, planned or not.",
         },
+        "estimate": {
+            "kind": "gauge",
+            "description": "Where the plan took input to be, in input's units: input filtered by what the "
+            "model predicted of it, by the sensor's noise the fit measured (model_noise). The same as input "
+            "where the model has no model_noise. Written only where planned is true.",
+        },
+        "backoff": {
+            "kind": "gauge",
+            "description": "How far the plan moved its limits in, in input's units, for how far input may truly "
+            "be from estimate: twice the uncertainty a cycle on, from model_noise, plus any miss model_bias "
+            "has not yet absorbed where the plant is doing worse than the model. The plan keeps lower plus "
+            "this, and upper less it. Written only where planned is true.",
+        },
         "planning_share": {
             "kind": "gauge",
             "description": "How much of its allowance this cycle's planning took, reading the stored forecasts "
@@ -289,9 +303,9 @@ class ControlRecord(DataHandler):
             delivered (float or None): the level the window's plan delivers, for an active point
             timestamp (int or None): the cycle's own time, in epoch seconds
             plan (dict or None): ``planned``; ``model_bias`` where the control has a model;
-                where a plan decided, ``planning_share`` and ``rule_setpoint`` (where the rule
-                could be evaluated); and where the last cycle predicted this one,
-                ``prediction_error``. None for a control without a plan
+                where a plan decided, ``estimate``, ``backoff``, ``planning_share`` and
+                ``rule_setpoint`` (where the rule could be evaluated); and where the last cycle
+                predicted this one, ``prediction_error``. None for a control without a plan
         """
         fields = {}
         if terms is not None:
@@ -359,10 +373,11 @@ class ControlRecord(DataHandler):
         or an input the document stops having survives at the slots already written, until they
         pass out of the horizon.
 
-        **Only the steps that start on a boundary.** The first step runs from now to the first
-        boundary, so its start moves with every cycle; the rest land on the same timestamps as
-        the last cycle's plan and overwrite it, so the measurement grows by a step's worth, not
-        a plan's worth, per step length. A past slot holds the last plan made for it.
+        **Only the steps that start on a boundary**, a whole multiple of the plan's step length
+        since the epoch. The steps from now to the boundaries are a cycle each, so their starts
+        move with every cycle; those on boundaries land on the same timestamps as the last
+        cycle's plan and overwrite it, so the measurement grows by a step's worth, not a plan's
+        worth, per step length. A past slot holds the last plan made for it.
 
         Args:
             outlook (Outlook): the plan and what it was made from
@@ -375,6 +390,8 @@ class ControlRecord(DataHandler):
         steps = outlook.plan.steps
         for index in range(1, len(steps)):
             planned, before = steps[index], steps[index - 1]
+            if not _on_boundary(planned.step.start, outlook.step_seconds):
+                continue
             step = planned.step
             fields = {
                 "reading": float(before.reading),
@@ -401,6 +418,22 @@ class ControlRecord(DataHandler):
                     fields[f"{INPUT_FIELD_PREFIX}{name}"] = float(outlook.values[index][name])
                     fields[f"{INPUT_SOURCE_PREFIX}{name}"] = origin
             self.send_data(fields, timestamp=int(step.start))
+
+
+def _on_boundary(moment, step_seconds):
+    """Return whether a step starts on one of the plan's fixed boundaries.
+
+    Args:
+        moment (float): unix seconds the step starts
+        step_seconds (float): the plan's step length; zero where not known, when every step counts
+
+    Returns:
+        bool: True where it does
+    """
+    if step_seconds <= 0:
+        return True
+    offset = math.fmod(moment, step_seconds)
+    return min(offset, step_seconds - offset) < 1e-6
 
 
 class PlanRecord(DataHandler):

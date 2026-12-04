@@ -2780,6 +2780,39 @@ class TestTheModelSBias:
             second.guard.close()
             second.close()
 
+    def test_a_planned_cycle_records_where_it_took_the_reading_to_be_and_its_backoff(self, state_directory, influx):
+        """Without model_noise there is nothing to filter by: the estimate is the reading."""
+        process = self._process(state_directory)
+        self._cycles(process, influx, [16.0, 16.2])
+        points = [_fields(point) for point in _recorded_points(influx)]
+        assert [float(point["estimate"]) for point in points] == [16.0, 16.2]
+        assert all(float(point["backoff"]) >= 0.0 for point in points)
+
+    def test_with_model_noise_the_plan_starts_from_the_filtered_reading(self, state_directory, influx):
+        """A reading that jumps from one cycle to the next is weighed against what the model
+        predicted: the plan starts between the two, nearer the prediction, and backs off."""
+        document = _planning()
+        document["parameters"]["model_noise"] = 0.01
+        process = self._process(state_directory, document)
+        self._cycles(process, influx, [16.0, 16.0, 16.6])
+        points = [_fields(point) for point in _recorded_points(influx)]
+        estimate = float(points[2]["estimate"])
+        assert 16.0 < estimate < 16.3
+        assert float(points[2]["backoff"]) > 0.0
+
+    def test_the_filter_s_prediction_survives_a_restart(self, state_directory, influx):
+        document = _planning()
+        document["parameters"]["model_noise"] = 0.01
+        first = self._process(state_directory, document)
+        self._cycles(first, influx, [16.0, 16.0])
+        second = self._process(state_directory, document)
+        try:
+            assert second._prior is not None
+            assert second._prior[1] == pytest.approx(NIGHT.timestamp() + 120, abs=1)
+        finally:
+            second.guard.close()
+            second.close()
+
     def test_a_failed_window_s_expectation_does_not_survive_a_restart(self, state_directory, influx):
         """The expectation reaches the file before its window runs; a window that then fails did
         not run as it assumed, so a restart must not learn from it."""
@@ -2860,9 +2893,22 @@ class TestWhatTheModelExpectsNext:
     def _expect(model, demand, before, driven, bindings=None):
         from types import SimpleNamespace
 
-        process = SimpleNamespace(_planning_model=lambda: model, _expected=None)
+        process = SimpleNamespace(_planning_model=lambda: model, _expected=None, _estimate=None, _prior=None)
         ControlProcess._expect_next(process, 10.0, bindings or {}, NIGHT, demand, before, driven)
         return process._expected
+
+    def test_the_filtered_reading_is_stepped_the_same_way(self):
+        """What the filter weighs the next reading against: its own estimate, not the reading."""
+        from types import SimpleNamespace
+
+        from toinflux.plant_model import PlantModel
+
+        model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={})
+        demand = (self._dwell({"heater": True}, 900.0), self._dwell({"heater": False}, 2700.0))
+        process = SimpleNamespace(_planning_model=lambda: model, _expected=None, _estimate=9.5, _prior=None)
+        ControlProcess._expect_next(process, 10.0, {}, NIGHT, demand, {"heater": False}, {})
+        assert process._expected[0] == pytest.approx(10.5)
+        assert process._prior == (pytest.approx(10.0), NIGHT.timestamp() + 3600, 3600)
 
     @staticmethod
     def _dwell(states, seconds):

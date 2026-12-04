@@ -934,3 +934,110 @@ class TestTheBiasEstimate:
         model = plant_model.PlantModel(5.0, -1.0, {"heater": 10.0}, {})
         assert plant_model.BiasEstimate(1.0, 10.0).applied_to(model) is model
         assert plant_model.BiasEstimate(1.0, 10.0, value=-0.5).applied_to(model).constant == 4.5
+
+
+class TestTheStateEstimate:
+    """The reading filtered by the model, and how far the limits are moved in for what is uncertain."""
+
+    MODEL = plant_model.PlantModel(3.9, -0.787, {"heater": 1.8}, {}, noise=0.0075)
+
+    def test_without_noise_it_is_the_reading(self):
+        estimate = plant_model.StateEstimate(noise=0.0)
+        assert estimate.settled(self.MODEL, 300.0) == (1.0, 0.0)
+        assert estimate.correct(self.MODEL, 300.0, 7.0, 7.4) == 7.4
+
+    def test_the_gain_is_the_kalman_filter_s_steady_state(self):
+        """Iterated to its steady state, the textbook recursion gives the same gain and variance."""
+        estimate = plant_model.StateEstimate(noise=0.0075)
+        gain, ahead = estimate.settled(self.MODEL, 300.0)
+        slope = math.exp(-0.787 * 300.0 / 3600.0)
+        disturbance = plant_model.DISTURBANCE_SHARE * 0.0075
+        variance = disturbance
+        for _ in range(500):
+            predicted = slope * slope * variance + disturbance
+            iterated = predicted / (predicted + 0.0075)
+            variance = (1 - iterated) * predicted
+        assert gain == pytest.approx(iterated, rel=1e-9)
+        assert ahead == pytest.approx(predicted, rel=1e-9)
+        assert 0.05 < gain < 0.3, "leaning on the model, not ignoring the sensor"
+
+    def test_the_estimate_moves_the_prediction_toward_the_reading_by_the_gain(self):
+        estimate = plant_model.StateEstimate(noise=0.0075)
+        gain, _ = estimate.settled(self.MODEL, 300.0)
+        assert estimate.correct(self.MODEL, 300.0, 7.0, 7.4) == pytest.approx(7.0 + gain * 0.4)
+
+    def test_the_unabsorbed_error_is_the_mean_of_the_latest_cycles(self):
+        estimate = plant_model.StateEstimate(noise=0.0)
+        for _ in range(plant_model.UNABSORBED_CYCLES * 3):
+            estimate.note_error(-0.2)
+        assert estimate.unabsorbed == pytest.approx(-0.2)
+        assert estimate.count == plant_model.UNABSORBED_CYCLES
+        estimate.note_error(math.nan)
+        assert estimate.count == plant_model.UNABSORBED_CYCLES
+
+    def test_the_backoff_is_twice_the_uncertainty_and_the_unabsorbed_error_the_unsafe_way(self):
+        """A room losing heat faster than its model counts for a heater; a room warmer than its
+        model does not, and nor does either for devices that push both ways."""
+        estimate = plant_model.StateEstimate(noise=0.0075, unabsorbed=-0.05, count=10)
+        _, ahead = estimate.settled(self.MODEL, 300.0)
+        spread = plant_model.BACKOFF_DEVIATIONS * math.sqrt(ahead)
+        assert estimate.backoff(self.MODEL, 300.0, 1) == pytest.approx(spread + 0.05)
+        assert estimate.backoff(self.MODEL, 300.0, -1) == pytest.approx(spread)
+        assert estimate.backoff(self.MODEL, 300.0, 0) == pytest.approx(spread)
+        assert plant_model.StateEstimate(noise=0.0, unabsorbed=-0.05).backoff(self.MODEL, 300.0, 1) == 0.05
+
+
+def measured_history(days, noise, swing=0.0, seed=3, seconds=300.0):
+    """Return a history whose readings carry a sensor's noise, and optionally a daily disturbance.
+
+    Unlike :func:`simulate`, the noise is on each reading and not carried into the next: the
+    plant's true reading evolves by the model alone, plus ``swing`` degrees an hour of drive the
+    model does not know about, rising and falling once a day.
+    """
+    model = plant_model.PlantModel(3.9, -0.787, {"heater": 1.8}, {})
+    rng = random.Random(seed)
+    true, samples, on = 9.0, [], 0.0
+    measured = true + rng.uniform(-noise, noise)
+    for index in range(int(days * 86400 / seconds)):
+        if index % 6 == 0:
+            on = rng.choice([0.0, 0.0, 1.0, 1.0])
+        hidden = swing * math.sin(2 * math.pi * index * seconds / 86400)
+        true = plant_model.PlantModel(3.9 + hidden, -0.787, {"heater": 1.8}, {}).step(true, {"heater": on}, {}, seconds)
+        following = true + rng.uniform(-noise, noise)
+        samples.append(Sample(index * seconds, measured, following, seconds, {"heater": on}, {}, 1))
+        measured = following
+    return model, samples
+
+
+class TestTheSensorNoise:
+    """Measured by the fit from how consecutive one-step errors correlate, and stored as model_noise."""
+
+    def test_a_month_of_history_measures_it(self):
+        _, samples = measured_history(30, 0.15)
+        result = fit(samples, ["heater"], [])
+        assert result["parameters"]["model_noise"] == pytest.approx(0.15**2 / 3, rel=0.1)
+        assert result["sensor_noise"]["standard_deviation"] == pytest.approx(0.15 / math.sqrt(3), rel=0.05)
+
+    def test_a_disturbance_the_model_does_not_know_does_not_pass_for_noise(self):
+        """A daily swing of two degrees an hour in the drive: the model's errors correlate from one
+        step to the next, and two apart, alike, so it cancels."""
+        _, samples = measured_history(30, 0.15, swing=2.0)
+        result = fit(samples, ["heater"], [])
+        assert result["parameters"]["model_noise"] == pytest.approx(0.15**2 / 3, rel=0.15)
+
+    def test_too_short_a_history_measures_nothing_and_says_why(self):
+        _, samples = measured_history(1, 0.15)
+        result = fit(samples, ["heater"], [])
+        assert "model_noise" not in result["parameters"]
+        assert "too few consecutive steps" in result["sensor_noise"]["note"]
+        assert result["sensor_noise"]["pairs"] < plant_model.MIN_NOISE_PAIRS
+
+    def test_it_round_trips_through_the_parameters(self):
+        model = plant_model.PlantModel(1.0, -0.5, {}, {}, noise=0.004)
+        assert model.parameters()["model_noise"] == 0.004
+        assert plant_model.PlantModel.from_parameters(model.parameters(), [], []).noise == 0.004
+        assert "model_noise" not in plant_model.PlantModel(1.0, -0.5, {}, {}).parameters()
+
+    def test_a_negative_variance_is_refused(self):
+        with pytest.raises(ToolParamError, match="model_noise.*cannot be below zero"):
+            plant_model.PlantModel.from_parameters({CONSTANT: 1.0, SELF: -0.5, "model_noise": -0.1}, [], [])

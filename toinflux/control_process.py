@@ -55,8 +55,8 @@ from toinflux.general import (
 )
 from toinflux.inputs import input_max_age, read_input, source_handler
 from toinflux.lookahead import PLAN_KEY, Lookahead, stored_forecasts
-from toinflux.planner import PlanningError
-from toinflux.plant_model import BiasEstimate, bias_bound, bias_hours
+from toinflux.planner import PlanningError, drift_of
+from toinflux.plant_model import BiasEstimate, StateEstimate, bias_bound, bias_hours
 from toinflux.rules import RuleEvaluationError
 from toinflux.schedule import clock_reading, control_zone
 from toinflux.staging import build_ladder, delivered_level, device_windows, pinned_plan
@@ -478,8 +478,13 @@ class ControlProcess:
         # actually told to do over this one, when for, and over how long: (reading, unix seconds,
         # seconds).
         self._expected = None
+        # The same for the filtered reading the plan starts from, and where the reading truly is
+        # this cycle as best known: the two the filter works from.
+        self._prior = None
+        self._estimate = None
         # How far the model is off the plant, which a planned control plans and predicts with.
         self.bias = None
+        self.state_estimate = None
         self._bias_fingerprint = None
         if self.lookahead is not None and self.lookahead.model is not None:
             model = self.lookahead.model
@@ -488,6 +493,7 @@ class ControlProcess:
                 hours=bias_hours(model, self.lookahead.bias_hours),
                 bound=bias_bound(model, stages, self.controller.driven),
             )
+            self.state_estimate = StateEstimate(noise=model.noise)
             self._bias_fingerprint = bias_fingerprint(self.document)
             self._resume_the_bias()
         #: The planner's last report, in memory, so ``since`` carries from one cycle to the next.
@@ -743,7 +749,14 @@ class ControlProcess:
         # this window's changes against it.
         before = self.transitions.states()
         switched_frozen = frozenset(frozen - set(driven))
-        target, plan_fields, outlook, level = self._plan(bindings, moment, frozen=switched_frozen, states=before)
+        # How long each held switch must still hold, which the plan's first cycles are bound by.
+        remaining = {
+            device: self.controller.min_transition_for(device) - (self.transitions.elapsed(device) or 0.0)
+            for device in switched_frozen
+        }
+        target, plan_fields, outlook, level = self._plan(
+            bindings, moment, frozen=switched_frozen, states=before, remaining=remaining
+        )
         if level is not None:
             demand = self.controller.follow(bindings, level, target, frozen=switched_frozen, states=before)
         else:
@@ -786,7 +799,16 @@ class ControlProcess:
         # ki x error x dt is the cheaper of the two losses.
         if self.bias is not None:
             # Carried by the loop's own write just below, rather than rewriting the file twice.
-            self.transitions.note_bias(self.bias.value, self._bias_fingerprint, expected=self._expected)
+            unabsorbed = None
+            if self.state_estimate is not None:
+                unabsorbed = (self.state_estimate.unabsorbed, self.state_estimate.count)
+            self.transitions.note_bias(
+                self.bias.value,
+                self._bias_fingerprint,
+                expected=self._expected,
+                prior=self._prior,
+                unabsorbed=unabsorbed,
+            )
         self.transitions.record_loop(self.controller.capture(), self.controller.fingerprint)
         for dwell in demand:
             # Per rung rather than per cycle, and the states in full: "level 750" does not
@@ -886,6 +908,10 @@ class ControlProcess:
         its limits, because a file is a file.
         """
         self._expected = self.transitions.expected_state(self._bias_fingerprint)
+        self._prior = self.transitions.prior_state(self._bias_fingerprint)
+        kept = self.transitions.unabsorbed_state(self._bias_fingerprint)
+        if kept is not None:
+            self.state_estimate.unabsorbed, self.state_estimate.count = kept
         stored = self.transitions.bias_state(self._bias_fingerprint)
         if stored is None:
             if self.transitions.bias:
@@ -982,6 +1008,7 @@ class ControlProcess:
         """
         model = self._planning_model()
         seconds = sum(dwell.seconds for dwell in demand)
+        self._prior = None
         if model is None or seconds <= 0:
             return
         outputs = {}
@@ -996,8 +1023,14 @@ class ControlProcess:
             return
         if math.isfinite(expected):
             self._expected = (expected, moment.timestamp() + seconds, seconds)
+        if self._estimate is not None:
+            # The filtered reading stepped the same way: what the filter weighs the next reading
+            # against. The two are equal where there is no noise to filter.
+            prior = model.step(self._estimate, outputs, {name: bindings[name] for name in model.inputs}, seconds)
+            if math.isfinite(prior):
+                self._prior = (prior, moment.timestamp() + seconds, seconds)
 
-    def _plan(self, bindings, moment, frozen=frozenset(), states=None):
+    def _plan(self, bindings, moment, frozen=frozenset(), states=None, remaining=None):
         """Plan this cycle, where the control has a plan, and learn from how the last one went.
 
         **No plan never means no control.** Where one cannot be made - no usable model, no
@@ -1021,6 +1054,7 @@ class ControlProcess:
             frozen (frozenset): switched devices still inside their minimum, which the plan's
                 first step may not move
             states (dict or None): device name -> the state it is in now
+            remaining (dict or None): each of those devices -> seconds it must still hold
 
         Returns:
             tuple: (the plan's target or None, the fields for the cycle's point or None, the
@@ -1041,11 +1075,10 @@ class ControlProcess:
             if abs(now - due) <= self.cycle_seconds * PREDICTION_TOLERANCE:
                 error = reading - expected
                 fields["prediction_error"] = error
-                if self.bias is not None:
-                    # Over the window the expectation was stepped across, which is what the error
-                    # accumulated over, not over however long the cycle happened to take.
-                    self.bias.learn(self.lookahead.model, error, seconds)
+                if self.state_estimate is not None:
+                    self.state_estimate.note_error(error)
         self._expected = None
+        estimate = self._filter(reading, now)
         if self.bias is not None:
             fields["model_bias"] = self.bias.value
         # Set before the reads, which delay the window's first command as planning does, and
@@ -1065,8 +1098,9 @@ class ControlProcess:
                 deadline=deadline,
                 clock=time.monotonic,
             )
+            backoff = self._backoff()
             outlook = self.lookahead.outlook(
-                reading,
+                estimate,
                 bindings,
                 now,
                 forecasts,
@@ -1076,6 +1110,8 @@ class ControlProcess:
                 model=self._planning_model(),
                 frozen=frozen,
                 states=states,
+                remaining=remaining,
+                backoff=backoff,
             )
         except (PlanningError, SourceConnectionError) as exc:
             return self._cannot_plan(now, fields, render_external(exc))
@@ -1093,6 +1129,8 @@ class ControlProcess:
             )
         self._problems.cleared("plan", "Control %r is planning again, so its plan drives the devices", self.name)
         fields["planned"] = True
+        fields["estimate"] = estimate
+        fields["backoff"] = backoff
         # How much of its allowance planning took, reads included, so a plan close to running out
         # of time shows before one does.
         fields["planning_share"] = (time.monotonic() - began) / allowance if allowance > 0 else 0.0
@@ -1101,6 +1139,50 @@ class ControlProcess:
             fields["rule_setpoint"] = rule
         self._report_plan(now, reaches=outlook.horizon)
         return outlook.plan.target, fields, outlook, level
+
+    def _backoff(self):
+        """Return how far to move the plan's limits in this cycle, for what is still uncertain.
+
+        Returns:
+            float: the distance, in the reading's units; zero without a model
+        """
+        if self.state_estimate is None:
+            return 0.0
+        return self.state_estimate.backoff(self._planning_model(), self.cycle_seconds, drift_of(self.lookahead.model))
+
+    def _filter(self, reading, now):
+        """Return where the reading truly is as best known, learning the bias from how it was missed.
+
+        **The prediction is corrected toward the reading by the filter's gain**
+        (:class:`~toinflux.plant_model.StateEstimate`): last cycle's estimate stepped through the
+        corrected model, against this cycle's reading. Without a noise figure the gain is one and
+        the estimate is the reading, as it is for a cycle with no prediction to weigh it against.
+
+        **The bias learns from what the prediction missed by**, the standard offset-free observer.
+        Learning from the raw reading's error instead, a filter that leans on the model trusts a
+        wrong one for as long as the bias takes to learn: on a simulated night, two hours under
+        the floor. Without a noise figure the two errors are the same.
+
+        Args:
+            reading (float): this cycle's reading
+            now (float): unix seconds, the start of this cycle
+
+        Returns:
+            float: the estimate
+        """
+        estimate = reading
+        if self._prior is not None:
+            predicted, due, seconds = self._prior
+            if abs(now - due) <= self.cycle_seconds * PREDICTION_TOLERANCE:
+                if self.bias is not None:
+                    # Over the window the prediction was stepped across, which is what the miss
+                    # accumulated over, not over however long the cycle happened to take.
+                    self.bias.learn(self.lookahead.model, reading - predicted, seconds)
+                if self.state_estimate is not None:
+                    estimate = self.state_estimate.correct(self.lookahead.model, seconds, predicted, reading)
+        self._prior = None
+        self._estimate = estimate
+        return estimate
 
     def _cannot_plan(self, now, fields, reason):
         """Say that this cycle has no plan to drive the devices, and return what `_plan` returns.
@@ -1229,8 +1311,9 @@ class ControlProcess:
         )
         self.controller.hold()
         # What the model expected assumed the window ran as planned; it did not. On disk too,
-        # since it was written before the window ran.
+        # since it was written before the window ran. The filter's prediction assumed the same.
         self._expected = None
+        self._prior = None
         self.transitions.forget_expectation()
         try:
             self._apply_safe(commands_for(self.guard.safe_state, self.document.get("devices") or {}))

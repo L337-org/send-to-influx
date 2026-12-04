@@ -485,7 +485,7 @@ class TransitionLog:
             return None
         return float(entry["value"])
 
-    def note_bias(self, value, fingerprint, expected=None, now=None) -> None:
+    def note_bias(self, value, fingerprint, expected=None, now=None, prior=None, unabsorbed=None) -> None:
         """Note the bias estimate, written with the loop's state rather than on its own.
 
         Args:
@@ -495,6 +495,10 @@ class TransitionLog:
                 cycle - (reading, unix seconds it is for, seconds it was stepped over) - so a
                 restart between the two cycles still learns from the error
             now (float or None): epoch seconds; read from the clock when None
+            prior (tuple or None): the same for the filtered estimate the plan starts from, so a
+                restart between two cycles still filters the next reading
+            unabsorbed (tuple or None): (the mean prediction error the bias has not yet absorbed,
+                how many errors it is over), so a restart does not drop the margin it keeps
         """
         self._bias = {
             "value": float(value),
@@ -503,6 +507,10 @@ class TransitionLog:
         }
         if expected is not None:
             self._bias["expected"] = [float(part) for part in expected]
+        if prior is not None:
+            self._bias["prior"] = [float(part) for part in prior]
+        if unabsorbed is not None:
+            self._bias["unabsorbed"] = [float(unabsorbed[0]), int(unabsorbed[1])]
 
     def forget_expectation(self) -> None:
         """Drop the stored expectation, for a window that did not run as it assumed.
@@ -511,7 +519,7 @@ class TransitionLog:
         the file before its window ran, and a restart before the next write would otherwise
         learn from an error the plant never made.
         """
-        if self._bias and self._bias.pop("expected", None) is not None:
+        if self._bias and (self._bias.pop("expected", None), self._bias.pop("prior", None)) != (None, None):
             self._write()
 
     def expected_state(self, fingerprint):
@@ -526,11 +534,51 @@ class TransitionLog:
         Returns:
             tuple or None: (reading, unix seconds it is for, seconds it was stepped over), or None
         """
+        return self._kept_triple("expected", fingerprint)
+
+    def prior_state(self, fingerprint):
+        """Return the filtered estimate stepped to the next cycle, where it is about this plant.
+
+        Judged as :meth:`expected_state` is.
+
+        Args:
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            tuple or None: (estimate, unix seconds it is for, seconds it was stepped over), or None
+        """
+        return self._kept_triple("prior", fingerprint)
+
+    def unabsorbed_state(self, fingerprint):
+        """Return the mean prediction error the bias had not yet absorbed, where it is about this plant.
+
+        Args:
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            tuple or None: (mean, how many errors it is over), or None
+        """
         entry = self._bias
-        expected = entry.get("expected") if entry and entry.get("fingerprint") == fingerprint else None
-        if not isinstance(expected, list) or len(expected) != 3 or not all(usable_number(part) for part in expected):
+        kept = entry.get("unabsorbed") if entry and entry.get("fingerprint") == fingerprint else None
+        if not isinstance(kept, list) or len(kept) != 2 or not all(usable_number(part) for part in kept):
             return None
-        return tuple(float(part) for part in expected)
+        return float(kept[0]), max(0, int(kept[1]))
+
+    def _kept_triple(self, key, fingerprint):
+        """Return a stored (value, unix seconds it is for, seconds) where it is about this plant.
+
+        Args:
+            key (str): ``expected`` or ``prior``
+            fingerprint (str): what the current document's model and plant hash to
+
+        Returns:
+            tuple or None: the three numbers, or None where there is none usable
+        """
+        entry = self._bias
+        kept = entry.get(key) if entry and entry.get("fingerprint") == fingerprint else None
+        if not isinstance(kept, list) or len(kept) != 3 or not all(usable_number(part) for part in kept):
+            return None
+        return tuple(float(part) for part in kept)
 
     def states(self):
         """Return what each device was last commanded to.

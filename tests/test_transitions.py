@@ -1936,3 +1936,33 @@ class TestTheBiasEstimate:
         log, _now = _log(installation)
         log.note_bias(-0.4, "abc")
         assert not os.path.exists(log.path)
+
+
+class TestTheFilterSState:
+    """The filter's prediction and the error the bias has not absorbed, kept with the bias."""
+
+    def test_both_are_read_back_after_a_restart(self, installation):
+        log, now = _log(installation)
+        log.note_bias(-0.4, "abc", expected=(7.1, 1300.0, 300.0), prior=(7.05, 1300.0, 300.0), unabsorbed=(-0.02, 40))
+        log.record_loop({"integral": 1.0}, "loop")
+        again, _ = _log(installation, now=now)
+        assert again.prior_state("abc") == (7.05, 1300.0, 300.0)
+        assert again.unabsorbed_state("abc") == (-0.02, 40)
+        assert again.prior_state("other") is None and again.unabsorbed_state("other") is None
+
+    def test_a_window_that_did_not_run_drops_the_prediction_too(self, installation):
+        log, now = _log(installation)
+        log.note_bias(-0.4, "abc", expected=(7.1, 1300.0, 300.0), prior=(7.05, 1300.0, 300.0))
+        log.record_loop({"integral": 1.0}, "loop")
+        log.forget_expectation()
+        again, _ = _log(installation, now=now)
+        assert again.prior_state("abc") is None and again.expected_state("abc") is None
+
+    @pytest.mark.parametrize("kept", [None, [1.0], ["a", 1], [float("nan"), 3]])
+    def test_an_unusable_unabsorbed_error_is_not_resumed(self, installation, kept):
+        log, now = _log(installation)
+        os.makedirs(os.path.dirname(log.path), exist_ok=True)
+        with open(log.path, "w", encoding="utf-8") as handle:
+            json.dump({"bias": {"value": 0.0, "fingerprint": "abc", "at": 1.0, "unabsorbed": kept}}, handle)
+        again, _ = _log(installation, now=now)
+        assert again.unabsorbed_state("abc") is None

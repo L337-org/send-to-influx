@@ -19,15 +19,25 @@ consistently off with a bias estimate. The PID runs only on a cycle no plan can 
 takes over from the level the plan last commanded. See "How a plan drives the devices" in
 CONTROLS.md. No document needs changing; the new `plan.bias_hours` is optional.
 
+The plan also chooses a cycle at a time for its first steps, knowing how long each device's
+`min_transition_seconds` commits it, and works out what each choice costs exactly rather than on
+a grid, so it supplies less on a plant that moves within a step. Where the model has the new
+`model_noise` parameter, which `fit_control_model` now measures, it filters the reading by it and
+moves its limits in by what is still uncertain. A model without `model_noise` is planned from the
+reading as it comes, as before; refit to get one.
+
 What a planned control records changes:
 
 * On a planned cycle, `setpoint` is the plan's target, the reading that gives up nothing, and
   `demand` is the plan's first step's level. `p`, `i`, `d`, `kp`, `ki` and `kd` are written only
   on cycles the PID decides.
 * New fields: `model_bias`, how far the model is off the plant, and `planning_share`, how much of
-  its time allowance planning took.
+  its time allowance planning took; and on planned cycles `estimate`, where the plan took the
+  reading to be, and `backoff`, how far it moved its limits in.
 * `prediction_error` is now measured against the model corrected by `model_bias`, so it hovers
   around zero; a consistent miss shows in `model_bias` instead.
+* `control_plan` is still written on the plan's step boundaries only, though the plan's first
+  steps are now a cycle each.
 * `predicted` is no longer written. The plan's expected path is still in `control_plan`'s
   `reading`. `setpoint` is not a replacement for it: in 7.0 the two were the same figure, the
   reading the plan expected a cycle ahead, and from 7.1 `setpoint` is the plan's target instead.
@@ -37,7 +47,8 @@ and keeps its limits where its model is somewhat off. A Grafana panel or stored 
 `predicted`, or on the PID's terms during planned cycles, shows no new data after the upgrade.
 
 **What to do:** point any panel on `predicted` at `control_plan`'s `reading`, and add
-`model_bias` to a panel for the model's fit. A planned control's gains tune only its fallback, so
+`model_bias` to a panel for the model's fit. Refit the model with `fit_control_model` and save
+its `model_noise` too, so a noisy sensor is filtered. A planned control's gains tune only its fallback, so
 retuning them is rarely needed.
 
 ## 6.3 to 7.0

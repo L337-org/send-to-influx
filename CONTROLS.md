@@ -1062,6 +1062,8 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `planned` | a control with a plan: whether the plan decided this cycle's level (true) or the PID did (false) - see [Planning ahead](#planning-ahead) |
 | `prediction_error` | a control with a plan and a model: how far the model, corrected by `model_bias`, missed - see [Judging whether it helps](#judging-whether-it-helps) |
 | `model_bias` | a control with a plan and a model: how far the model is off the plant, in the reading's units per hour - see [When the model is off](#when-the-model-is-off) |
+| `estimate` | where `planned` is true: where the plan took the reading to be - `input` filtered by `model_noise`, the same as `input` where the model has none - see [When the reading is noisy](#when-the-reading-is-noisy) |
+| `backoff` | where `planned` is true: how far the plan moved its limits in, in the reading's units - see [When the reading is noisy](#when-the-reading-is-noisy) |
 | `planning_share` | where `planned` is true: how much of its time allowance planning took, 1 being all of it |
 | `rule_setpoint` | where `planned` is true: what the `pid.setpoint` rule gave, which the PID would aim for were there no plan. Left out where `planned` is false, since `setpoint` is then the rule's |
 
@@ -1335,7 +1337,8 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
 
 ### What comes back
 
-* **`parameters`**: the fitted values, named as they would sit in the control's `parameters`.
+* **`parameters`**: the fitted values, named as they would sit in the control's `parameters`,
+  with `model_noise` where the sensor's noise could be measured.
 * **`terms`**, one per parameter: its `coefficient` and `standard_error`; its `typical_effect`,
   the coefficient times how much the term varied, in the reading's units per hour; its
   `holdout_error_without`, the one-step error below with the model refitted without it; and
@@ -1354,6 +1357,10 @@ because minute of day is a sawtooth that a straight-line term only fits by accid
   `no_suggestion` saying why there is none; and `indistinguishable_from`, the positions in
   `output.stages`, counted from 0, of any stage whose rate is within two standard errors of its
   own. Stages at one level have nothing else to tell them apart by.
+* **`sensor_noise`**: the sensor's noise as a `standard_deviation`, in the reading's units, and
+  the `pairs` of consecutive steps it was measured on; or, where it could not be measured, a
+  `note` saying why, and `model_noise` is left out of `parameters`. See
+  [When the reading is noisy](#when-the-reading-is-noisy).
 * **`samples`**, **`skipped`**, **`inputs`**: how many steps were fitted and held out, why
   others were left out, and what each fitted input read.
 * **`apply_with`**: `save_control`, where `controls.mcp_write` offers it.
@@ -1514,7 +1521,9 @@ input `pid.input` names is refused; a gate on the clock or a forecast is fine.
 **It needs a model.** The plan steps the model in `parameters` - `model_constant`, `model_self`,
 `model_device_<device>` and `model_input_<input>` - so fit one with `fit_control_model` first
 and save its coefficients. Until then the control runs on its PID, and saving it warns
-(`--check-config`, and the `warnings` in `save_control`'s result).
+(`--check-config`, and the `warnings` in `save_control`'s result). Save the fit's `model_noise`
+too, where it gives one: it is how noisy the sensor is, and the plan filters the reading by it.
+See [When the reading is noisy](#when-the-reading-is-noisy).
 
 ### How a plan drives the devices
 
@@ -1523,13 +1532,36 @@ commanded**: a rung, or a mix of two neighbouring rungs, time-shared within each
 demand between two rungs is. Planning again from the measured reading every cycle is the
 feedback: a room colder than the last plan expected is planned from where it actually is.
 
+**The first steps are a cycle each.** From now to the first boundary at least a whole
+`step_minutes` away, each step is one cycle long, because that is how long a choice is really
+committed for: the plan is made again next cycle. After that the steps run on the fixed
+boundaries. A plan that could change only every `step_minutes` would have to hold the reading up
+for the whole step, and on a plant that moves within one it supplies more than it needs.
+
 **The plan only offers what the devices can do.** A mix whose shorter share of a cycle is
 less than the `min_transition_seconds` of a switched device that changes between its two rungs
 is never offered, since the window would only collapse it onto one rung; with five-minute cycles
-and a heater that may switch every ten minutes, no mix switches that heater. And the first step
-offers only the rungs that leave a device still inside its minimum where it is, so the plan
-chooses what can run now rather than a level the window would refuse. A cap, `output.max_level`,
-is honoured at every step as before.
+and a heater that may switch every ten minutes, no mix switches that heater. Across the steps a
+cycle long, **the plan knows how long a switch commits each device**: which rung is in force, and
+for a device whose minimum is longer than a cycle, how many cycles it must still hold, starting
+from how long each has really held now. So it neither plans a switch the window would refuse
+nor overlooks that switching now rules out switching back for the next ten minutes. A cap,
+`output.max_level`, is honoured at every step as before.
+
+**Over a cycle a mix comes in twentieths, run as the window runs it**: the lower rung first, then
+the upper, each for its share. The plan keeps its limits at the end of each, since a reading can
+cross a floor while the lower rung runs and be back above it by the cycle's end. A driven device
+holds one value between its two rungs throughout, so a mix that differs only in one is a single
+dwell. Steps further ahead offer mixes in quarters, since they are planned again before they run.
+
+**The plan's end is worth what it would cost to put back.** Nothing after the horizon is planned,
+so without a value on the reading it ends at, a plan would let the reading sag over its last steps
+and leave the next plan to pay. Where the devices' free options cannot hold the limit they push
+against, each unit of reading the horizon ends above it is worth what the cheapest device would
+charge to deliver it there, at the last step's price; where the plant holds the limit by itself,
+it is worth nothing. And of two plans that cost the same within the horizon, the plan ends
+furthest the way the devices push: more of the more effective heater, and heat put in later
+rather than lost on the way.
 
 **The setpoint recorded on a planned cycle is the plan's target: the reading that gives up
 nothing**, as far as it lies the way the reading drifts without the devices - lowest for a plant
@@ -1541,8 +1573,9 @@ reading to go, beside the `input` it is compared with.
   the target is the limit it drifts towards: a room that cools towards 9 degrees overnight against
   a floor of 7 has a setpoint of about 7 all night, whatever it reads.
 * **Where the plan heats, or would have to heat later for every degree lower it lets the room
-  go**, the target is where the plan's own heating takes the reading. Heating ahead of a dear
-  stretch is this case.
+  go**, the target is where the plan's own heating takes the reading, or a little below it: heat
+  comes a cycle or a step at a time, so a little lower may still be covered by what the plan
+  already runs. Heating ahead of a dear stretch is this case.
 * **Where there is no one way to drift** - devices whose model terms push the reading both ways -
   or where the plan cannot keep its limits and offers only its best effort, the target is the
   plan's own predicted reading. **A limit only on the side the devices push**, such as a heater
@@ -1579,6 +1612,27 @@ moves the estimate; noise mostly does not. It is recorded each cycle as `model_b
 
 A `model_bias` that is large, or keeps drifting one way, is the sign to refit with
 `fit_control_model`: the bias corrects a model, it does not replace one.
+
+#### When the reading is noisy
+
+A plan made from the reading as it comes heats too little after a reading that reads high, and a
+plan that keeps its limits exactly then misses them. **Where the model has a `model_noise`, the
+plan starts from the reading filtered by what the model predicted of it** - the standard Kalman
+filter for a plant like this - recorded each planned cycle as `estimate`. The bias learns from
+what that prediction missed by, so a model that is wrong still shows as a persistent miss.
+
+`model_noise` is the variance of the sensor's reading about the true value, in the reading's
+units squared. `fit_control_model` measures it from how consecutive one-step errors over the
+fitted history correlate, which a slow disturbance the model does not know about does not
+confuse; it needs a few weeks of a slow plant's cycles to measure it well. A model without one,
+such as one written by hand, is planned from the reading as it is.
+
+**The limits are moved in for what is still uncertain**, recorded as `backoff`: by twice the
+uncertainty of where the reading will be a cycle on, from `model_noise`, and by any prediction
+error the bias has not yet absorbed where the plant is doing worse than the model in the
+direction the devices push against - a room losing heat faster than its model says, before the
+bias has caught up. The figures are fixed rather than settings: for more margin, set a more
+cautious limit.
 
 #### When no plan can be made
 
@@ -1664,8 +1718,8 @@ Every input the plan reads at a future step - the model's inputs, and what `lowe
   `energy_added_kwh` the latest plan's value for it with `octopus.charging_slots` on. Recorded as
   `published`;
 * **the clock**, exactly;
-* **its `fallback`**, for any other input. A signal seen now, such as a car charging, so counts for
-  the step it was seen in and no further.
+* **its `fallback`**, for any other input. A signal seen now, such as a car charging, so counts up
+  to the first boundary and no further.
 
 An input the plan reads ahead with none of these is refused when the control is saved, and
 that includes one only the gate reads. A heater that also runs while a car charges, because the
@@ -1695,8 +1749,9 @@ A slot the collector missed, from a failed fetch, is taken from a longer lead ti
 it, or where none does, read across between the slots either side, so a missed fetch or two does
 not cost the plan. A longer outage leaves no plan until the forecasts are stored again.
 
-The first step is the present, and takes this cycle's readings. Nothing is fetched: a plan is
-made only from what is stored, so everything it was made from is in the history.
+The steps up to the first boundary are the present, and take this cycle's readings, as one step
+running to that boundary would. Nothing is fetched: a plan is made only from what is stored, so
+everything it was made from is in the history.
 
 **How far ahead it plans** is as far as those forecasts reach: the soonest end among the forecast
 inputs it reads, from what is stored rather than what is configured. Collect a lead time as long
@@ -1707,14 +1762,16 @@ rates can be well short of a day, so a plan reading them looks no further ahead 
 whatever the weather forecast reaches. A collector that has stopped shortens the horizon,
 and one stopped long enough leaves no plan at all.
 
-**Choosing a step.** The limits are held at each step's end and the devices choose once per step,
-so a step should be short enough that the reading cannot leave the limits and come back within
-one - a fraction of the plant's time constant, `-1 / model_self` hours - and no longer than the
-price changes: a half-hourly tariff wants steps of 30 minutes or shorter. Each step is predicted
-exactly from the model, so a long step is coarse but never unstable. Steps start on fixed boundaries of the
-step length, so each cycle's plan lands on the same times as the last. Planning time grows in
-proportion to the number of steps, and a plan that does not finish within a quarter of the cycle
-is not used: see [When there is no plan](#when-there-is-no-plan).
+**Choosing a step.** The steps up to the first boundary at least a whole step away are a cycle
+each, so what runs now is chosen a cycle at a time whatever the step. Further ahead, the limits
+are held at each step's end and the devices choose once per step, so a step should be short
+enough that the reading cannot leave the limits and come back within one - a fraction of the
+plant's time constant, `-1 / model_self` hours - and no longer than the price changes: a
+half-hourly tariff wants steps of 30 minutes or shorter. Each step is predicted exactly from the
+model, so a long step is coarse but never unstable. Those steps start on fixed boundaries of the
+step length, so each cycle's plan lands on the same times as the last. Planning time grows with
+the number of steps, and a plan that does not finish within a quarter of the cycle is not used:
+see [When there is no plan](#when-there-is-no-plan).
 
 ### The gate, the cap and the controlled reading
 
@@ -1750,8 +1807,9 @@ The control runs on its `pid.setpoint` rule, exactly as one without a plan, and 
 * InfluxDB cannot be read for them;
 * a rule cannot be worked out at a future step, or the model predicts something that is not a
   number;
-* the readings that can keep the limits break into too many separate ranges to follow, which
-  takes a gate or cap that switches back and forth with the reading;
+* the readings that can keep the limits, or the cost of what follows from them, break into too
+  many separate ranges to follow, which takes a gate or cap that switches back and forth with the
+  reading;
 * reading the forecasts and planning together take more than a quarter of the cycle.
 
 Why goes to the log, said once when planning stops, again if the reason changes, and once when
@@ -1766,13 +1824,15 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
   corrected model expected it to be a cycle on, from the last reading and what the devices were
   actually told to do. It should hover around zero; a step in it is something the model does not
   know about, such as a door left open.
+* **`estimate`** and **`backoff`**, on a planned cycle, are where the plan took the reading to be
+  and how far it moved its limits in: see [When the reading is noisy](#when-the-reading-is-noisy).
 * **`planned`** says which cycles the plan decided. A control often false is not planning, and
   `get_control_state` says why. **`planning_share`** creeping towards 1 says it soon will not:
   a shorter `horizon_hours` or a longer `step_minutes` plans faster.
 * **`rule_setpoint`**, beside `setpoint` on a planned cycle, is what the `pid.setpoint` rule would
   set. Graphed together they show where the plan's target departs from what the PID would aim
   for; whether the plan helped is in the two points below.
-* **`control_plan`** holds the plan, one point per step at the time it is for: the expected
+* **`control_plan`** holds the plan, one point per step on a boundary at the time it is for: the expected
   `reading`, the `lower` and `upper` limits, the `price`, the `rung` and its `power`, whether the
   control may act, and each input it read ahead as `input_<name>` with where it came from in
   `from_<name>`. Graph `reading` against the control's `input` to see the plan and what
@@ -1785,16 +1845,19 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
 **What it can run at a step.** Each rung, and mixes of two neighbouring rungs, each held for a
 share of the step, as the controller time-proportions between them, so a plan can say how hard to
 run as well as which rungs. Planning time grows with the options: each rung, and for each pair of
-neighbours one mix per share the planner offers.
+neighbours one mix per share the planner offers - twentieths over a cycle, quarters further ahead.
 
-**Accepted limitations.** Mixes come in a few fixed shares of a step rather than any share. The
-plan's cost is the cheapest to within about one step's price: it scores what follows a step on a
-grid of readings, and where the cheapest plan turns on a threshold between two of them, deep in
-the horizon, it can take one a step dearer, and its target can likewise lie up to one grid
-reading short of where it gives up nothing. Whether it keeps the limits is worked out exactly,
-except that a rule on the controlled reading whose answer changes back and forth within a narrow
-range of readings can have that range missed. The model is first order and linear, and a plan is
-only as good as it and the forecasts.
+**It is exact where it can keep its limits.** What each reading costs from there on, and whether
+the limits can be kept from it, are worked out exactly rather than on a grid, so of the plans
+that keep the limits it takes the cheapest, the end valued as above.
+
+**Accepted limitations.** Mixes come in fixed shares rather than any share. Where the limits
+cannot be kept from the reading now, and where `cost` reads the input `pid.input` names, the plan
+is made on a grid of readings instead: as close to the limits as it can come, within about one
+step's price of the cheapest, and knowing the devices' minimums only for the first step. A rule
+on the controlled reading whose answer changes back and forth within a narrow range of readings
+can have that range missed. The filter's figures were chosen on simulated plants. The model is
+first order and linear, and a plan is only as good as it and the forecasts.
 
 ### Tuning it with an assistant
 
