@@ -1365,6 +1365,40 @@ class TestReportingWhatAControlHasWorkedOut:
         state_directory.write_control(document)
         assert _control_state_result("conservatory", state_directory.settings_file)["plan"]["matches_document"] is False
 
+    def test_the_bias_is_reported_and_judged_as_the_control_would_resume_it(self, state_directory):
+        """Otherwise seen only on the recorded cycles, so a control recording nowhere hid it."""
+        from toinflux.controller import bias_fingerprint
+
+        document = self._planning(state_directory)
+        log = TransitionLog("conservatory", state_directory.settings_file)
+        log.note_bias(-0.25, bias_fingerprint(document), now=1000.0)
+        log.record_loop({}, "fingerprint")
+        bias = _control_state_result("conservatory", state_directory.settings_file)["plan"]["model_bias"]
+        assert bias["per_hour"] == -0.25 and bias["recorded_at"] == 1000.0 and bias["age_seconds"] > 0
+        assert bias["matches_document"] is True
+
+        # A limit is not part of what the bias is about, so editing one keeps it...
+        document["plan"]["lower"] = "target + 1"
+        state_directory.write_control(document)
+        assert _control_state_result("conservatory", state_directory.settings_file)["plan"]["model_bias"][
+            "matches_document"
+        ]
+        # ...and a device's identity is, so changing one does not.
+        device = next(iter(document["devices"]))
+        document["devices"][device]["device"] = "another"
+        state_directory.write_control(document)
+        bias = _control_state_result("conservatory", state_directory.settings_file)["plan"]["model_bias"]
+        assert bias["matches_document"] is False
+
+    def test_no_bias_stored_or_a_hand_edited_one_reports_none(self, state_directory):
+        self._planning(state_directory)
+        assert _control_state_result("conservatory", state_directory.settings_file)["plan"]["model_bias"] is None
+        path = transition_path("conservatory", state_directory.settings_file)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"bias": {"value": "lots", "at": 1.0}}, handle)
+        assert _control_state_result("conservatory", state_directory.settings_file)["plan"]["model_bias"] is None
+
     def test_a_planner_that_has_not_reported_yet_says_nothing_it_does_not_know(self, state_directory):
         self._planning(state_directory)
         plan = _control_state_result("conservatory", state_directory.settings_file)["plan"]

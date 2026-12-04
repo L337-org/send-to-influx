@@ -777,7 +777,8 @@ to. This is what must not change and why.
   back. The MCP tool passes each value on only where it has the type written, and cuts a long
   reason and says so, because the file is hand-editable and the result reaches a model; it
   digests only a document that validates, since a hand-edited one can hold mixed key types the
-  digest cannot sort.
+  digest cannot sort. The bias half is passed on beside it as `plan.model_bias`, judged against
+  `bias_fingerprint()` as the control judges it.
 - **Each controller's terms are recorded only on the cycles it decides.** A planned cycle has
   no PID terms or gains (`StepTerms` carries None, and `ControlRecord.write()` leaves them out),
   since a shadow PID's numbers beside a level it did not choose would mislead anyone tuning it.

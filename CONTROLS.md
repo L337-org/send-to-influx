@@ -1201,8 +1201,9 @@ whether it still matches the document, what the integral started from (`started_
 `resumed`, `plan`, `starting_output` or `zero`, with `starting_integral`), what each device was
 last commanded to, and which devices are currently held by their `min_transition_seconds`. That
 is the tool to reach for when an output moves against its input, because the integral is the
-usual explanation and is invisible from the device side.  The bias half is not reported there;
-each planned cycle records it as `model_bias`.  Where `controls.db` is set it also names where the
+usual explanation and is invisible from the device side.  For a control with a plan, its
+`plan` carries the bias half as `model_bias`: how far the model is off the plant `per_hour`, and
+whether it `matches_document`, so a restart would keep it.  Where `controls.db` is set it also names where the
 control's cycles are recorded, as a `source` and `instance` for `query_history`, so a caller
 tuning the gains can read the loop over time rather than only as it stands, and names
 `get_control_devices` for each device's share and `fit_control_model` for a model of the plant;
@@ -1857,7 +1858,9 @@ database directly:
 1. **`get_control_state`** - its `plan` says whether the plan is driving the devices (`planning`) and,
    where it did not, the `reason`, `since` when, when it `last_planned_at`, how far ahead that
    plan `reaches`, and whether the report `matches_document`. It is written each cycle the
-   control acts, so its `age_seconds` grows outside the active period.
+   control acts, so its `age_seconds` grows outside the active period. Its `model_bias` says
+   how far the model is off the plant; one that is large, or keeps drifting one way, is the
+   sign to refit.
 2. **`fit_control_model`**, offered where `controls.db` is set - where there is no usable model,
    or `prediction_error` drifts, fit one from the recorded cycles. Its `parameters` go in the document's `parameters`, and its
    `rungs` give each stage's measured rate and the level it suggests.
