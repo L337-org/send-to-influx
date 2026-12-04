@@ -6,6 +6,44 @@ optional with a safe default.
 
 ## 7.0 to 7.1
 
+### A control document groups its keys by what they belong to
+
+**Who this affects:** anyone with a control document. Nothing needs doing for one to keep
+working.
+
+Three things moved, so that a document reads as what both controllers share, then the plant
+model, the plan and the PID:
+
+| 7.0 location | 7.1 location |
+| --- | --- |
+| `pid.input` | `controls` |
+| `parameters.model_constant` | `model.constant` |
+| `parameters.model_self` | `model.self` |
+| `parameters.model_noise` | `model.noise` |
+| `parameters.model_device_<device>` | `model.devices.<device>` |
+| `parameters.model_input_<input>` | `model.inputs.<input>` |
+| `active_period` | `acting.period` |
+| `enable_when` | `acting.when` |
+| `safe_state` | `acting.safe_state` |
+
+**A 7.0 document keeps working as it is**, and the control runs exactly as before. Each moved key
+is read from its new location where it is there, and otherwise from its old one. Rules that read
+`model_constant` and the rest still work unchanged, and a control keeps what it remembers: its
+integral and its plan's bias estimate.
+
+**What happens if you do nothing:** each key still at its 7.0 location is reported once each time
+the control starts, at WARNING, and by `--check-config`, naming where it now belongs. A key at
+both locations takes the new one, and the old is reported as ignored.
+
+**A document saved over MCP is stored in the 7.1 layout**, whatever layout it was sent in, by
+`save_control` and `set_control_enabled` alike. Its meaning is unchanged, and the result's
+`warnings` lists each key that was moved. `fit_control_model` now returns a `model` section in
+place of `parameters`.
+
+**What to do:** convert each document when you next edit it. Over MCP, read it with
+`get_control` and save it back unchanged with `save_control`. By hand, move each key using the
+table; CONTROLS.md, "Updating from the 7.0 layout", shows a document before and after.
+
 ### A control with a plan drives its devices from the plan
 
 **Who this affects:** anyone running a control with a `plan` section. If none has one, skip
@@ -22,9 +60,9 @@ CONTROLS.md. No document needs changing; the new `plan.bias_hours` is optional.
 The plan also chooses a cycle at a time for its first steps, knowing how long each device's
 `min_transition_seconds` commits it, and works out what each choice costs exactly rather than on
 a grid, so it supplies less on a plant that moves within a step. Where the model has the new
-`model_noise` parameter, which `fit_control_model` now measures, it filters the reading by it and
-moves its limits in by what is still uncertain. A model without `model_noise` is planned from the
-reading as it comes, as before; refit to get one.
+`model.noise`, which `fit_control_model` now measures, it filters the reading by it and moves its
+limits in by what is still uncertain. A model without `noise` is planned from the reading as it
+comes, as before; refit to get one.
 
 What a planned control records changes:
 
@@ -48,7 +86,7 @@ and keeps its limits where its model is somewhat off. A Grafana panel or stored 
 
 **What to do:** point any panel on `predicted` at `control_plan`'s `reading`, and add
 `model_bias` to a panel for the model's fit. Refit the model with `fit_control_model` and save
-its `model_noise` too, so a noisy sensor is filtered. A planned control's gains tune only its
+the `model` it returns, `noise` included, so a noisy sensor is filtered. A planned control's gains tune only its
 fallback, so retuning them is rarely needed.
 
 ## 6.3 to 7.0

@@ -39,9 +39,10 @@ STAGES = [
 def _document(**overrides):
     """A conservatory control, with the tunings that converge against the plant below."""
     document = {
+        "controls": "inside",
         "inputs": {"inside": {"source": "hue", "field": "temperature_conservatory"}},
         "parameters": {"target": 18.0},
-        "pid": {"input": "inside", "setpoint": "target", "kp": 60.0, "ki": 0.02, "kd": 0.0},
+        "pid": {"setpoint": "target", "kp": 60.0, "ki": 0.02, "kd": 0.0},
         # min_transition_seconds is omitted rather than set to 0: the store requires it to
         # be positive when present, so a fixture carrying 0 would be a document
         # validate_control refuses - and a test built on one proves less than it looks.
@@ -57,6 +58,22 @@ def _document(**overrides):
         else:
             document[key] = value
     return document
+
+
+def _with_rule(slot, text, **overrides):
+    """Return the fixture with one of the two rules the loop steps on replaced.
+
+    Args:
+        slot (str): ``pid.setpoint`` or ``controls``, as a message names it
+        text (str): the rule
+        **overrides: as for :func:`_document`
+
+    Returns:
+        dict: the document
+    """
+    if slot == "controls":
+        return _document(controls=text, **overrides)
+    return _document(pid={"setpoint": text}, **overrides)
 
 
 def _plant(start=10.0):
@@ -142,24 +159,25 @@ class TestABadCycleDoesNotPoisonTheLoop:
     because of one bad rule evaluation is worse than one that skips a cycle.
     """
 
-    @pytest.mark.parametrize("slot", ["setpoint", "input"])
+    @pytest.mark.parametrize("slot", ["pid.setpoint", "controls"])
     def test_a_non_finite_rule_value_is_refused(self, slot):
         """The rule language produces these from finite inputs: 1e400 is inf, and
         1e400 - 1e400 is nan, so nothing upstream has to be wrong."""
-        controller = Controller(_document(pid={slot: "1e400 - 1e400"}))
-        with pytest.raises(RuleEvaluationError, match=f"pid.{slot}"):
+        controller = Controller(_with_rule(slot, "1e400 - 1e400"))
+        with pytest.raises(RuleEvaluationError, match=slot):
             controller.step({"inside": 17.0, "target": 18.0}, dt=CYCLE)
 
     @pytest.mark.parametrize(
         "slot,good",
-        [pytest.param("setpoint", "target", id="setpoint"), pytest.param("input", "inside", id="input")],
+        [pytest.param("pid.setpoint", "target", id="setpoint"), pytest.param("controls", "inside", id="controls")],
     )
     def test_the_loop_still_works_on_the_next_good_cycle(self, slot, good):
         """The property the ordering exists for, rather than the check itself. A controller
         that raised but had already handed the value to the PID would be dead for ever."""
         controller = Controller(
-            _document(
-                pid={slot: f"if(poison > 0, 1e400 - 1e400, {good})"},
+            _with_rule(
+                slot,
+                f"if(poison > 0, 1e400 - 1e400, {good})",
                 inputs={"poison": {"source": "hue", "field": "poison"}},
             )
         )
@@ -205,7 +223,7 @@ class TestABadCycleDoesNotPoisonTheLoop:
         leaves the controller exactly as it was."""
         controller = Controller(
             _document(
-                pid={"input": "if(poison > 0, 1e400 - 1e400, inside)"},
+                controls="if(poison > 0, 1e400 - 1e400, inside)",
                 inputs={"poison": {"source": "hue", "field": "poison"}},
             )
         )
@@ -323,7 +341,7 @@ class TestMinimumTransition:
         """Otherwise these tests describe a control that could never exist."""
         from toinflux.controls import validate_control
 
-        document = {"enabled": True, **_document(), "safe_state": "unenergised"}
+        document = {"enabled": True, **_document(), "acting": {"safe_state": "unenergised"}}
         assert validate_control("conservatory", document) == []
 
 
@@ -334,10 +352,10 @@ class TestBuildingOne:
         with pytest.raises(ConfigError, match="pid.setpoint"):
             Controller(document)
 
-    def test_a_missing_input_rule_is_a_config_error(self):
+    def test_a_missing_controlled_reading_rule_is_a_config_error(self):
         document = _document()
-        del document["pid"]["input"]
-        with pytest.raises(ConfigError, match="pid.input"):
+        del document["controls"]
+        with pytest.raises(ConfigError, match="controls"):
             Controller(document)
 
     def test_max_level_is_optional(self):
@@ -472,9 +490,10 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
             output["max_level"] = max_level
         return Controller(
             {
+                "controls": "lux",
                 "parameters": {"target": 1000},
                 "inputs": {"lux": {"source": "hue", "field": "L"}},
-                "pid": {"input": "lux", "setpoint": "target", "kp": 1.0, "ki": 0.0, "kd": 0.0},
+                "pid": {"setpoint": "target", "kp": 1.0, "ki": 0.0, "kd": 0.0},
                 "output": output,
                 "devices": {
                     "lamp": {"source": "hue", "device": "Lamp", "parameter": "brightness_pct"},
@@ -495,9 +514,10 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         """
         controller = Controller(
             {
+                "controls": "lux",
                 "parameters": {"target": 1000},
                 "inputs": {"lux": {"source": "hue", "field": "L"}},
-                "pid": {"input": "lux", "setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0},
+                "pid": {"setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0},
                 "output": {
                     "cycle_seconds": 60,
                     "min_transition_seconds": 15,
@@ -674,7 +694,7 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         simple-pid only resets on a real manual-to-automatic change - so `resume` at the next
         opening did nothing and the restored integral was used hours later unchecked.
 
-        Reached through `enable_when` rather than the clock, which is the second way in after
+        Reached through `acting.when` rather than the clock, which is the second way in after
         the active period, and the reason the hold is no longer conditional on either.
         """
         clock = [0.0]
@@ -806,7 +826,7 @@ class TestStartingOutput:
 
     @staticmethod
     def _controller(clock, starting_output=None, max_level=None, **pid):
-        tunings = {"input": "inside", "setpoint": "target", "kp": 0.0, "ki": 0.0, "kd": 0.0, **pid}
+        tunings = {"setpoint": "target", "kp": 0.0, "ki": 0.0, "kd": 0.0, **pid}
         if starting_output is not None:
             tunings["starting_output"] = starting_output
         output = {"cycle_seconds": CYCLE, "stages": STAGES}
@@ -1050,7 +1070,7 @@ class TestTheBiasFingerprint:
     @staticmethod
     def _planned(**overrides):
         document = _document(**overrides)
-        document["parameters"].update({"model_constant": 1.0, "model_self": -1.0, "model_device_far": 5.0})
+        document["model"] = {"constant": 1.0, "self": -1.0, "devices": {"far": 5.0}}
         document.setdefault("plan", {"lower": "target", "horizon_hours": 2})
         return document
 
@@ -1060,7 +1080,7 @@ class TestTheBiasFingerprint:
             lambda document: document["pid"].update({"kp": 1.0, "ki": 0.5, "setpoint": "target + 1"}),
             lambda document: document["pid"].update({"starting_output": "100"}),
             lambda document: document["plan"].update({"lower": "19", "cost": "3", "bias_hours": 4}),
-            lambda document: document.update({"enable_when": "inside < 30", "safe_state": "leave_unchanged"}),
+            lambda document: document.update({"acting": {"when": "inside < 30", "safe_state": "leave_unchanged"}}),
             lambda document: document["devices"]["far"].update({"min_transition_seconds": 600}),
             lambda document: document["parameters"].update({"target": 21.0}),
             lambda document: document["devices"]["far"].update({"power": 2.5}),
@@ -1086,10 +1106,10 @@ class TestTheBiasFingerprint:
     @pytest.mark.parametrize(
         "edit",
         [
-            lambda document: document["parameters"].update({"model_self": -0.5}),
+            lambda document: document["model"].update({"self": -0.5}),
             lambda document: document["devices"]["far"].update({"device": "Another heater"}),
             lambda document: document["inputs"]["inside"].update({"field": "temperature_hall"}),
-            lambda document: document["pid"].update({"input": "inside + 1"}),
+            lambda document: document.update({"controls": "inside + 1"}),
             lambda document: document["output"].update({"stages": STAGES[:2]}),
         ],
         ids=["model", "device", "input", "reading", "ladder"],
@@ -1102,7 +1122,7 @@ class TestTheBiasFingerprint:
 
     def test_a_parameter_the_controlled_reading_is_built_from_is_kept(self):
         """A calibration offset on the reading changes what the model was fitted against."""
-        document = self._planned(pid={"input": "inside + offset"})
+        document = self._planned(controls="inside + offset")
         document["parameters"]["offset"] = 0.0
         edited = copy.deepcopy(document)
         edited["parameters"]["offset"] = 0.5

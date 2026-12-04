@@ -10,8 +10,9 @@ A switched device's output is the share of the cycle it was on, 0 to 1; a driven
 is the value it was set to, on its parameter's scale. Nothing here knows which way any term
 pushes: a heater fits a positive device coefficient and a cooler a negative one, and a loss
 toward the outside fits a negative ``model_self`` with a positive outside coefficient. The
-names are the ``parameters`` a control document holds them in, so a fit and a plan read the
-same numbers the same way.
+names are those a control's rules read the document's ``model`` section by
+(``model.constant`` as ``model_constant``, ``model.devices.<device>`` as
+``model_device_<device>``), so a fit, a plan and a rule read the same numbers the same way.
 
 **One model, two users.** :class:`PlantModel` is what a planner steps forward; :func:`fit`
 estimates it from a control's own history, and :func:`fit_control_model` reads that history
@@ -46,7 +47,7 @@ from toinflux.control_record import (
     ControlRecord,
     record_destination,
 )
-from toinflux.controls import input_problems, is_clock_input, parameter_devices
+from toinflux.controls import CONTROLLED_KEY, input_problems, is_clock_input, parameter_devices, rule_names
 from toinflux.exceptions import ToInfluxError, ToolParamError
 from toinflux.general import close_session, enabled_sources, render_external, render_values
 from toinflux.influx import build_range_query, run_query
@@ -183,11 +184,27 @@ class PlantModel:
             return math.copysign(math.inf, reading * self.self_rate + drive)
         return reading * grown + drive * math.expm1(exponent) / self.self_rate
 
-    def parameters(self):
-        """Return the model as the ``parameters`` entries a control document holds it in.
+    def document_section(self):
+        """Return the model as a control document's ``model`` section holds it.
 
         Returns:
-            dict: parameter name -> value
+            dict: ``constant`` and ``self``, and ``noise``, ``devices`` and ``inputs`` where the
+            model has any
+        """
+        section = {"constant": self.constant, "self": self.self_rate}
+        if self.noise:
+            section["noise"] = self.noise
+        if self.devices:
+            section["devices"] = dict(self.devices)
+        if self.inputs:
+            section["inputs"] = dict(self.inputs)
+        return section
+
+    def parameters(self):
+        """Return the model by the names a rule reads it by, as ``model_parameters`` gives them.
+
+        Returns:
+            dict: name -> value
         """
         named = {CONSTANT: self.constant, SELF: self.self_rate}
         named.update({DEVICE_PREFIX + name: value for name, value in self.devices.items()})
@@ -198,13 +215,14 @@ class PlantModel:
 
     @classmethod
     def from_parameters(cls, parameters, devices, inputs):
-        """Build the model a control document's ``parameters`` describe.
+        """Build the model from its numbers named as a rule reads them.
 
-        A device or input with no parameter of its own has no effect in the model, which is
-        what a fit that dropped it means.
+        A device or input with no term of its own has no effect in the model, which is what a
+        fit that dropped it means.
 
         Args:
-            parameters (dict): the document's parameters
+            parameters (dict): name -> value, as
+                :func:`toinflux.controls.model_parameters` gives a document's
             devices (collections.abc.Iterable): the document's device names
             inputs (collections.abc.Iterable): the document's input names
 
@@ -215,9 +233,9 @@ class PlantModel:
             ToolParamError: where ``model_constant`` or ``model_self`` is missing, a model
                 parameter is not a number, or ``model_noise`` is below zero
         """
-        missing = [name for name in (CONSTANT, SELF) if name not in parameters]
+        missing = [f"model.{key}" for name, key in ((CONSTANT, "constant"), (SELF, "self")) if name not in parameters]
         if missing:
-            raise ToolParamError(f"the parameters hold no model: {render_values(missing)} missing")
+            raise ToolParamError(f"there is no model: {render_values(missing)} missing")
 
         def number(name):
             value = parameters[name]
@@ -640,6 +658,35 @@ def _model(terms, coefficients):
     )
 
 
+def _model_key(kind, name):
+    """Return where in a control document one term of the model is written.
+
+    Args:
+        kind (str): ``constant``, ``reading``, ``device`` or ``input``
+        name (str or None): the device or input, for those two
+
+    Returns:
+        str: such as ``model.devices.heater``
+    """
+    if kind == "constant":
+        return "model.constant"
+    if kind == "reading":
+        return "model.self"
+    return f"model.{kind}s.{name}"
+
+
+def _sig_section(section):
+    """Return a model section with every number rounded as the fit reports numbers.
+
+    Args:
+        section (dict): from :meth:`PlantModel.document_section`
+
+    Returns:
+        dict: the same, rounded
+    """
+    return {key: _sig_section(value) if isinstance(value, dict) else _sig(value) for key, value in section.items()}
+
+
 def _rms(errors):
     """Return the root mean square of some errors.
 
@@ -834,9 +881,9 @@ def fit(samples, devices, inputs, stages=None, driven=None):
         driven (dict or None): device name -> parameter, for the driven devices
 
     Returns:
-        dict: ``parameters`` (name -> fitted value, ready for the control's parameters),
-        ``terms`` (each term's coefficient, standard error, typical effect and the held-out
-        error without it), ``rungs`` (each rung's effect on the rate, and the level that
+        dict: ``model`` (the fitted model, ready to be the control's ``model`` section),
+        ``terms`` (each term's ``key`` in the model section, coefficient, standard error,
+        typical effect and the held-out error without it), ``rungs`` (each rung's effect on the rate, and the level that
         suggests or why there is none - see :func:`_rungs`), ``prediction`` (the
         held-out one-step and free-run errors beside the no-change baseline), ``samples``
         (how many steps were fitted and held out) and, where the reading settles,
@@ -882,10 +929,10 @@ def fit(samples, devices, inputs, stages=None, driven=None):
     variance = residual / max(len(rows) - width, 1)
     held_error = _rms(_one_step_errors(model, holdout))
     result_terms = []
-    for j, (parameter, kind, name) in enumerate(terms):
+    for j, (_parameter, kind, name) in enumerate(terms):
         error = math.sqrt(max(covariance[j][j], 0.0) * variance)
         entry = {
-            "parameter": parameter,
+            "key": _model_key(kind, name),
             "term": _describe_term(kind, name),
             "coefficient": _sig(coefficients[j]),
             "standard_error": _sig(error),
@@ -898,7 +945,7 @@ def fit(samples, devices, inputs, stages=None, driven=None):
     run_errors, longest = _free_run(model, holdout)
     baseline_errors, _ = _free_run(None, holdout)
     result = {
-        "parameters": {parameter: _sig(value) for parameter, value in model.parameters().items()},
+        "model": _sig_section(model.document_section()),
         "terms": result_terms,
         "prediction": {
             "one_step_error": _sig(held_error),
@@ -1150,7 +1197,7 @@ def rule_reads(rule_text, names):
 def choose_fields(document, fields=None, extra_inputs=None):
     """Return the inputs to fit terms for, as name -> input declaration.
 
-    By default every declared input that is not the clock and that ``pid.input`` does not
+    By default every declared input that is not the clock and that ``controls`` does not
     read: the reading being modelled is not also a term of its own model, and the clock's
     fields are a sawtooth and a weekday, which a linear term fits only by accident. Named
     explicitly, the clock may be used.
@@ -1164,12 +1211,12 @@ def choose_fields(document, fields=None, extra_inputs=None):
         dict: input name -> declaration
 
     Raises:
-        ToolParamError: where a name is not a declared input, is what ``pid.input`` reads,
+        ToolParamError: where a name is not a declared input, is what ``controls`` reads,
             or an extra input is not a usable declaration
     """
     declared = document.get("inputs") or {}
-    names = tuple(declared) + tuple(document.get("parameters") or {})
-    steered = rule_reads((document.get("pid") or {}).get("input", ""), names)
+    names = rule_names(document)
+    steered = rule_reads(document.get(CONTROLLED_KEY) or "", names)
     if fields is None:
         chosen = {name: spec for name, spec in declared.items() if name not in steered and not is_clock_input(spec)}
     else:
@@ -1185,7 +1232,7 @@ def choose_fields(document, fields=None, extra_inputs=None):
     reading = sorted(set(chosen) & steered)
     if reading:
         raise ToolParamError(
-            f"{render_values(reading)} is read by pid.input: it is the reading being modelled, "
+            f"{render_values(reading)} is read by controls: it is the reading being modelled, "
             f"not something acting on it"
         )
     for name, spec in (extra_inputs or {}).items():

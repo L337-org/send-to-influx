@@ -338,8 +338,8 @@ class TestAMinimumLongerThanTheWindowIsKept:
         from tests.harness.installation import conservatory
 
         document = conservatory(name="slow")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         document["devices"] = {"far": {"source": "hue", "device": "far", "min_transition_seconds": minimum}}
         document["output"] = dict(
             document["output"],
@@ -492,7 +492,8 @@ class TestWhatACycleSaysForItself:
             {
                 "parameters": {"target": 20.0},
                 "inputs": {"inside": {"source": "hue", "field": "t"}},
-                "pid": {"input": "inside", "setpoint": "target", "kp": 100.0, "ki": 0.0, "kd": 0.0},
+                "controls": "inside",
+                "pid": {"setpoint": "target", "kp": 100.0, "ki": 0.0, "kd": 0.0},
                 "output": dict(
                     {
                         "cycle_seconds": 300,
@@ -584,8 +585,8 @@ class TestAPartialFailureStillRecordsWhatMoved:
 
         installation.bridge.lights["9"] = plug("second")
         document = conservatory(name="pair")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         document["devices"] = {
             "one": {"source": "hue", "device": "far"},
             "two": {"source": "hue", "device": "second"},
@@ -760,8 +761,8 @@ class TestADeviceNameCannotForgeALogLine:
         from tests.harness.installation import conservatory
 
         document = conservatory(name="forged")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         document["devices"] = {self.FORGED: {"source": "hue", "device": "far"}}
         document["output"] = dict(
             document["output"],
@@ -1462,8 +1463,8 @@ class TestAHeldDimmerKeepsTheValueItHas:
         from toinflux.controls import save_control
 
         document = conservatory(name="lamp")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         document["devices"] = {"lamp": {"source": "hue", "device": "far", "parameter": "brightness_pct"}}
         document["output"] = dict(
             document["output"],
@@ -1517,8 +1518,8 @@ class TestADrivenDevicesValueReachesTheLog:
         from tests.harness.installation import conservatory
 
         document = conservatory(name="lamp")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         # A dimmable bulb rather than the default plug: `far` is on/off only, and the
         # capability check refuses brightness on it - correctly, and naming the control's own
         # device key, which is what the runtime half of the parameter validation is for.
@@ -1551,8 +1552,8 @@ class TestADrivenDevicesValueReachesTheLog:
         from tests.harness.installation import conservatory
 
         document = conservatory(name="switched")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         document["devices"] = {"heater": {"source": "hue", "device": "far"}}
         document["output"] = dict(
             document["output"],
@@ -1648,7 +1649,8 @@ class TestWhatTheControllerKeepsAndPutsBack:
             {
                 "parameters": {"target": 20.0},
                 "inputs": {"inside": {"source": "hue", "field": "t"}},
-                "pid": dict({"input": "inside", "setpoint": "target", "kp": 10.0, "ki": 1.0, "kd": 0.0}, **pid),
+                "controls": "inside",
+                "pid": dict({"setpoint": "target", "kp": 10.0, "ki": 1.0, "kd": 0.0}, **pid),
                 "output": {
                     "cycle_seconds": 60,
                     "min_transition_seconds": 1,
@@ -1744,7 +1746,8 @@ class TestWhatTheControllerKeepsAndPutsBack:
                         "inside": {"source": "hue", "field": field},
                         "other": {"source": "hue", "field": "o"},
                     },
-                    "pid": {"input": reads, "setpoint": setpoint, "kp": 10.0, "ki": 1.0, "kd": 0.0},
+                    "controls": reads,
+                    "pid": {"setpoint": setpoint, "kp": 10.0, "ki": 1.0, "kd": 0.0},
                     "output": output,
                     "devices": {
                         "a": {"source": source, "instance": instance, "device": device, "parameter": parameter}
@@ -1756,7 +1759,7 @@ class TestWhatTheControllerKeepsAndPutsBack:
         assert built() == base, "the same document did not agree with itself"
         assert built(parameter="color_temp_k") != base, "the scale changed and the loop was kept"
         assert built(cap="50") != base, "the cap changed and the loop was kept"
-        assert built(reads="other") != base, "pid.input was repointed and the loop was kept"
+        assert built(reads="other") != base, "controls was repointed and the loop was kept"
         assert built(setpoint="target + 1") != base, "the setpoint changed and the loop was kept"
         # The same repointing one level down: the rule still says `inside`, but `inside` now
         # reads a different sensor, so every number the loop remembers describes something else.
@@ -1785,7 +1788,8 @@ class TestWhatTheControllerKeepsAndPutsBack:
         document = {
             "parameters": {"target": 20.0},
             "inputs": {"inside": {"source": "hue", "field": "t"}},
-            "pid": {"input": "inside", "setpoint": "target", "kp": 10.0, "ki": 1.0, "kd": 0.0},
+            "controls": "inside",
+            "pid": {"setpoint": "target", "kp": 10.0, "ki": 1.0, "kd": 0.0},
             "output": {
                 "cycle_seconds": 60,
                 "min_transition_seconds": 1,
@@ -1813,7 +1817,8 @@ class TestWhatTheControllerKeepsAndPutsBack:
                 {
                     "parameters": {named: value, "target": 20.0},
                     "inputs": {"inside": {"source": "hue", "field": "t"}},
-                    "pid": {"input": "inside", "setpoint": "target", "kp": 10.0, "ki": 1.0, "kd": 0.0},
+                    "controls": "inside",
+                    "pid": {"setpoint": "target", "kp": 10.0, "ki": 1.0, "kd": 0.0},
                     "output": {
                         "cycle_seconds": 60,
                         "min_transition_seconds": 1,
@@ -1833,7 +1838,8 @@ class TestWhatTheControllerKeepsAndPutsBack:
         document = {
             "parameters": {"target": 20.0},
             "inputs": {"inside": {"source": "hue", "field": "t"}, "outside": {"source": "hue", "field": "o"}},
-            "pid": {"input": "inside", "setpoint": "target", "kp": 10.0, "ki": 1.0, "kd": 0.0},
+            "controls": "inside",
+            "pid": {"setpoint": "target", "kp": 10.0, "ki": 1.0, "kd": 0.0},
             "output": {
                 "cycle_seconds": 60,
                 "min_transition_seconds": 1,
@@ -1842,8 +1848,7 @@ class TestWhatTheControllerKeepsAndPutsBack:
             "devices": {"a": {"source": "hue", "device": "A"}},
         }
         before = Controller(document).fingerprint
-        document["enable_when"] = "outside < 15"
-        document["safe_state"] = "leave_unchanged"
+        document["acting"] = {"when": "outside < 15", "safe_state": "leave_unchanged"}
         assert Controller(document).fingerprint == before
 
     def test_it_is_stable_across_processes(self, state_directory):

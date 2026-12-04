@@ -39,14 +39,24 @@ NIGHT = datetime.datetime(2026, 1, 15, 2, 0, tzinfo=LONDON)
 DAY = datetime.datetime(2026, 1, 15, 12, 0, tzinfo=LONDON)
 
 
-def _document(**overrides):
+#: Passed for a key of `acting` the caller does not mention, which keeps the default.
+_KEEP = object()
+
+
+def _document(period=_KEEP, when=_KEEP, safe_state=_KEEP, **overrides):
+    acting = {
+        "period": {"from": "23:35", "to": "05:25", "end_state": "unenergised"},
+        "when": "outside < 15",
+        "safe_state": "unenergised",
+    }
+    for key, value in (("period", period), ("when", when), ("safe_state", safe_state)):
+        if value is not _KEEP:
+            acting[key] = value
     document = {
         "enabled": True,
         "timezone": "Europe/London",
-        "active_period": {"from": "23:35", "to": "05:25", "end_state": "unenergised"},
         "inputs": {"outside": {"source": "openmeteo", "field": "temperature_2m"}},
-        "enable_when": "outside < 15",
-        "safe_state": "unenergised",
+        "acting": acting,
     }
     document.update(overrides)
     return document
@@ -59,7 +69,7 @@ class TestTheThreeConditions:
             pytest.param({}, {"outside": 5.0}, NIGHT, True, None, id="all-three-hold"),
             pytest.param({"enabled": False}, {"outside": 5.0}, NIGHT, False, "disabled", id="not-enabled"),
             pytest.param({}, {"outside": 5.0}, DAY, False, "active period", id="outside-the-window"),
-            pytest.param({}, {"outside": 20.0}, NIGHT, False, "enable_when", id="gate-is-false"),
+            pytest.param({}, {"outside": 20.0}, NIGHT, False, "acting.when", id="gate-is-false"),
         ],
     )
     def test_a_control_acts_only_when_all_three_hold(self, overrides, bindings, moment, acting, reason):
@@ -79,13 +89,13 @@ class TestTheThreeConditions:
 
     def test_a_control_with_no_period_or_gate_just_runs(self):
         document = _document()
-        del document["active_period"]
-        del document["enable_when"]
+        del document["acting"]["period"]
+        del document["acting"]["when"]
         assert Gate(document).decide({}, DAY).actuating is True
 
     def test_the_gate_rule_reads_the_declared_names(self):
         with pytest.raises(ConfigError):
-            Gate(_document(enable_when="nosuchthing < 5"))
+            Gate(_document(when="nosuchthing < 5"))
 
     def test_the_bindings_are_not_gathered_for_a_control_that_is_switched_off(self):
         """The check order only pays if the cost is deferred. Gathering a control's inputs
@@ -106,13 +116,13 @@ class TestTheThreeConditions:
     def test_the_reason_quotes_the_rule_it_names(self):
         """A newline is ordinary whitespace to the rule parser, so a rule can carry one -
         and this reason reaches a log line. Quoted, it cannot write a second entry."""
-        decision = Gate(_document(enable_when="outside <\n 15")).decide({"outside": 20.0}, NIGHT)
+        decision = Gate(_document(when="outside <\n 15")).decide({"outside": 20.0}, NIGHT)
         assert "\n" not in decision.reason
 
     def test_a_gate_that_cannot_be_evaluated_is_this_cycle_not_this_control(self):
         """RuleEvaluationError, so the fail-safe covers the cycle and the control is still
         there next time - the same distinction the loop uses for its own rules."""
-        gate = Gate(_document(enable_when="1e400 - 1e400"))
+        gate = Gate(_document(when="1e400 - 1e400"))
         with pytest.raises(RuleEvaluationError):
             gate.decide({"outside": 5.0}, NIGHT)
 
@@ -129,7 +139,7 @@ class TestAskingAhead:
         assert gate.would_act({"outside": 20.0}, NIGHT) is False
 
     def test_it_changes_nothing_the_running_gate_remembers(self):
-        gate = Gate(_document(active_period={"from": "23:35", "to": "05:25", "also_when": "outside < 0"}))
+        gate = Gate(_document(period={"from": "23:35", "to": "05:25", "also_when": "outside < 0"}))
         gate.decide({"outside": 5.0}, NIGHT)
         assert gate.would_act({"outside": -1.0}, DAY) is True
         assert gate.extended is False
@@ -161,7 +171,7 @@ class TestEdges:
         gate.decide({"outside": 5.0}, NIGHT)
         decision = gate.decide({"outside": 20.0}, NIGHT)
         assert (decision.actuating, decision.edge, decision.apply) == (False, "closed", "unenergised")
-        assert "enable_when" in decision.reason
+        assert "acting.when" in decision.reason
 
     def test_opening_reports_an_edge_and_nothing_to_apply(self):
         """Resuming is the loop's business: there is no state to command, because the next
@@ -229,7 +239,7 @@ class TestTheGateAcrossADaylightSavingChange:
         Returns:
             list: ``(HH:MM UTC, edge)`` for each edge, in order
         """
-        gate = Gate(_document(active_period=window))
+        gate = Gate(_document(period=window))
         start = datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc)
         edges = []
         for minute in range(hours * 60):
@@ -291,7 +301,7 @@ class TestANumericSafeState:
 
     @pytest.mark.parametrize("value", [0, 40, 100])
     def test_a_period_accepts_one_as_its_end_state(self, value):
-        period = parse_active_period(_document(active_period={"from": "23:35", "to": "05:25", "end_state": value}))
+        period = parse_active_period(_document(period={"from": "23:35", "to": "05:25", "end_state": value}))
         assert period.end_state == value
 
     def test_it_reaches_the_devices_as_the_value_to_set(self):
@@ -312,7 +322,9 @@ class TestANumericSafeState:
         # A complete document, not this file's minimal one: `validate_control` checks the
         # whole thing, so a stub would be refused for reasons that have nothing to do with
         # the value under test and the comparison would hold vacuously.
-        document = conservatory(safe_state=value, active_period={"from": "23:35", "to": "05:25", "end_state": value})
+        document = conservatory(
+            acting={"period": {"from": "23:35", "to": "05:25", "end_state": value}, "safe_state": value}
+        )
         accepted_by_validation = validate_control(document["name"], document, None) == []
         try:
             Gate(document)
@@ -332,18 +344,18 @@ class TestWhatStoppingApplies:
         """A control can want to be left alone on failure and switched off at dawn: one is
         about failure, the other about a schedule."""
         document = _document(safe_state="leave_unchanged")
-        document["active_period"]["end_state"] = "unenergised"
+        document["acting"]["period"]["end_state"] = "unenergised"
         assert Gate(document).closing_state() == "unenergised"
 
     def test_it_falls_back_to_the_safe_state_without_a_period(self):
         """A control with no window has no "end of the window", so a falling edge from the
         gate is the nearest thing it has to failing."""
         document = _document(safe_state="leave_unchanged")
-        del document["active_period"]
+        del document["acting"]["period"]
         assert Gate(document).closing_state() == "leave_unchanged"
 
     def test_an_unknown_safe_state_is_refused(self):
-        with pytest.raises(ConfigError, match="safe_state"):
+        with pytest.raises(ConfigError, match="acting.safe_state"):
             Gate(_document(safe_state="explode"))
 
     def test_a_non_boolean_enabled_is_refused(self):
@@ -672,15 +684,17 @@ class TestTheNaiveMomentContractHoldsOnEveryPath:
         """Return a gate over a control with the given overrides.
 
         Args:
-            **overrides: top-level document keys to set
+            **overrides: keys of `acting` to set, or `enabled`
 
         Returns:
             Gate: the gate
         """
         document = conservatory()
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
-        document.update(overrides)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
+        if "enabled" in overrides:
+            document["enabled"] = overrides.pop("enabled")
+        document["acting"].update(overrides)
         return Gate(document)
 
     @pytest.mark.parametrize(
@@ -689,7 +703,7 @@ class TestTheNaiveMomentContractHoldsOnEveryPath:
             pytest.param({"enabled": False}, "a disabled control never reached the check", id="disabled"),
             pytest.param({}, "a control with no active period never reached it either", id="no-active-period"),
             pytest.param(
-                {"active_period": {"from": "09:00", "to": "17:00"}}, "the path that always checked", id="with-period"
+                {"period": {"from": "09:00", "to": "17:00"}}, "the path that always checked", id="with-period"
             ),
         ],
     )
@@ -699,7 +713,7 @@ class TestTheNaiveMomentContractHoldsOnEveryPath:
 
     def test_an_aware_moment_is_accepted_on_all_of_them(self):
         aware = datetime.datetime(2026, 1, 1, 12, 0, tzinfo=datetime.timezone.utc)
-        for overrides in ({"enabled": False}, {}, {"active_period": {"from": "09:00", "to": "17:00"}}):
+        for overrides in ({"enabled": False}, {}, {"period": {"from": "09:00", "to": "17:00"}}):
             assert self._gate(**overrides).decide({}, aware) is not None
 
 
@@ -730,20 +744,20 @@ class TestTheEnergisedSafeState:
 
     def test_a_document_may_declare_it(self):
         document = conservatory()
-        document["safe_state"] = "energised"
+        document["acting"]["safe_state"] = "energised"
         assert validate_control("conservatory", document) == []
 
     def test_and_may_use_it_as_an_end_state(self):
         """A control can hold a room overnight and leave its pump running at the boundary."""
         document = conservatory()
-        document["active_period"] = {"from": "23:35", "to": "05:25", "end_state": "energised"}
+        document["acting"]["period"] = {"from": "23:35", "to": "05:25", "end_state": "energised"}
         assert validate_control("conservatory", document) == []
 
     def test_the_gate_reports_it_on_a_closing_edge(self):
         document = conservatory()
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
-        document["safe_state"] = "energised"
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
+        document["acting"]["safe_state"] = "energised"
         assert Gate(document).closing_state() == "energised"
 
     def test_something_that_is_not_a_safe_state_is_still_refused(self):
@@ -754,7 +768,7 @@ class TestTheEnergisedSafeState:
         """Opt-in, because a device failing to energised keeps drawing power with nothing
         supervising it."""
         document = conservatory()
-        document.pop("safe_state", None)
+        document["acting"].pop("safe_state", None)
         assert Gate(document).safe_state == "unenergised"
 
 
@@ -779,16 +793,16 @@ class TestAControlThatStartsOutsideItsWindow:
         """Return a gate over a control with an overnight window.
 
         Args:
-            **overrides: document keys to set
+            **overrides: keys of `acting` to set
 
         Returns:
             Gate: the gate
         """
         document = conservatory()
-        document.pop("enable_when", None)
-        document["safe_state"] = "energised"
-        document["active_period"] = {"from": "23:30", "to": "05:30", "end_state": "unenergised"}
-        document.update(overrides)
+        document["acting"].pop("when", None)
+        document["acting"]["safe_state"] = "energised"
+        document["acting"]["period"] = {"from": "23:30", "to": "05:30", "end_state": "unenergised"}
+        document["acting"].update(overrides)
         return Gate(document)
 
     def test_outside_the_window_it_starts_in_the_end_state(self):
@@ -800,7 +814,7 @@ class TestAControlThatStartsOutsideItsWindow:
 
     def test_with_no_active_period_the_safe_state_is_the_only_answer(self):
         """There is no "outside the window" for a control that has no window."""
-        assert self._gate(active_period=None).starting_state(self.NOON) == "energised"
+        assert self._gate(period=None).starting_state(self.NOON) == "energised"
 
     def test_the_guard_commands_whichever_it_is_handed(self):
         commanded = []
@@ -887,18 +901,18 @@ class TestSafeStatesForADeviceSetToAValue:
             dict(stage, set={**stage["set"], key: 0 if stage["level"] == 0 else 100})
             for stage in document["output"]["stages"]
         ]
-        document["safe_state"] = 40
+        document["acting"]["safe_state"] = 40
         assert validate_control("conservatory", document) == []
 
     @pytest.mark.parametrize("bad", [-5, "dim"])
     def test_and_one_that_is_neither_a_name_nor_a_value_is_refused(self, bad):
         document = conservatory()
-        document["safe_state"] = bad
-        assert any("safe_state" in error for error in validate_control("conservatory", document))
+        document["acting"]["safe_state"] = bad
+        assert any("acting.safe_state" in error for error in validate_control("conservatory", document))
 
 
 class TestActingOutsideTheActivePeriod:
-    """`active_period.also_when` widens the window while it holds, and nothing else.
+    """`acting.period.also_when` widens the window while it holds, and nothing else.
 
     A pump that runs on spare solar power, and a charger signal, rather than a heater: the
     rule is for running when energy is cheap or free, whatever the device.
@@ -908,7 +922,7 @@ class TestActingOutsideTheActivePeriod:
     def _widened(also_when="surplus > 0", **overrides):
         document = _document(**overrides)
         document["inputs"] = {"surplus": {"source": "zappi", "field": "gen"}, "outside": document["inputs"]["outside"]}
-        document["active_period"] = {**document["active_period"], "also_when": also_when}
+        document["acting"]["period"] = {**document["acting"]["period"], "also_when": also_when}
         return document
 
     def test_it_acts_outside_the_window_while_the_rule_holds(self):
@@ -922,15 +936,15 @@ class TestActingOutsideTheActivePeriod:
         assert decision.actuating is False and "outside the active period" in decision.reason
 
     def test_it_returns_to_its_end_state_when_the_rule_stops_holding(self):
-        gate = Gate(self._widened(active_period={"from": "23:35", "to": "05:25", "end_state": "energised"}))
+        gate = Gate(self._widened(period={"from": "23:35", "to": "05:25", "end_state": "energised"}))
         assert gate.decide({"surplus": 0.0, "outside": 5.0}, DAY).actuating is False
         assert gate.decide({"surplus": 900.0, "outside": 5.0}, DAY).edge == "opened"
         closing = gate.decide({"surplus": 0.0, "outside": 5.0}, DAY)
         assert (closing.edge, closing.apply) == ("closed", "energised")
 
-    def test_enable_when_still_applies_to_an_extended_cycle(self):
+    def test_acting_when_still_applies_to_an_extended_cycle(self):
         decision = Gate(self._widened()).decide({"surplus": 1200.0, "outside": 20.0}, DAY)
-        assert decision.actuating is False and "enable_when" in decision.reason
+        assert decision.actuating is False and "acting.when" in decision.reason
 
     def test_inside_the_window_it_is_not_read(self):
         """A control should not pay for a sensor read to be told what the clock already says."""
@@ -940,13 +954,13 @@ class TestActingOutsideTheActivePeriod:
             reads.append(1)
             return {"surplus": 0.0, "outside": 5.0}
 
-        gate = Gate(self._widened(enable_when=None))
+        gate = Gate(self._widened(when=None))
         assert gate.decide(bindings, NIGHT).actuating is True
         assert reads == [] and gate.extended is False
 
     def test_a_rule_that_cannot_be_answered_fails_the_cycle_naming_its_slot(self):
         gate = Gate(self._widened(also_when="surplus / surplus > 0"))
-        with pytest.raises(RuleEvaluationError, match="active_period.also_when"):
+        with pytest.raises(RuleEvaluationError, match="acting.period.also_when"):
             gate.decide({"surplus": 0.0, "outside": 5.0}, DAY)
 
     def test_starting_outside_the_window_starts_in_the_end_state_whatever_it_says(self):
@@ -958,7 +972,7 @@ class TestActingOutsideTheActivePeriod:
 class TestValidatingAlsoWhen:
     def _document(self, period):
         document = conservatory()
-        document["active_period"] = period
+        document["acting"]["period"] = period
         return document
 
     def test_a_rule_over_declared_names_is_accepted(self):
@@ -968,9 +982,9 @@ class TestValidatingAlsoWhen:
     @pytest.mark.parametrize(
         "rule, expected",
         [
-            ("surplus > 0", "active_period.also_when"),
+            ("surplus > 0", "acting.period.also_when"),
             ("setpoint > 18", "only pid.starting_output can read"),
-            (5, "active_period.also_when: must be a rule expression"),
+            (5, "acting.period.also_when: must be a rule expression"),
         ],
         ids=["undeclared-name", "reads-setpoint", "not-text"],
     )
@@ -979,7 +993,7 @@ class TestValidatingAlsoWhen:
         assert any(expected in error for error in errors), errors
 
     def test_it_is_refused_without_a_window_to_widen(self):
-        """It lives inside active_period, which needs both ends."""
+        """It lives inside acting.period, which needs both ends."""
         errors = validate_control("conservatory", self._document({"also_when": "outside > 20"}))
-        assert any("active_period.from" in error for error in errors), errors
-        assert any("active_period.to" in error for error in errors), errors
+        assert any("acting.period.from" in error for error in errors), errors
+        assert any("acting.period.to" in error for error in errors), errors

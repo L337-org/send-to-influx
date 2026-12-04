@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _period(start, end, **extra):
-    return parse_active_period({"timezone": "Europe/London", "active_period": {"from": start, "to": end, **extra}})
+    return parse_active_period({"timezone": "Europe/London", "acting": {"period": {"from": start, "to": end, **extra}}})
 
 
 def _transitions(year, zone):
@@ -225,7 +225,7 @@ class TestTheMachineSOwnZoneFollowsDaylightSaving:
             import datetime, sys
             sys.path.insert(0, {ROOT!r})
             from toinflux.schedule import parse_active_period, is_inside
-            period = parse_active_period({{"active_period": {{"from": "23:35", "to": "23:45"}}}})
+            period = parse_active_period({{"acting": {{"period": {{"from": "23:35", "to": "23:45"}}}}}})
             january = datetime.datetime(2026, 1, 15, 23, 40, tzinfo=datetime.timezone.utc)
             july = datetime.datetime(2026, 7, 15, 22, 40, tzinfo=datetime.timezone.utc)
             print(is_inside(period, january), is_inside(period, july))

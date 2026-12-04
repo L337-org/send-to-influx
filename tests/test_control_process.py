@@ -365,7 +365,7 @@ class TestGathering:
             "time": {"source": "clock", "field": "minute_of_day"},
             "weekday": {"source": "clock", "field": "day_of_week"},
         }
-        document["pid"]["input"] = "time"
+        document["controls"] = "time"
         now = datetime.datetime(2026, 1, 18, 20, 30, tzinfo=datetime.timezone.utc).timestamp()
         before = len(influx.contacts())
         with requests.Session() as session:
@@ -396,8 +396,9 @@ class TestLeaveUnchanged:
         Yields:
             ControlProcess: the control, closed afterwards
         """
-        document = conservatory(safe_state="leave_unchanged")
-        document["active_period"] = dict(document["active_period"], end_state="leave_unchanged")
+        document = conservatory()
+        document["acting"]["safe_state"] = "leave_unchanged"
+        document["acting"]["period"] = dict(document["acting"]["period"], end_state="leave_unchanged")
         state_directory.write_control(document)
         process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
         try:
@@ -523,7 +524,7 @@ def _quick_control(**overrides):
     # No window, so the child acts whatever time the test happens to run at. The period is
     # covered in process by the tests above; what this file's child processes are for is
     # everything that only exists once there is a process.
-    document.pop("active_period", None)
+    document["acting"].pop("period", None)
     return document
 
 
@@ -904,8 +905,8 @@ class TestWhatRunControlAssertsBeforeItsFirstCycle:
 
         Args:
             installation (Installation): the installation to write into
-            safe_state (str): the control's safe_state
-            period (dict or None): its active_period, or None for no window
+            safe_state (str): the control's acting.safe_state
+            period (dict or None): its acting.period, or None for no window
 
         Returns:
             str: the control's name
@@ -913,12 +914,9 @@ class TestWhatRunControlAssertsBeforeItsFirstCycle:
         from tests.harness.installation import conservatory
 
         document = conservatory(name="pump")
-        document.pop("enable_when", None)
-        document["safe_state"] = safe_state
-        if period is None:
-            document.pop("active_period", None)
-        else:
-            document["active_period"] = period
+        document["acting"] = {"safe_state": safe_state}
+        if period is not None:
+            document["acting"]["period"] = period
         document["devices"] = {"pump": {"source": "hue", "device": "far"}}
         document["output"] = dict(
             document["output"],
@@ -935,8 +933,8 @@ class TestWhatRunControlAssertsBeforeItsFirstCycle:
 
         Args:
             state_directory (Installation): the installation
-            safe_state (str): the control's safe_state
-            period (dict or None): its active_period
+            safe_state (str): the control's acting.safe_state
+            period (dict or None): its acting.period
 
         Returns:
             tuple: (the first commanded on-state, the last)
@@ -961,7 +959,7 @@ class TestWhatRunControlAssertsBeforeItsFirstCycle:
             ends_in_hours (int): hours from now to its end
 
         Returns:
-            dict: the active_period
+            dict: the acting.period
         """
         from zoneinfo import ZoneInfo
 
@@ -1071,11 +1069,12 @@ class TestAControlResumesItsLoopOnStart:
 
         installation.bridge.lights["9"] = bulb("office-lamp")
         document = conservatory(name="lamp")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         document["parameters"] = {"target": 1000}
         document["inputs"] = {"lux": {"source": "hue", "field": "L", "max_age": 60}}
-        document["pid"] = {"input": "lux", "setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0}
+        document["controls"] = "lux"
+        document["pid"] = {"setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0}
         document["devices"] = {"lamp": {"source": "hue", "device": "office-lamp", "parameter": "brightness_pct"}}
         document["output"] = {
             "cycle_seconds": 60,
@@ -1190,11 +1189,12 @@ class TestAStateLeftOverFromAnOlderDocument:
         from toinflux.controls import save_control
 
         document = conservatory(name="lamp")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         document["parameters"] = {"target": 1000}
         document["inputs"] = {"lux": {"source": "hue", "field": "L", "max_age": 60}}
-        document["pid"] = {"input": "lux", "setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0}
+        document["controls"] = "lux"
+        document["pid"] = {"setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0}
         document["devices"] = {"lamp": {"source": "hue", "device": "office-lamp", "parameter": parameter}}
         document["output"] = {
             "cycle_seconds": 60,
@@ -1328,11 +1328,12 @@ class TestAStateLeftOverFromAnOlderDocument:
 
         bridge.lights["9"] = bulb("office-lamp")
         document = conservatory(name="lamp")
-        document.pop("active_period", None)
-        document.pop("enable_when", None)
+        document["acting"].pop("period", None)
+        document["acting"].pop("when", None)
         document["parameters"] = {"target": 1000}
         document["inputs"] = {"lux": {"source": "hue", "field": "L", "max_age": 60}}
-        document["pid"] = {"input": "lux", "setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0}
+        document["controls"] = "lux"
+        document["pid"] = {"setpoint": "target", "kp": 0.05, "ki": 0.0007, "kd": 0}
         document["devices"] = {"lamp": {"source": "hue", "device": "office-lamp", "parameter": "brightness_pct"}}
         document["output"] = {
             "cycle_seconds": 60,
@@ -1433,7 +1434,7 @@ def recorded(state_directory):
     installation = state_directory
     installation.set_settings("controls", db="control_db")
     document = conservatory()
-    document.pop("active_period")
+    document["acting"].pop("period")
     installation.write_control(document)
     process = ControlProcess("conservatory", settings_file=installation.settings_file)
     try:
@@ -1659,7 +1660,7 @@ class TestNothingIsRecordedWhileOff:
         recorded.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         assert _recorded_points(influx) == []
 
-    def test_gated_off_by_enable_when_writes_nothing(self, recorded, influx):
+    def test_gated_off_by_acting_when_writes_nothing(self, recorded, influx):
         recorded.gate._enable_when = parse_rule("1 > 2")
         recorded.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         assert _recorded_points(influx) == []
@@ -1951,7 +1952,7 @@ def with_a_surplus(state_directory, influx, monkeypatch):
     installation.set_settings("controls", db="control_db")
     document = conservatory()
     document["inputs"]["surplus"] = {"source": "hue", "field": "solar_surplus", "fallback": 0, "max_age": 600}
-    document["enable_when"] = "surplus >= 0"
+    document["acting"]["when"] = "surplus >= 0"
     installation.write_control(document)
     process = ControlProcess("conservatory", settings_file=installation.settings_file)
     try:
@@ -2002,7 +2003,7 @@ def widened(state_directory):
     installation = state_directory
     installation.set_settings("controls", db="control_db")
     document = conservatory()
-    document["active_period"]["also_when"] = "outside > 5"
+    document["acting"]["period"]["also_when"] = "outside > 5"
     installation.write_control(document)
     process = ControlProcess("conservatory", settings_file=installation.settings_file)
     try:
@@ -2021,7 +2022,7 @@ class TestActingOutsideTheActivePeriod:
             decision = widened.cycle(dt=60, moment=DAY, sleep=_never_sleep)
         assert decision.actuating is True
         assert any(bridge.energised().values()), "a cold room got no heat while the rule held"
-        assert "outside its active period, because active_period.also_when holds" in caplog.text
+        assert "outside its active period, because acting.period.also_when holds" in caplog.text
         assert _fields(_recorded_points(influx)[-1])["state"] == '"active"'
 
         influx.write_reading("temperature_2m", 4.0)
@@ -2049,8 +2050,9 @@ def pump(state_directory):
         ControlProcess: the control, closed afterwards
     """
     installation = state_directory
-    document = conservatory(safe_state="energised")
-    document["active_period"]["also_when"] = "outside > 30"
+    document = conservatory()
+    document["acting"]["safe_state"] = "energised"
+    document["acting"]["period"]["also_when"] = "outside > 30"
     installation.write_control(document)
     process = ControlProcess("conservatory", settings_file=installation.settings_file)
     try:
@@ -2083,8 +2085,9 @@ class TestAFailedCycleIsFollowedByTheStateItShouldBeIn:
     def test_inside_the_window_a_failure_then_gated_off_applies_the_end_state(
         self, state_directory, bridge, monkeypatch
     ):
-        """The same gap existed before `also_when`, inside the window with `enable_when`."""
-        document = conservatory(safe_state="energised", enable_when="outside < 0")
+        """The same gap existed before `also_when`, inside the window with `acting.when`."""
+        document = conservatory()
+        document["acting"].update(safe_state="energised", when="outside < 0")
         state_directory.write_control(document)
         process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
         try:
@@ -2116,9 +2119,10 @@ class TestAFieldNeverWritten:
             return {"conservatory_temperature": 16.0}
 
         monkeypatch.setattr(Hue, "get_data", no_such_field)
-        document = conservatory(safe_state="unenergised")
+        document = conservatory()
+        document["acting"]["safe_state"] = "unenergised"
         document["inputs"]["surplus"] = {"source": "hue", "field": "solar_surplas", "fallback": 0}
-        document["enable_when"] = "surplus >= 0"
+        document["acting"]["when"] = "surplus >= 0"
         state_directory.write_control(document)
         process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
         try:
@@ -2145,10 +2149,8 @@ def _planning(**plan):
         dict: the document
     """
     document = conservatory()
-    document.pop("active_period")
-    document["parameters"].update(
-        {"model_constant": 0.0, "model_self": -1.0, "model_device_far": 10.0, "model_device_near": 10.0}
-    )
+    document["acting"].pop("period")
+    document["model"] = {"constant": 0.0, "self": -1.0, "devices": {"far": 10.0, "near": 10.0}}
     document["devices"]["far"]["power"] = 1.0
     document["devices"]["near"]["power"] = 1.0
     document["plan"] = {"lower": "target", "cost": "10", "horizon_hours": 2, **plan}
@@ -2214,7 +2216,7 @@ class TestACycleWithAPlan:
         nothing all night, so nothing runs, however high a pid.starting_output would have started
         the PID, and the setpoint recorded is the floor whatever the room reads now."""
         document = _planning(lower="10")
-        document["parameters"]["model_constant"] = 20.0
+        document["model"]["constant"] = 20.0
         document["pid"]["starting_output"] = "1500"
         influx.write_reading("conservatory_temperature", inside)
         state_directory.set_settings("controls", db="control_db")
@@ -2232,10 +2234,10 @@ class TestACycleWithAPlan:
         assert bridge.energised() == {"far": False, "near": False}
 
     def test_where_no_plan_can_be_made_the_integral_starts_from_pid_starting_output(self, state_directory, influx):
-        """With the model gone the control runs on pid.setpoint, and starts as it would without
+        """With the model gone the control runs on its pid section, and starts as it would without
         a plan."""
         document = _planning()
-        del document["parameters"]["model_self"]
+        del document["model"]["self"]
         document["pid"]["starting_output"] = "750"
         state_directory.set_settings("controls", db="control_db")
         state_directory.write_control(document)
@@ -2339,7 +2341,7 @@ class TestACycleWithAPlan:
             }
             assert sum(shares.values()) > 0, "the heaters must run for this to show anything"
             reading = float(_fields(_recorded_points(influx)[0])["input"])
-            # model_self -1: the reading relaxes toward the heaters' drive over the minute, exactly.
+            # model.self -1: the reading relaxes toward the heaters' drive over the minute, exactly.
             drive = 10.0 * shares["far"] + 10.0 * shares["near"]
             expected = drive + (reading - drive) * math.exp(-60 / 3600)
             process.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)
@@ -2369,7 +2371,7 @@ class TestACycleWithAPlan:
         command the stretch's choice."""
         document = _planning()
         document["pid"].update({"kp": 0.0, "ki": 0.0})
-        document["active_period"] = {"from": "23:35", "to": to, "end_state": end_state}
+        document["acting"]["period"] = {"from": "23:35", "to": to, "end_state": end_state}
         document["output"]["cycle_seconds"] = cycle
         state_directory.set_settings("controls", db="control_db")
         state_directory.write_control(document)
@@ -2425,7 +2427,7 @@ class TestACycleWithAPlan:
         """Written rather than left out, because a rewrite keeps a field the new point leaves
         out, and a rung from an earlier plan would survive at a slot no longer acting."""
         document = _planning()
-        document["active_period"] = {"from": "01:00", "to": "02:30", "end_state": "unenergised"}
+        document["acting"]["period"] = {"from": "01:00", "to": "02:30", "end_state": "unenergised"}
         state_directory.set_settings("controls", db="control_db")
         state_directory.write_control(document)
         process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
@@ -2485,9 +2487,9 @@ class TestWhenNoPlanCanBeMade:
             assert "predicted" not in fields and "rule_setpoint" not in fields
         assert _plan_points(influx) == []
 
-    def test_parameters_with_no_model(self, state_directory, influx, caplog):
+    def test_a_document_with_no_usable_model(self, state_directory, influx, caplog):
         document = _planning()
-        del document["parameters"]["model_self"]
+        del document["model"]["self"]
         with caplog.at_level(logging.WARNING):
             self._run(state_directory, document, cycles=3)
         self._assert_on_the_rule(influx)
@@ -2803,7 +2805,7 @@ class TestTheModelSBias:
         """A reading that jumps from one cycle to the next is weighed against what the model
         predicted: the plan starts between the two, nearer the prediction, and backs off."""
         document = _planning()
-        document["parameters"]["model_noise"] = 0.01
+        document["model"]["noise"] = 0.01
         process = self._process(state_directory, document)
         self._cycles(process, influx, [16.0, 16.0, 16.6])
         points = [_fields(point) for point in _recorded_points(influx)]
@@ -2813,7 +2815,7 @@ class TestTheModelSBias:
 
     def test_the_filter_s_prediction_survives_a_restart(self, state_directory, influx):
         document = _planning()
-        document["parameters"]["model_noise"] = 0.01
+        document["model"]["noise"] = 0.01
         first = self._process(state_directory, document)
         self._cycles(first, influx, [16.0, 16.0])
         second = self._process(state_directory, document)
@@ -2861,9 +2863,9 @@ class TestTheModelSBias:
     @pytest.mark.parametrize(
         "edit",
         [
-            lambda document: document["parameters"].update({"model_device_far": 8.0}),
+            lambda document: document["model"]["devices"].update({"far": 8.0}),
             lambda document: document["devices"]["far"].update({"device": "another lamp"}),
-            lambda document: document["pid"].update({"input": "inside + 0"}),
+            lambda document: document.update({"controls": "inside + 0"}),
         ],
         ids=["model", "device", "reading"],
     )
@@ -2956,3 +2958,167 @@ class TestWhatTheModelExpectsNext:
         model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={"outside": 0.5})
         demand = (self._dwell({"heater": True}, 3600.0),)
         assert self._expect(model, demand, {"heater": False}, {}) is None
+
+
+def _in_the_7_0_layout(document):
+    """Return a current-layout document as 7.0 wrote it, moved key by key by hand.
+
+    Written out here rather than taken from the product's own conversion, so a test comparing
+    the two layouts does not check the conversion against itself.
+
+    Args:
+        document (dict): a document holding `controls`, `model` with device terms, and `acting`
+            with a period, a rule and a safe state
+
+    Returns:
+        dict: the same control in the 7.0 layout
+    """
+    import copy
+
+    old = {key: value for key, value in copy.deepcopy(document).items() if key not in ("controls", "acting", "model")}
+    old["pid"]["input"] = document["controls"]
+    model = document["model"]
+    old["parameters"].update({"model_constant": model["constant"], "model_self": model["self"]})
+    old["parameters"].update({f"model_device_{name}": value for name, value in model["devices"].items()})
+    acting = document["acting"]
+    old["active_period"] = copy.deepcopy(acting["period"])
+    old["enable_when"] = acting["when"]
+    old["safe_state"] = acting["safe_state"]
+    return old
+
+
+def _store_as_is(installation, name, document) -> None:
+    """Write a control file without the harness's validation, which only accepts the current layout.
+
+    Args:
+        installation (Installation): the installation to write into
+        name (str): the control's name
+        document (dict): the document, written exactly as given
+    """
+    import yaml
+
+    from toinflux.controls import control_path
+
+    with open(control_path(name, installation.settings_file), "w", encoding="utf-8") as handle:
+        yaml.safe_dump(document, handle, sort_keys=False)
+
+
+class TestADocumentInThe7_0Layout:
+    """A 7.0 document runs unchanged, says which keys to move, and keeps its memory when moved."""
+
+    @staticmethod
+    def _planned():
+        """Return a planned control using every moved key: a model, a window, a rule and a safe state.
+
+        Returns:
+            dict: the document, in the current layout
+        """
+        document = _planning()
+        document["acting"] = {
+            "period": {"from": "23:35", "to": "05:25", "end_state": "unenergised"},
+            "when": "target > 0",
+            "safe_state": "unenergised",
+        }
+        return document
+
+    @staticmethod
+    def _one_cycle(installation, bridge, influx):
+        """Run one cycle of the stored control and return what it did.
+
+        Args:
+            installation (Installation): the installation holding the control
+            bridge (StubBridge): the bridge it commands
+            influx (StubInflux): the database it records to
+
+        Returns:
+            tuple: (every command each heater was sent, the cycle's recorded fields less
+            ``planning_share``, its plan lines)
+        """
+        bridge.clear()
+        before_points, before_plan = len(_recorded_points(influx)), len(_plan_points(influx))
+        process = ControlProcess("conservatory", settings_file=installation.settings_file)
+        try:
+            assert process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        commands = {name: [command.state for command in bridge.commanded(name)] for name in ("far", "near")}
+        (point,) = _recorded_points(influx)[before_points:]
+        # Less the share of the cycle spent planning, which is wall-clock time and differs run to run.
+        fields = {key: value for key, value in _fields(point).items() if key != "planning_share"}
+        return commands, fields, _plan_points(influx)[before_plan:]
+
+    def test_it_runs_a_cycle_exactly_as_the_same_control_in_the_current_layout(
+        self, state_directory, bridge, influx, caplog
+    ):
+        from toinflux.controls import delete_control
+
+        state_directory.set_settings("controls", db="control_db")
+        current = self._planned()
+        state_directory.write_control(current)
+        with caplog.at_level(logging.WARNING):
+            expected = self._one_cycle(state_directory, bridge, influx)
+        assert "7.0" not in caplog.text, "a document in the current layout has nothing to move"
+        assert expected[1]["planned"] == "true", "the cycle did not plan, so the model was never read"
+        # Forgotten between the two, so the second starts as the first did rather than resuming it.
+        delete_control("conservatory", state_directory.settings_file)
+        _store_as_is(state_directory, "conservatory", _in_the_7_0_layout(current))
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert self._one_cycle(state_directory, bridge, influx) == expected
+        moved = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.WARNING and "7.0" in record.getMessage()
+        ]
+        expected_moves = [
+            ("pid.input", "controls"),
+            ("parameters.model_constant", "model.constant"),
+            ("parameters.model_self", "model.self"),
+            ("parameters.model_device_far", "model.devices.far"),
+            ("parameters.model_device_near", "model.devices.near"),
+            ("active_period", "acting.period"),
+            ("enable_when", "acting.when"),
+            ("safe_state", "acting.safe_state"),
+        ]
+        for old, new in expected_moves:
+            said = [message for message in moved if f" {old} was read" in message]
+            assert len(said) == 1, f"{old} must be reported exactly once, got {said}"
+            assert "'conservatory'" in said[0] and f"move it to {new}" in said[0]
+        assert len(moved) == len(expected_moves), moved
+
+    def test_its_loop_memory_is_resumed_once_the_document_is_moved_to_the_current_layout(
+        self, state_directory, bridge, caplog
+    ):
+        """Memory learned while the 7.0 file ran, then the file rewritten in the current layout
+        as `save_control` over MCP would: the fingerprint is the same, so the loop resumes."""
+        import yaml
+
+        from toinflux.controls import control_path, load_control, load_stored_control, save_control
+
+        name = TestAControlResumesItsLoopOnStart._store(state_directory)
+        current = load_stored_control(name, state_directory.settings_file)
+        old = {key: value for key, value in current.items() if key not in ("controls", "acting")}
+        old["pid"] = {"input": current["controls"], **current["pid"]}
+        old["safe_state"] = current["acting"]["safe_state"]
+        _store_as_is(state_directory, name, old)
+        first = ControlProcess(name, settings_file=state_directory.settings_file)
+        try:
+            climb = TestAControlResumesItsLoopOnStart._spend(first, 5)
+        finally:
+            first.guard.stop("done")
+            first.close()
+        save_control(name, load_control(name, state_directory.settings_file), state_directory.settings_file)
+        with open(control_path(name, state_directory.settings_file), encoding="utf-8") as handle:
+            stored = yaml.safe_load(handle)
+        assert "controls" in stored and "input" not in stored["pid"], "the file was not moved to the current layout"
+        with caplog.at_level(logging.INFO):
+            second = ControlProcess(name, settings_file=state_directory.settings_file)
+        try:
+            resumed = TestAControlResumesItsLoopOnStart._spend(second, 5)
+        finally:
+            second.guard.stop("done")
+            second.close()
+        assert climb[0] < climb[-1], "the first run did not have to climb, so this proves nothing"
+        assert "resumed the loop" in caplog.text
+        assert resumed[0] == pytest.approx(climb[-1], abs=1), "the moved document started from nothing"

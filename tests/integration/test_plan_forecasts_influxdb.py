@@ -63,18 +63,14 @@ def _heating():
     """Return a heating control whose plan reads the outside temperature ahead."""
     return {
         "timezone": "UTC",
-        "parameters": {
-            "floor": 8.0,
-            "model_constant": 0.0,
-            "model_self": -1.0,
-            "model_device_heater": 10.0,
-            "model_input_outside": 1.0,
-        },
+        "controls": "inside",
+        "parameters": {"floor": 8.0},
+        "model": {"constant": 0.0, "self": -1.0, "devices": {"heater": 10.0}, "inputs": {"outside": 1.0}},
         "inputs": {
             "inside": {"source": "hue", "field": "temperature_room"},
             "outside": {"source": "openmeteo", "field": "temperature_2m"},
         },
-        "pid": {"input": "inside", "setpoint": "floor", "kp": 1.0, "ki": 0.0, "kd": 0.0},
+        "pid": {"setpoint": "floor", "kp": 1.0, "ki": 0.0, "kd": 0.0},
         "output": {
             "cycle_seconds": 300,
             "stages": [{"level": 0, "set": {"heater": False}}, {"level": 1, "set": {"heater": True}}],

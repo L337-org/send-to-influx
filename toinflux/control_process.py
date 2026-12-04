@@ -39,7 +39,9 @@ from toinflux.controls import (
     held_by_minimum,
     holdable_value,
     is_clock_input,
-    load_control,
+    load_control_moves,
+    rule_constants,
+    section,
     validate_control,
 )
 from toinflux.exceptions import ConfigError, NeverWrittenError, SourceConnectionError, ToolParamError
@@ -100,7 +102,7 @@ def gather(document, settings, session, settings_file=None, now=None, fallbacks=
     control adds would be another way to stop it. The author's value is used instead, chosen
     to err safe for their devices. A configuration fault is never covered, and nor is a field
     its measurement has never held (``NeverWrittenError``), which is most likely misspelt: a
-    fallback would hide that for ever. The store refuses a fallback on anything ``pid.input``
+    fallback would hide that for ever. The store refuses a fallback on anything ``controls``
     reads.
 
     Args:
@@ -126,7 +128,7 @@ def gather(document, settings, session, settings_file=None, now=None, fallbacks=
         SourceConnectionError: where a reading with no fallback could not be obtained at all
         ConfigError: where an input declaration or a source section is unusable
     """
-    bindings = dict(document.get("parameters") or {})
+    bindings = rule_constants(document)
     # One moment for the whole cycle, so two clock inputs cannot straddle a minute boundary.
     moment = time.time() if now is None else now
     for name, spec in (document.get("inputs") or {}).items():
@@ -444,7 +446,11 @@ class ControlProcess:
         """
         self.name = name
         self.settings_file = settings_file
-        self.document = load_control(name, settings_file)
+        self.document, moves = load_control_moves(name, settings_file)
+        # Once per start, at WARNING: the document runs as it is, and this is what tells whoever
+        # next edits it which keys to move. A start is the only time this process reads it.
+        for move in moves:
+            logging.warning("Control %r: %s", name, move.at_load())
         self.settings = load_settings(settings_file)
         # Decided once, here, and kept until the process stops. Read per command instead, an
         # edit disabling a source followed by a restart would have the stopping process refuse
@@ -498,11 +504,11 @@ class ControlProcess:
             self._resume_the_bias()
         #: The planner's last report, in memory, so ``since`` carries from one cycle to the next.
         self._plan_report = None
-        # Whether the last cycle acted only because `active_period.also_when` held.
+        # Whether the last cycle acted only because `acting.period.also_when` held.
         self._extended = False
         self.guard = DeviceGuard(
             name,
-            self.document.get("safe_state", "unenergised"),
+            section(self.document, "acting").get("safe_state", "unenergised"),
             self.document.get("devices") or {},
             self._apply_safe,
         )
@@ -635,8 +641,8 @@ class ControlProcess:
         moment = moment or datetime.datetime.now(datetime.timezone.utc)
         # Whether this cycle is one the record covers. Unknown until the gate answers, and a
         # gate that raises has already found the control enabled, and either inside its active
-        # period (where `enable_when` raised) or outside it deciding whether to act anyway
-        # (where `active_period.also_when` raised). Both are cycles the control might have
+        # period (where `acting.when` raised) or outside it deciding whether to act anyway
+        # (where `acting.period.also_when` raised). Both are cycles the control might have
         # acted in, so a raise is recorded as `fail_safe`.
         operating = None
         try:
@@ -663,7 +669,7 @@ class ControlProcess:
                 # starting into an extended cycle never sees: a heater on at noon should not
                 # need the document read to explain it.
                 logging.info(
-                    "Control %r is acting outside its active period, because active_period.also_when holds", self.name
+                    "Control %r is acting outside its active period, because acting.period.also_when holds", self.name
                 )
             self._extended = extended
             if decision.actuating:
@@ -681,14 +687,14 @@ class ControlProcess:
                 # **Not acting means held, as an invariant rather than as a list of edges.**
                 # The closing edge above holds, and `_fail_safe` holds, and between them they
                 # covered every way a *running* control stops acting - but not a control that
-                # restarted into a cycle where it was already not acting. `enable_when` false
+                # restarted into a cycle where it was already not acting. `acting.when` false
                 # at startup was the second way in, after the active period, and enumerating
                 # them is how there came to be a second. Cheap and idempotent since a repeated
                 # hold no longer restamps its own clock.
                 self.controller.hold()
                 sleep(self.cycle_seconds)
             # **After the window, not before it.** The gate resolves this control's inputs
-            # only where `enable_when` needs them, so a control without one arrives here
+            # only where `acting.when` needs them, so a control without one arrives here
             # having read nothing at all: the inputs are gathered inside `_spend_window`, and
             # a stale or unreachable one fails there. Saying it beforehand announced
             # "completed a cycle again" four seconds before that same cycle failed, and
@@ -917,7 +923,7 @@ class ControlProcess:
             if self.transitions.bias:
                 logging.info(
                     "Control %r did not resume its model's bias estimate, because its model, devices, inputs, "
-                    "pid.input or ladder have changed since it was learned, so it starts from zero",
+                    "controls or ladder have changed since it was learned, so it starts from zero",
                     self.name,
                 )
             return
@@ -1062,7 +1068,7 @@ class ControlProcess:
             is None where the PID decides this cycle
 
         Raises:
-            RuleEvaluationError: where ``pid.input`` cannot be evaluated, which fails the cycle
+            RuleEvaluationError: where ``controls`` cannot be evaluated, which fails the cycle
                 whether or not there is a plan
         """
         if self.lookahead is None:

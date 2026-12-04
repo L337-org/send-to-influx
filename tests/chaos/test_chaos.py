@@ -47,7 +47,7 @@ def _document(name, device):
         dict: a control document
     """
     document = conservatory(name=name)
-    document.pop("active_period", None)
+    document["acting"].pop("period", None)
     document["devices"] = {device: {"source": "hue", "device": device}}
     document["output"] = dict(
         document["output"],

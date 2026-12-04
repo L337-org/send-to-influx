@@ -26,12 +26,12 @@ CONSERVATORY = {
     "name": "conservatory",
     "enabled": True,
     "timezone": "Europe/London",
+    "controls": "inside",
     "inputs": {
         "inside": {"source": "hue", "field": "conservatory_temperature"},
         "outside": {"source": "openmeteo", "field": "temperature_2m"},
     },
     "parameters": {"target": 18.0},
-    "pid": {"input": "inside", "setpoint": "target", "kp": 200.0, "ki": 0.5, "kd": 0.0},
     "devices": {
         "far": {"source": "hue", "device": "far"},
         "near": {"source": "hue", "device": "near"},
@@ -45,11 +45,14 @@ CONSERVATORY = {
             {"level": 1500, "set": {"far": True, "near": True}},
         ],
     },
-    "safe_state": "unenergised",
-    # The design's own case: overnight, so the glass is not streaming by morning. Carried by
-    # the example because a control with no window exercises the gate's easiest path only,
-    # and the daylight-saving edges live on this one.
-    "active_period": {"from": "23:35", "to": "05:25", "end_state": "unenergised"},
+    "acting": {
+        # The design's own case: overnight, so the glass is not streaming by morning. Carried
+        # by the example because a control with no window exercises the gate's easiest path
+        # only, and the daylight-saving edges live on this one.
+        "period": {"from": "23:35", "to": "05:25", "end_state": "unenergised"},
+        "safe_state": "unenergised",
+    },
+    "pid": {"setpoint": "target", "kp": 200.0, "ki": 0.5, "kd": 0.0},
 }
 
 

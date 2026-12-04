@@ -276,7 +276,7 @@ class TestTheInstallation:
         installation.write_control(conservatory())
         monkeypatch.setenv("STATE_DIRECTORY", installation.state_dir)
         assert control_dir() == os.path.join(installation.state_dir, "controls")
-        assert load_control("conservatory")["pid"]["input"] == "inside"
+        assert load_control("conservatory")["controls"] == "inside"
 
     def test_each_control_it_builds_is_its_own_document(self):
         """Deep-copied. The stage ladder is nested, so a shallow copy would leave every

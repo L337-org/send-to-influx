@@ -2958,7 +2958,7 @@ class TestCheckConfigWarnsAboutStaleFeedback:
 
         document = a_valid_control()
         document["output"]["cycle_seconds"] = 60
-        document["inputs"][document["pid"]["input"]]["max_age"] = max_age
+        document["inputs"][document["controls"]]["max_age"] = max_age
         save_control("conservatory", document)
         return {
             "sources": ["hue", "openmeteo", "carbonintensity"],
@@ -3000,6 +3000,49 @@ class TestCheckConfigWarnsAboutStaleFeedback:
     def test_and_says_nothing_when_the_feedback_keeps_up(self, tmp_path, monkeypatch, capsys):
         printed = self._run(tmp_path, monkeypatch, capsys, 60)
         assert "Warning:" not in printed
+
+
+class TestCheckConfigNamesWhatIsInThe70Layout:
+    """A document in the 7.0 layout still passes --check-config, and the check says, once per key
+    at its old location, where that key now belongs: the hand editor's only guide to converting
+    it."""
+
+    def test_each_moved_key_is_named_once_and_the_check_passes(self, tmp_path, monkeypatch, capsys):
+        from tests.test_controls import a_valid_control
+        from toinflux.controls import save_control
+
+        monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+        current = a_valid_control()
+        old = {key: value for key, value in current.items() if key not in ("controls", "acting")}
+        old["pid"] = {"input": current["controls"], **current["pid"]}
+        old["enable_when"] = current["acting"]["when"]
+        old["safe_state"] = current["acting"]["safe_state"]
+        old["active_period"] = current["acting"]["period"]
+        save_control("conservatory", old)
+        settings = {
+            "sources": ["hue", "openmeteo", "carbonintensity"],
+            "hue": {"db": "hue_db", "interval": 300},
+            "openmeteo": {"db": "weather", "interval": 900},
+            "carbonintensity": {"db": "grid", "interval": 1800},
+        }
+        with (
+            patch("sendtoinflux.signal.signal"),
+            patch("sendtoinflux.toinflux.load_settings", return_value=settings),
+            patch("sendtoinflux.toinflux.validate_settings"),
+            patch("sendtoinflux.sys.argv", ["sendtoinflux", "--check-config"]),
+        ):
+            with pytest.raises(SystemExit) as exit_code:
+                sendtoinflux.main()
+        assert exit_code.value.code == 0, "a document in the 7.0 layout runs, so it must not fail the check"
+        printed = capsys.readouterr().err
+        for old_key, new_key in (
+            ("pid.input", "controls"),
+            ("enable_when", "acting.when"),
+            ("safe_state", "acting.safe_state"),
+            ("active_period", "acting.period"),
+        ):
+            line = f"{old_key} was read from where a 7.0 document put it; move it to {new_key}"
+            assert printed.count(line) == 1, (line, printed)
 
 
 class TestCollectingAForecast:

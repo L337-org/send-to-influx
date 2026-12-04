@@ -73,24 +73,25 @@ def parse_active_period(document):
     Raises:
         ConfigError: where the times, zone or end state are unusable
     """
-    period = document.get("active_period")
+    acting = document.get("acting")
+    period = acting.get("period") if isinstance(acting, dict) else None
     if period is None:
         return None
     if not isinstance(period, dict):
-        raise ConfigError(f"active_period must be a mapping, got {type(period).__name__}")
-    start = _clock_time(period.get("from"), "active_period.from")
-    end = _clock_time(period.get("to"), "active_period.to")
+        raise ConfigError(f"acting.period must be a mapping, got {type(period).__name__}")
+    start = _clock_time(period.get("from"), "acting.period.from")
+    end = _clock_time(period.get("to"), "acting.period.to")
     if start == end:
         # Ambiguous rather than empty or eternal, and the two readings differ by 24 hours of
         # heating. Refused rather than guessed.
         raise ConfigError(
-            f"active_period.from and active_period.to are both {period.get('from')!r}: a window "
+            f"acting.period.from and acting.period.to are both {period.get('from')!r}: a window "
             f"that starts when it ends is either always open or never open, so say which"
         )
     end_state = period.get("end_state", SAFE_STATE_UNENERGISED)
     # Shared with the validator and with Gate, for the reason in `safe_state_problem`: a
     # document naming a percentage here validated cleanly and then would not start.
-    problem = safe_state_problem("active_period.end_state", end_state)
+    problem = safe_state_problem("acting.period.end_state", end_state)
     if problem:
         raise ConfigError(problem)
     return ActivePeriod(start=start, end=end, end_state=end_state, zone=control_zone(document))

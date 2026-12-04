@@ -76,7 +76,7 @@ def _quick(name, devices, **overrides):
         dict: a control document
     """
     document = conservatory(name=name, **overrides)
-    document.pop("active_period", None)
+    document["acting"] = {key: value for key, value in document["acting"].items() if key != "period"}
     document["devices"] = devices
     document["output"] = dict(
         document["output"],

@@ -21,7 +21,7 @@ import sys
 import pytest
 
 from tests.harness.installation import conservatory
-from toinflux.controls import CONTROL_EXAMPLE
+from toinflux.controls import CONTROL_EXAMPLE, model_parameters
 from toinflux import plant_model
 from toinflux.exceptions import ToolParamError
 from toinflux.influx import QuerySeries
@@ -113,23 +113,47 @@ def cooler_history(steps=2000):
 
 
 def coefficients(result):
-    """Return a fit's coefficients by parameter name.
+    """Return a fit's terms by where each is written in the model section.
 
     Returns:
-        dict: parameter -> coefficient
+        dict: key, such as ``model.devices.heater`` -> term
     """
-    return {term["parameter"]: term for term in result["terms"]}
+    return {term["key"]: term for term in result["terms"]}
+
+
+def fitted(result):
+    """Return a fit's model by the names a rule reads it by, such as ``model_device_heater``.
+
+    Returns:
+        dict: name -> value
+    """
+    return model_parameters({"model": result["model"]})
+
+
+def term_keys(model):
+    """Return the model section key of each term a model acts through, less the constant.
+
+    Returns:
+        list: such as ``model.self`` and ``model.devices.heater``
+    """
+    keys = []
+    for key, value in model.document_section().items():
+        if isinstance(value, dict):
+            keys += [f"model.{key}.{name}" for name in value]
+        elif key not in ("constant", "noise"):
+            keys.append(f"model.{key}")
+    return keys
 
 
 def assert_recovered(truth, result):
     """Assert each non-zero true coefficient is within TOLERANCE of what was fitted."""
-    fitted = result["parameters"]
+    fitted_model = fitted(result)
     for name, value in truth.parameters().items():
         if value == 0.0 or name == CONSTANT:
             continue
-        assert fitted[name] == pytest.approx(value, rel=TOLERANCE), name
+        assert fitted_model[name] == pytest.approx(value, rel=TOLERANCE), name
     # The constant is small beside the others in both plants, so judged absolutely.
-    assert fitted[CONSTANT] == pytest.approx(truth.constant, abs=0.1)
+    assert fitted_model[CONSTANT] == pytest.approx(truth.constant, abs=0.1)
 
 
 class TestTheParametersRoundTrip:
@@ -151,8 +175,8 @@ class TestTheParametersRoundTrip:
         model = PlantModel.from_parameters({CONSTANT: 0, SELF: -0.1, "model_device_far": 1}, ["far", "near"], [])
         assert model.devices == {"far": 1.0}
 
-    def test_parameters_holding_no_model_are_refused_by_name(self):
-        with pytest.raises(ToolParamError, match="'model_self'"):
+    def test_a_model_missing_a_term_is_refused_by_name(self):
+        with pytest.raises(ToolParamError, match="there is no model: 'model.self' missing"):
             PlantModel.from_parameters({CONSTANT: 0}, [], [])
 
     @pytest.mark.parametrize("value", ["1", True, float("nan")])
@@ -214,20 +238,18 @@ class TestRecoveringKnownValues:
         truth, samples = cooler_history()
         result = fit(samples, ["compressor"], ["room", "door", "unrelated"])
         assert_recovered(truth, result)
-        assert result["parameters"]["model_device_compressor"] < 0
+        assert result["model"]["devices"]["compressor"] < 0
 
     @pytest.mark.parametrize("history", [heater_history, cooler_history])
     def test_a_field_with_no_effect_is_reported_as_contributing_nothing(self, history):
         truth, samples = history()
         devices, inputs = list(truth.devices), list(truth.inputs)
         terms = coefficients(fit(samples, devices, inputs))
-        unrelated, device = terms["model_input_unrelated"], terms["model_device_" + devices[0]]
+        unrelated, device = terms["model.inputs.unrelated"], terms["model.devices." + devices[0]]
         assert unrelated["evidence"] is False
         assert unrelated["typical_effect"] < 0.01 * device["typical_effect"]
         # Every term that does act is found to.
-        assert all(
-            terms[name]["evidence"] for name in truth.parameters() if name != CONSTANT and "unrelated" not in name
-        )
+        assert all(terms[key]["evidence"] for key in term_keys(truth) if "unrelated" not in key)
 
     def test_the_held_out_error_is_measured_and_beats_no_change(self):
         _, samples = heater_history()
@@ -258,8 +280,8 @@ class TestRecoveringKnownValues:
         result = fit(samples, ["heater"], ["outside", "unrelated"])
         terms = coefficients(result)
         error = result["prediction"]["one_step_error"]
-        assert terms["model_device_heater"]["holdout_error_without"] > 2 * error
-        assert terms["model_input_unrelated"]["holdout_error_without"] == pytest.approx(error, rel=0.05)
+        assert terms["model.devices.heater"]["holdout_error_without"] > 2 * error
+        assert terms["model.inputs.unrelated"]["holdout_error_without"] == pytest.approx(error, rel=0.05)
 
     def test_a_settling_reading_reports_its_time_constant(self):
         _, samples = heater_history()
@@ -383,7 +405,7 @@ class TestRecoveringKnownValues:
         truth = PlantModel(constant=0.0, self_rate=-0.3, devices={"lamp": 0.02}, inputs={})
         samples = simulate(truth, 1500, lambda k, reading, rng: {"lamp": rng.uniform(0, 100)}, lambda k, rng: {})
         result = fit(samples, ["lamp"], [], stages=[{"level": 400, "set": {"lamp": 40}}], driven={"lamp": "pct"})
-        assert result["parameters"]["model_device_lamp"] == pytest.approx(0.02, rel=TOLERANCE)
+        assert result["model"]["devices"]["lamp"] == pytest.approx(0.02, rel=TOLERANCE)
         assert result["rungs"][0]["rate"] == pytest.approx(0.8, rel=TOLERANCE)
 
 
@@ -479,8 +501,8 @@ class TestChoosingFields:
         control["inputs"]["minute"] = {"source": "clock", "field": "minute_of_day"}
         assert sorted(choose_fields(control, ["outside", "minute"])) == ["minute", "outside"]
 
-    def test_a_field_pid_input_reads_is_refused(self):
-        with pytest.raises(ToolParamError, match=r"'inside' is read by pid.input"):
+    def test_a_field_the_controlled_reading_reads_is_refused(self):
+        with pytest.raises(ToolParamError, match=r"'inside' is read by controls"):
             choose_fields(example(), ["inside"])
 
     def test_an_undeclared_name_is_refused_and_points_at_extra_inputs(self):
@@ -643,9 +665,23 @@ class TestFittingFromTheRecord:
         record.cycles, record.devices, outside = recorded(TWO_HEATERS, 1500)
         record.histories = {"temperature_2m": outside}
         result = run_fit(state_directory)
+        # Written as the control's model section, ready to be saved as it is.
+        assert (
+            {"constant", "self", "devices", "inputs"}
+            <= set(result["model"])
+            <= {
+                "constant",
+                "self",
+                "noise",
+                "devices",
+                "inputs",
+            }
+        )
+        assert set(result["model"]["devices"]) == {"far", "near"}
+        assert set(result["model"]["inputs"]) == {"outside"}
         for name, value in TWO_HEATERS.parameters().items():
             if name != CONSTANT:
-                assert result["parameters"][name] == pytest.approx(value, rel=TOLERANCE), name
+                assert fitted(result)[name] == pytest.approx(value, rel=TOLERANCE), name
         assert result["inputs"] == {"outside": document()["inputs"]["outside"]}
         assert result["skipped"] == {"not_acting": 0, "gap": 0, "no_device_point": 0, "inputs": {}}
         assert result["samples"]["fitted"] + result["samples"]["held_out"] == 1499
@@ -659,7 +695,7 @@ class TestFittingFromTheRecord:
         dimmed["devices"]["near"]["parameter"] = "brightness_pct"
         monkeypatch.setattr(sys.modules[__name__], "document", lambda: dimmed)
         result = run_fit(state_directory)
-        assert result["parameters"]["model_device_near"] == pytest.approx(0.02, rel=TOLERANCE)
+        assert result["model"]["devices"]["near"] == pytest.approx(0.02, rel=TOLERANCE)
 
     def test_a_cycle_that_did_not_run_the_loop_is_left_out_whatever_it_carries(self, record, state_directory):
         record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
@@ -743,7 +779,7 @@ class TestFittingFromTheRecord:
         record.histories = {"temperature_2m": outside, "shortwave_radiation": solar}
         extra = {"solar": {"source": "openmeteo", "field": "shortwave_radiation"}}
         result = run_fit(state_directory, extra_inputs=extra)
-        assert "model_input_solar" in result["parameters"]
+        assert "solar" in result["model"]["inputs"]
         assert "'solar' is not declared in the control" in result["note"]
 
 
@@ -1010,12 +1046,12 @@ def measured_history(days, noise, swing=0.0, seed=3, seconds=300.0):
 
 
 class TestTheSensorNoise:
-    """Measured by the fit from how consecutive one-step errors correlate, and stored as model_noise."""
+    """Measured by the fit from how consecutive one-step errors correlate, and stored as model.noise."""
 
     def test_a_month_of_history_measures_it(self):
         _, samples = measured_history(30, 0.15)
         result = fit(samples, ["heater"], [])
-        assert result["parameters"]["model_noise"] == pytest.approx(0.15**2 / 3, rel=0.1)
+        assert result["model"]["noise"] == pytest.approx(0.15**2 / 3, rel=0.1)
         assert result["sensor_noise"]["standard_deviation"] == pytest.approx(0.15 / math.sqrt(3), rel=0.05)
 
     def test_a_disturbance_the_model_does_not_know_does_not_pass_for_noise(self):
@@ -1023,12 +1059,12 @@ class TestTheSensorNoise:
         step to the next, and two apart, alike, so it cancels."""
         _, samples = measured_history(30, 0.15, swing=2.0)
         result = fit(samples, ["heater"], [])
-        assert result["parameters"]["model_noise"] == pytest.approx(0.15**2 / 3, rel=0.15)
+        assert result["model"]["noise"] == pytest.approx(0.15**2 / 3, rel=0.15)
 
     def test_too_short_a_history_measures_nothing_and_says_why(self):
         _, samples = measured_history(1, 0.15)
         result = fit(samples, ["heater"], [])
-        assert "model_noise" not in result["parameters"]
+        assert "noise" not in result["model"]
         assert "too few consecutive steps" in result["sensor_noise"]["note"]
         assert result["sensor_noise"]["pairs"] < plant_model.MIN_NOISE_PAIRS
 
