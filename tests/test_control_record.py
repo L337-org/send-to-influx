@@ -9,6 +9,7 @@ __author__ = "Gavin Lucas"
 __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
+import dataclasses
 import logging
 
 import pytest
@@ -110,11 +111,28 @@ class TestAPoint:
     def test_every_field_it_writes_is_described_to_readers(self, record, influx):
         """An agent tuning the loop reads the meanings from here; a field written with none
         would reach it as a bare name."""
-        plan = {"planned": True, "predicted": 9.5, "rule_setpoint": 8.0, "prediction_error": -0.1}
+        plan = {
+            "planned": True,
+            "rule_setpoint": 8.0,
+            "prediction_error": -0.1,
+            "model_bias": -0.2,
+            "estimate": 8.4,
+            "backoff": 0.06,
+            "planning_share": 0.05,
+        }
         record.write(ACTIVE, TERMS, delivered=750.0, timestamp=1700000000, plan=plan)
         _series, fields, _stamp = _written(influx)[0].rsplit(" ", 2)
         written = {pair.split("=", 1)[0] for pair in fields.split(",")}
         assert written == set(ControlRecord.MCP_FIELD_METADATA)
+
+    def test_a_planned_cycle_writes_no_pid_terms(self, record, influx):
+        """The plan decided and the PID was not stepped, so a gain or a term beside the plan's
+        level would describe a decision nobody made."""
+        planned = dataclasses.replace(TERMS, p=None, i=None, d=None, kp=None, ki=None, kd=None)
+        record.write(ACTIVE, planned, delivered=750.0, timestamp=1700000000, plan={"planned": True})
+        _series, fields, _stamp = _written(influx)[0].rsplit(" ", 2)
+        written = {pair.split("=", 1)[0] for pair in fields.split(",")}
+        assert written == {"input", "setpoint", "demand", "delivered", "planned", "state"}
 
 
 class TestADevicePoint:
@@ -338,6 +356,21 @@ class TestThePlanAsWritten:
         record.write_plan(type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, steps)}), [])
         lowers = [float(fields["lower"]) for fields in _plan_fields(influx)]
         assert lowers == [float(index) for index in range(len(steps) - 1)]
+
+    def test_the_limits_are_written_as_the_rules_gave_them_not_as_backed_off(self, record, influx):
+        """A floor of 5 planned to with a back-off of 0.4 is still recorded as 5: a panel set
+        against the reading shows the limit the user wrote, and `backoff` is on the control point."""
+        from toinflux.planner import Step
+
+        outlook = self._outlook([])
+        steps = tuple(
+            type(planned)(
+                **{**vars(planned), "step": Step(**{**vars(planned.step), "lower": 5.4, "limits": (5.0, None)})}
+            )
+            for planned in outlook.plan.steps
+        )
+        record.write_plan(type(outlook)(**{**vars(outlook), "plan": type(outlook.plan)(outlook.plan.start, steps)}), [])
+        assert {float(fields["lower"]) for fields in _plan_fields(influx)} == {5.0}
 
     def test_inputs_named_x_and_x_from_each_keep_their_own_fields(self, record, influx):
         record.write_plan(self._outlook(["x", "x_from"]), ["x", "x_from"])

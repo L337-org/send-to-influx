@@ -28,6 +28,7 @@ __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
 import bisect
+import dataclasses
 import datetime
 import functools
 import math
@@ -64,6 +65,27 @@ DEVICE_PREFIX = "model_device_"
 
 #: The prefix of the parameter holding one input's effect on the rate.
 INPUT_PREFIX = "model_input_"
+
+#: The parameter holding the sensor's noise: the variance of a reading about the true value, in
+#: the reading's units squared. Measured by the fit; where it is absent the reading is planned
+#: from as it is.
+NOISE = "model_noise"
+
+#: The plant's own disturbance over a cycle, as a share of the sensor's noise variance, for the
+#: filter: small, so the filter leans on the model and the bias estimate carries what the model
+#: gets wrong. Larger costs margin it does not need; smaller trusts a wrong model too long.
+DISTURBANCE_SHARE = 0.03
+
+#: How many standard deviations of where the reading truly is the limits are moved in by.
+BACKOFF_DEVIATIONS = 2.0
+
+#: The cycles the prediction error is averaged over for what the bias estimate has not yet
+#: absorbed: long enough that noise averages out, short enough to follow the bias as it learns.
+UNABSORBED_CYCLES = 100
+
+#: The fewest consecutive pairs of one-step errors the fit measures the sensor's noise on: the
+#: measurement rests on how consecutive errors correlate, which few pairs cannot tell from chance.
+MIN_NOISE_PAIRS = 500
 
 #: A device or input name becomes part of a rule name, so it must be one.
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -102,12 +124,14 @@ class PlantModel:
         self_rate (float): ``model_self``, per hour
         devices (dict): device name -> coefficient, reading per hour per unit of output
         inputs (dict): input name -> coefficient, reading per hour per unit of the input
+        noise (float): ``model_noise``, the sensor's noise variance; zero where not known
     """
 
     constant: float
     self_rate: float
     devices: dict
     inputs: dict
+    noise: float = 0.0
 
     def rate(self, reading, outputs, inputs):
         """Return how fast the reading is changing, in its units per hour.
@@ -168,6 +192,8 @@ class PlantModel:
         named = {CONSTANT: self.constant, SELF: self.self_rate}
         named.update({DEVICE_PREFIX + name: value for name, value in self.devices.items()})
         named.update({INPUT_PREFIX + name: value for name, value in self.inputs.items()})
+        if self.noise:
+            named[NOISE] = self.noise
         return named
 
     @classmethod
@@ -186,8 +212,8 @@ class PlantModel:
             PlantModel: the model
 
         Raises:
-            ToolParamError: where ``model_constant`` or ``model_self`` is missing or a model
-                parameter is not a number
+            ToolParamError: where ``model_constant`` or ``model_self`` is missing, a model
+                parameter is not a number, or ``model_noise`` is below zero
         """
         missing = [name for name in (CONSTANT, SELF) if name not in parameters]
         if missing:
@@ -199,12 +225,241 @@ class PlantModel:
                 raise ToolParamError(f"model parameter {name!r} must be a finite number, got {value!r}")
             return float(value)
 
+        noise = number(NOISE) if NOISE in parameters else 0.0
+        if noise < 0:
+            raise ToolParamError(f"model parameter {NOISE!r} is a variance, so it cannot be below zero, got {noise!r}")
         return cls(
             constant=number(CONSTANT),
             self_rate=number(SELF),
             devices={name: number(DEVICE_PREFIX + name) for name in devices if DEVICE_PREFIX + name in parameters},
             inputs={name: number(INPUT_PREFIX + name) for name in inputs if INPUT_PREFIX + name in parameters},
+            noise=noise,
         )
+
+
+#: The bias estimate's time constant, in hours, where the model has no time constant of its own
+#: to take it from: a ``model_self`` of zero or above, a plant that does not settle by itself.
+DEFAULT_BIAS_HOURS = 1.0
+
+
+def rate_offset(model, error, seconds):
+    """Return the constant rate that, added to the model, would have explained a prediction error.
+
+    The inverse of what a change to ``model_constant`` does to :meth:`PlantModel.step`: a rate
+    ``r`` added to the constant moves the reading at the end of a step by ``r`` times the step's
+    response to a unit of drive, which is ``expm1(self x hours) / self``, or the hours themselves
+    where ``model_self`` is zero. Only ``model_self`` enters, so the model the error was measured
+    against and the model before its bias give the same answer.
+
+    Args:
+        model (PlantModel): the model
+        error (float): the reading minus what the model expected, after one step
+        seconds (float): the step's length
+
+    Returns:
+        float: the rate, in the reading's units per hour; zero where the step has no length or
+        the response cannot be worked out
+    """
+    hours = seconds / SECONDS_PER_HOUR
+    if not hours > 0:
+        return 0.0
+    exponent = model.self_rate * hours
+    try:
+        response = hours if exponent == 0.0 else math.expm1(exponent) / model.self_rate
+    except OverflowError:
+        return 0.0
+    if not math.isfinite(response) or response <= 0:
+        return 0.0
+    return error / response
+
+
+def bias_hours(model, override=None):
+    """Return the bias estimate's time constant, in hours.
+
+    **The plant's own time constant unless the document says otherwise**: ``1 / |model_self|``,
+    how long the plant takes to settle by itself. A fast plant then learns its bias in minutes
+    and a slow one over hours, with nothing to set, and a document whose plant needs something
+    else can say so (``plan.bias_hours``).
+
+    Args:
+        model (PlantModel): the model
+        override (float or None): the document's own figure, or None
+
+    Returns:
+        float: hours, positive
+    """
+    if override is not None:
+        return float(override)
+    if model.self_rate < 0:
+        return -1.0 / model.self_rate
+    return DEFAULT_BIAS_HOURS
+
+
+def bias_bound(model, stages=(), driven=None):
+    """Return how large a bias estimate may grow, either way, in the reading's units per hour.
+
+    **What every device at full output could move the reading by.** A bias beyond that would
+    say the plant drifts faster than the devices can answer, which no plan can keep its limits
+    against, and is far more likely a model that no longer describes the plant - a refit, not
+    a correction, is what it wants. Bounded by the devices rather than by ``model_constant``,
+    which may be near zero in a model that carries the drift on an input instead.
+
+    Full output is the largest the ladder ever gives a device, as :func:`stage_outputs` reads
+    it: 1 for a switched device, and for a driven one the largest value on its parameter's
+    scale, since its coefficient is per unit of that scale.
+
+    Args:
+        model (PlantModel): the model
+        stages (collections.abc.Iterable): the document's ``output.stages``
+        driven (dict or None): device name -> parameter, for the devices set to a value
+
+    Returns:
+        float: the bound, zero where the model gives the devices no effect
+    """
+    full = {}
+    for stage in stages:
+        for name, output in stage_outputs(stage, driven or {}).items():
+            full[name] = max(full.get(name, 0.0), abs(output))
+    return sum(abs(coefficient) * full.get(name, 1.0) for name, coefficient in model.devices.items())
+
+
+@dataclass
+class BiasEstimate:
+    """How far a planned control's model is off its plant, as a rate added to ``model_constant``.
+
+    **The planned control's integral action.** Re-planning from the measured reading every
+    cycle corrects for anything the plan can see; a model that is consistently wrong is not
+    one of those, and would leave the reading sitting off its limit. Each prediction error is
+    turned into the rate that would have explained it and folded in with a first-order filter,
+    so a persistent error moves the estimate and noise mostly does not. The estimate feeds the
+    model that produces the next expectation, so what it integrates is what is left
+    unexplained, and it settles where the corrected model predicts the plant.
+
+    Attributes:
+        hours (float): the time constant, from :func:`bias_hours`
+        bound (float): the largest it may be either way, from :func:`bias_bound`
+        value (float): the estimate, in the reading's units per hour
+    """
+
+    hours: float
+    bound: float
+    value: float = 0.0
+
+    def learn(self, model, error, seconds) -> None:
+        """Fold one cycle's prediction error into the estimate.
+
+        Args:
+            model (PlantModel): the model the error was measured against
+            error (float): the reading minus what that model expected
+            seconds (float): how long the step it was expected over lasted
+        """
+        if not (math.isfinite(error) and seconds > 0):
+            return
+        weight = min(1.0, (seconds / SECONDS_PER_HOUR) / self.hours)
+        moved = self.value + weight * rate_offset(model, error, seconds)
+        self.value = max(-self.bound, min(self.bound, moved)) if math.isfinite(moved) else self.value
+
+    def applied_to(self, model):
+        """Return the model with the estimate added to its constant.
+
+        Args:
+            model (PlantModel): the document's model
+
+        Returns:
+            PlantModel: the model to plan and predict with
+        """
+        if not self.value:
+            return model
+        return dataclasses.replace(model, constant=model.constant + self.value)
+
+
+@dataclass
+class StateEstimate:
+    """Where a planned control's reading truly is, and how far it may be from that.
+
+    **The reading is filtered by what the model predicted of it**, the standard steady-state
+    Kalman filter for a first-order plant: last cycle's estimate stepped through the model is
+    corrected toward the reading by the gain the sensor's noise (``model_noise``) and the
+    plant's own disturbance (:data:`DISTURBANCE_SHARE` of it) settle at. A plan made from the
+    raw reading heats too little after a reading that reads high, and the filter is what keeps
+    one high reading from being taken as the room. Without a noise figure there is nothing to
+    filter by, and the estimate is the reading.
+
+    **The limits are moved in for what is still uncertain** (:meth:`backoff`): by
+    :data:`BACKOFF_DEVIATIONS` standard deviations of where the reading may be at the next
+    check, and by the prediction error the bias estimate has not yet absorbed, where the plant
+    is doing worse than the model in the direction the devices push against. The second is what
+    keeps a wrong model from costing the limit while the bias learns.
+
+    Attributes:
+        noise (float): the sensor's noise variance; zero for no filter
+        unabsorbed (float): the mean prediction error over the last :data:`UNABSORBED_CYCLES`
+        count (int): how many errors that mean is over, up to that many
+    """
+
+    noise: float
+    unabsorbed: float = 0.0
+    count: int = 0
+
+    def settled(self, model, seconds):
+        """Return the filter's gain, and the variance of where the reading may be a cycle on.
+
+        Args:
+            model (PlantModel): the model
+            seconds (float): a cycle
+
+        Returns:
+            tuple: (gain, variance); (1.0, 0.0) where there is no noise to filter
+        """
+        if self.noise <= 0 or seconds <= 0:
+            return 1.0, 0.0
+        slope = math.exp(model.self_rate * seconds / SECONDS_PER_HOUR)
+        disturbance = DISTURBANCE_SHARE * self.noise
+        # The steady state of the variance a cycle ahead, P, from P = a^2 P R / (P + R) + Q.
+        spread = self.noise * (1.0 - slope * slope) - disturbance
+        ahead = (-spread + math.sqrt(spread * spread + 4.0 * disturbance * self.noise)) / 2.0
+        return ahead / (ahead + self.noise), ahead
+
+    def correct(self, model, seconds, predicted, reading):
+        """Return the estimate: the prediction moved toward the reading by the filter's gain.
+
+        Args:
+            model (PlantModel): the model
+            seconds (float): the cycle the prediction was stepped over
+            predicted (float): last cycle's estimate stepped through the model
+            reading (float): this cycle's reading
+
+        Returns:
+            float: the estimate
+        """
+        gain, _ = self.settled(model, seconds)
+        return predicted + gain * (reading - predicted)
+
+    def note_error(self, error) -> None:
+        """Fold one cycle's prediction error into the mean the bias has not yet absorbed.
+
+        Args:
+            error (float): the reading minus what the model expected
+        """
+        if not math.isfinite(error):
+            return
+        self.count = min(self.count + 1, UNABSORBED_CYCLES)
+        self.unabsorbed += (error - self.unabsorbed) / self.count
+
+    def backoff(self, model, seconds, drift):
+        """Return how far to move the limits in.
+
+        Args:
+            model (PlantModel): the model
+            seconds (float): a cycle
+            drift (int): which way the devices push: 1 where they raise the reading, -1 where
+                they lower it, 0 where both
+
+        Returns:
+            float: the distance, in the reading's units
+        """
+        _, ahead = self.settled(model, seconds)
+        return BACKOFF_DEVIATIONS * math.sqrt(ahead) + max(0.0, -drift * self.unabsorbed)
 
 
 @dataclass(frozen=True)
@@ -410,6 +665,59 @@ def _one_step_errors(model, samples):
     return [model.step(s.reading, s.outputs, s.inputs, s.seconds) - s.following for s in samples]
 
 
+def _sensor_noise(model, samples):
+    """Return the sensor's noise variance, measured from how consecutive one-step errors correlate.
+
+    **An error made from a noisy reading carries that reading's noise twice**: once in the
+    reading the step ended on, and once, scaled by the step's slope, in the one it started
+    from. So consecutive errors share a term of the opposite sign, and their covariance is
+    minus the slope times the noise variance. Anything that varies slowly - weather the model
+    does not know, a door left open for an hour - correlates consecutive errors and errors two
+    apart alike, so the covariance at two steps apart is taken off first, which leaves the
+    sensor's own. Fewer than :data:`MIN_NOISE_PAIRS` pairs measure nothing.
+
+    Args:
+        model (PlantModel): the fitted model
+        samples (list): every step, in time order
+
+    Returns:
+        tuple: (the variance, or None where it cannot be measured; how many pairs it rested on)
+    """
+    errors = [s.following - model.step(s.reading, s.outputs, s.inputs, s.seconds) for s in samples]
+    mean = sum(errors) / len(errors) if errors else 0.0
+    centred = [error - mean for error in errors]
+    lag_one, lag_two = [], []
+    for index in range(1, len(samples)):
+        if samples[index].run == samples[index - 1].run:
+            lag_one.append(centred[index] * centred[index - 1])
+            if index >= 2 and samples[index - 2].run == samples[index].run:
+                lag_two.append(centred[index] * centred[index - 2])
+    if len(lag_one) < MIN_NOISE_PAIRS or not lag_two:
+        return None, len(lag_one)
+    slope = sum(math.exp(model.self_rate * s.seconds / SECONDS_PER_HOUR) for s in samples) / len(samples)
+    variance = -(sum(lag_one) / len(lag_one) - sum(lag_two) / len(lag_two)) / slope
+    return (variance if math.isfinite(variance) and variance > 0 else None), len(lag_one)
+
+
+def _describe_noise(noise, pairs):
+    """Return what the fit says about the sensor's noise.
+
+    Args:
+        noise (float or None): the variance, from :func:`_sensor_noise`
+        pairs (int): how many pairs of consecutive steps it rested on
+
+    Returns:
+        dict: the standard deviation and the pairs, or why there is none
+    """
+    if noise is not None:
+        return {"standard_deviation": _sig(math.sqrt(noise)), "pairs": pairs}
+    if pairs < MIN_NOISE_PAIRS:
+        why = f"too few consecutive steps to measure it: {pairs}, of the {MIN_NOISE_PAIRS} it needs"
+    else:
+        why = "none measurable: consecutive errors do not show the pattern a sensor's noise leaves"
+    return {"pairs": pairs, "note": f"{why}, so {NOISE} is left out and the plan uses the reading as it is"}
+
+
 def _free_run(model, samples):
     """Return the errors of predicting each unbroken run from its first reading alone.
 
@@ -569,6 +877,8 @@ def fit(samples, devices, inputs, stages=None, driven=None):
             f"they varied independently, or leave one out"
         ) from None
     model = _model(terms, coefficients)
+    noise, pairs = _sensor_noise(model, samples)
+    model = dataclasses.replace(model, noise=noise or 0.0)
     variance = residual / max(len(rows) - width, 1)
     held_error = _rms(_one_step_errors(model, holdout))
     result_terms = []
@@ -598,6 +908,7 @@ def fit(samples, devices, inputs, stages=None, driven=None):
             "longest_free_run_hours": _sig(longest),
         },
         "samples": {"fitted": len(fitting), "held_out": len(holdout)},
+        "sensor_noise": _describe_noise(noise, pairs),
     }
     if model.self_rate < 0:
         result["time_constant_hours"] = _sig(-1.0 / model.self_rate)

@@ -30,6 +30,9 @@ pytestmark = pytest.mark.integration
 #: The fields a dashboard of one control's tuning is built from, and the ones this test reads.
 TUNING_FIELDS = ["input", "setpoint", "demand", "p", "i", "d", "delivered", "state"]
 
+#: What a cycle a plan decided writes in place of the PID's terms.
+PLAN_FIELDS = ["planned", "model_bias", "planning_share", "rule_setpoint"]
+
 
 @pytest.fixture
 def recorded(tmp_path, influx_server, influx_database):
@@ -60,6 +63,10 @@ def recorded(tmp_path, influx_server, influx_database):
                     base + cycle, base + 2, 400.0 + cycle, 300.0, 100.0 + cycle, 0.0, 200.0, 0.5, 0.0, curve=()
                 )
                 record.write(ACTIVE, terms, delivered=375.0 + cycle, timestamp=now - 300 + cycle * 60)
+            # A cycle a plan decided: no PID terms, and the plan's own fields in their place.
+            planned = StepTerms(base, base - 1, 750.0, None, None, None, None, None, None, curve=())
+            plan = {"planned": True, "model_bias": -0.25, "planning_share": 0.01, "rule_setpoint": base + 1}
+            record.write(ACTIVE, planned, delivered=750.0, timestamp=now - 90, plan=plan)
             record.write(FAIL_SAFE, timestamp=now - 60)
         finally:
             record.session.close()
@@ -91,6 +98,9 @@ def test_every_tuning_field_is_discovered_with_its_meaning(recorded):
     for name in TUNING_FIELDS + ["kp", "ki", "kd"]:
         assert name in fields, f"{name} was not discovered"
         assert fields[name].get("description"), f"{name} carries no meaning"
+    for name in PLAN_FIELDS:
+        assert name in fields, f"{name} was not discovered"
+        assert fields[name].get("description"), f"{name} carries no meaning"
     # The state field's values mean nothing without the explanation, so both are asserted.
     assert "'active'" in fields["state"]["description"]
     assert "'fail_safe'" in fields["state"]["description"]
@@ -102,7 +112,7 @@ def test_a_read_scopes_to_one_control(recorded):
         settings_file, "query_history", source="controls", field="delivered", start="-1h", end="now", instance="lamp"
     )
     assert result["instance"] == "lamp"
-    assert sorted(point["value"] for point in result["points"]) == [375.0, 376.0, 377.0]
+    assert sorted(point["value"] for point in result["points"]) == [375.0, 376.0, 377.0, 750.0]
     unscoped = _call(settings_file, "query_history", source="controls", field="delivered", start="-1h", end="now")
     assert set(unscoped["instances"]) == {"conservatory", "lamp"}
 
@@ -128,3 +138,19 @@ def test_every_suggested_panel_query_runs_and_splits_by_control(recorded):
         assert "error" not in answer, f"{panel['field']}: {answer.get('error')}"
         controls = {series["tags"]["control"] for series in answer.get("series", [])}
         assert controls == {"conservatory", "lamp"}, f"{panel['field']}: series for {controls}"
+
+
+def test_a_planned_cycle_reads_back_without_pid_terms(recorded):
+    """The plan's level and bias read back at the planned cycle's time, and no gain or term is
+    stored there for a panel to plot as if the PID had decided."""
+    settings_file, server, database, now = recorded
+    bias = _call(
+        settings_file, "query_history", source="controls", field="model_bias", start="-1h", end="now", instance="lamp"
+    )
+    assert [point["value"] for point in bias["points"]] == [-0.25]
+    answer = server.query(
+        database, f'SELECT "kp", "demand" FROM "control" WHERE "control" = \'lamp\' AND time = {now - 90}s'
+    )
+    (series,) = answer["series"]
+    (row,) = series["values"]
+    assert row[1:] == [None, 750.0]

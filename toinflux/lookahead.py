@@ -7,8 +7,8 @@ and records where each step's values came from.
 **Each input at a future step comes from one of three places, and nowhere else.** An input
 whose field the installation forecasts takes the stored forecast for that step, from the
 shortest collected lead time that reaches it; the clock takes its exact value; any other input
-takes its ``fallback``. The first step is the present and takes this cycle's readings, so a
-signal seen now - a car charging, a door open - counts for the step it was seen in and no
+takes its ``fallback``. The steps up to the first boundary are the present and take this
+cycle's readings, so a signal seen now - a car charging, a door open - counts that far and no
 further. Nothing is fetched: a plan is made only from what is stored, so everything it was
 made from can be read back.
 
@@ -44,6 +44,7 @@ from toinflux.influx import forecast_field_name, forecast_field_parts
 from toinflux.inputs import history_points, source_handler
 from toinflux.plant_model import INPUT_PREFIX, PlantModel, rule_reads
 from toinflux.planner import (
+    Commitment,
     Option,
     PlanningError,
     Step,
@@ -56,15 +57,24 @@ from toinflux.planner import (
 )
 from toinflux.rules import RuleEvaluationError, RuleSyntaxError, parse_rule
 from toinflux.schedule import clock_reading, control_zone
-from toinflux.staging import build_ladder, first_at_each_level
+from toinflux.staging import build_ladder, first_at_each_level, minimum_transition
 
 #: The key a control document plans under.
 PLAN_KEY = "plan"
 
-#: The shares of a step a mix of two neighbouring rungs spends at the upper one: fine enough for a
-#: plan to say how hard to run, few enough to keep the options a step - each rung, and one mix per
-#: share for each pair of neighbours - small, since planning time grows with them.
+#: The shares of a step a mix of two neighbouring rungs spends at the upper one, over a step longer
+#: than a cycle: fine enough for a plan to say how hard to run, few enough to keep the options a
+#: step - each rung, and one mix per share for each pair of neighbours - small, since planning
+#: time grows with them. Such a step is planned again before it runs, so its mix is never carried
+#: out as planned and coarse shares cost little.
 MIX_SHARES = (0.25, 0.5, 0.75)
+
+#: The same over a step one cycle long, which is what runs: the window carries out any share a
+#: device's minimum allows, so finer shares let the plan run no more than it needs.
+CYCLE_MIX_SHARES = tuple(index / 20 for index in range(1, 20))
+
+#: Seconds, or a share of a cycle, that is only rounding: a step a hair short of a cycle is a cycle.
+_ROUNDING = 1e-6
 
 #: The price of a unit of power at every step where a plan has no ``cost``, so of the plans that
 #: keep the limits it takes the one that draws least.
@@ -111,34 +121,15 @@ class Outlook:
         values (tuple): per step, input name -> the value it was planned with, for the same
             inputs as ``sources``
         horizon (float): unix seconds the horizon ends at
+        step_seconds (float): the plan's step length; the steps that start on a whole multiple
+            of it since the epoch are the ones every cycle's plan shares
     """
 
     plan: object
     sources: tuple
     values: tuple
     horizon: float
-
-    def predicted_at(self, moment):
-        """Return the reading the plan expects at a moment, between its steps' ends.
-
-        Linear between the predicted readings at the steps' ends, from the reading it was
-        planned from at its start; the planner steps the model in whole steps, so this is what
-        a moment within one is expected to read.
-
-        Args:
-            moment (float): unix seconds, within the plan
-
-        Returns:
-            float: the predicted reading
-        """
-        start, reading = self.plan.steps[0].step.start, self.plan.start
-        for planned in self.plan.steps:
-            end = planned.step.start + planned.step.seconds
-            if moment <= end:
-                share = (moment - start) / (end - start) if end > start else 1.0
-                return reading + max(0.0, min(1.0, share)) * (planned.reading - reading)
-            start, reading = end, planned.reading
-        return reading
+    step_seconds: float = 0.0
 
 
 def _rfc3339(moment):
@@ -188,8 +179,16 @@ class Lookahead:
         self.cost = _rule(plan.get("cost"), names, "plan.cost")
         controller = controller or Controller(document)
         self.max_level = controller.max_level_rule
+        # What the window can deliver, for offering only the mixes it can: a mix is time-shared
+        # within each cycle, so a share shorter than a changing device's minimum is collapsed
+        # onto one rung by `staging.plan_window` and never runs as planned.
+        self._min_transition_for = controller.min_transition_for
+        self._cycle_seconds = float(controller.cycle_seconds)
+        bias = plan.get("bias_hours")
+        self.bias_hours = None if bias is None else _positive(bias, "plan.bias_hours")
         self.ladder = first_at_each_level(build_ladder(section(document, "output").get("stages") or []))
         self.devices = document.get("devices") or {}
+        self._driven = parameter_devices(self.devices)
         self.inputs = document.get("inputs") or {}
         self.gate = Gate(document)
         self.zone = control_zone(document)
@@ -217,7 +216,10 @@ class Lookahead:
         # Devices left as they are while the control may not act: the step before chooses for the
         # stretch, which the planner models where the stretch is known in advance.
         self.leaves_unchanged = commands_for(self.gate.closing_state(), self.devices) is None
-        self._acting = None
+        # What the control may run where it acts, built once for each kind of step, and the
+        # level each option's top stage sits at, for a cap.
+        self._acting = {}
+        self._top = {}
 
     def _inputs_read(self):
         """Return the inputs a plan reads at future steps.
@@ -275,14 +277,31 @@ class Lookahead:
             )
         return min(ends)
 
-    def outlook(self, reading, bindings, now, forecasts, fallen_back=(), deadline=None, clock=None):
+    def outlook(
+        self,
+        reading,
+        bindings,
+        now,
+        forecasts,
+        fallen_back=(),
+        deadline=None,
+        clock=None,
+        model=None,
+        frozen=frozenset(),
+        states=None,
+        remaining=None,
+        backoff=0.0,
+    ):
         """Plan from this cycle's readings and the stored forecasts.
 
-        **Steps after the first start on fixed boundaries** - whole multiples of the step length
-        since the epoch - so the plan a cycle records lands on the same future timestamps as the
-        last one's and overwrites them, rather than adding a plan's worth of points every cycle.
-        The first step runs from now to the first boundary, so it is a full step only where now
-        is one.
+        **The steps begin a cycle each**, from now to the first fixed boundary at least a whole
+        step away, and then run on the fixed boundaries - whole multiples of the step length
+        since the epoch. A choice in a one-cycle step is committed for as long as it really is,
+        since the plan is made again next cycle, and across those steps the plan knows which
+        rung is in force and how long a device a switch commits must still hold
+        (:class:`~toinflux.planner.Commitment`). The steps on boundaries land on the same
+        future timestamps as the last cycle's plan, so the plan a cycle records overwrites the
+        last one's rather than adding a plan's worth of points every cycle.
 
         Args:
             reading (float): the controlled reading now, ``pid.input`` as this cycle evaluated it
@@ -293,6 +312,16 @@ class Lookahead:
             deadline (float or None): when planning must finish, on ``clock``
             clock (callable or None): what the deadline is measured on; the planner's default
                 where None
+            model (PlantModel or None): the model to plan with, the document's corrected by its
+                bias estimate; the document's own where None
+            frozen (frozenset): switched devices still inside their ``min_transition_seconds``,
+                which the first step may not move
+            states (dict or None): device name -> the state it is in now, which is what "may not
+                move" is measured against
+            remaining (dict or None): switched device name -> seconds it must still hold its
+                state, for each device inside its ``min_transition_seconds`` now
+            backoff (float): how far to move the limits in, each toward the other, for how far the
+                reading may truly be from what the plan starts from
 
         Returns:
             Outlook: the plan and what it was made from
@@ -308,17 +337,23 @@ class Lookahead:
             capped = self.horizon_seconds is not None and end >= now + self.horizon_seconds - 1e-6
             reach = "plan.horizon_hours reaches" if capped else "the stored forecasts reach"
             raise PlanningError(
-                f"{reach} {max(0.0, end - now) / 60:.0f} minutes ahead, not far enough for one whole "
-                f"{self.step_seconds / 60:g}-minute step from the next boundary"
+                f"{reach} {max(0.0, end - now) / 60:.0f} minutes ahead, less than one whole "
+                f"{self.step_seconds / 60:g}-minute step"
             )
         fallen = set(fallen_back)
         present = {
             name: (FROM_FALLBACK if name in fallen else _present_source(spec)) for name, spec in self.inputs.items()
         }
+        # This cycle's readings stand for the present up to the first boundary, as they would for
+        # one step running to it: a signal seen now counts that far and no further.
+        boundary = (math.floor(now / self.step_seconds) + 1) * self.step_seconds
         steps, sources, used = [], [], []
-        for index, (start, seconds) in enumerate(starts):
-            values, origin = (dict(bindings), present) if index == 0 else self._future_bindings(start, forecasts)
-            steps.append(self._step(start, seconds, values))
+        for start, seconds in starts:
+            if start < boundary:
+                values, origin = self._present_bindings(bindings, start), present
+            else:
+                values, origin = self._future_bindings(start, forecasts)
+            steps.append(self._step(start, seconds, values, backoff))
             sources.append(origin)
             used.append({name: values[name] for name in origin if name in values})
         # **A limit binds at the end of a step, so it is the limit in force then**: the one worked
@@ -326,7 +361,9 @@ class Lookahead:
         # first on the reading at 23:45. The last step, with nothing after it, keeps its own.
         for index in range(len(steps) - 1):
             following = steps[index + 1]
-            steps[index] = dataclasses.replace(steps[index], lower=following.lower, upper=following.upper)
+            steps[index] = dataclasses.replace(
+                steps[index], lower=following.lower, upper=following.upper, limits=following.limits
+            )
         # The step that chooses for a stretch the devices are left in chooses only what can be left
         # in place: a mix of two stages that switch something is time-shared within each cycle,
         # so after the last one the devices sit at one stage or the other, never the mix.
@@ -334,9 +371,66 @@ class Lookahead:
             if steps[index + 1].holds and not steps[index].holds:
                 kept = tuple(option for option in steps[index].options if self._can_be_left(option))
                 steps[index] = dataclasses.replace(steps[index], options=kept)
+        # **The first step offers only what can run now.** A device still inside its minimum keeps
+        # the state it is in for this cycle whatever the plan says - `reachable_ladder` sees to
+        # that - so a first step that moved it would be commanded as something else, and the plan
+        # would carry on from a level that never ran. Only the first: later steps start after the
+        # minimum has run out, and are planned again before then anyway.
+        if frozen and steps[0].options:
+            reachable = tuple(option for option in steps[0].options if self._leaves(option, frozen, states or {}))
+            # As `reachable_ladder` does: where nothing leaves them as they are, the devices are in
+            # a combination the ladder does not describe, and holding them is not possible.
+            if any(option.rung is not None for option in reachable):
+                steps[0] = dataclasses.replace(steps[0], options=reachable)
         kwargs = {} if clock is None else {"clock": clock}
-        plan = make_plan(self.model, reading, steps, deadline=deadline, **kwargs)
-        return Outlook(plan=plan, sources=tuple(sources), values=tuple(used), horizon=end)
+        plan = make_plan(
+            self.model if model is None else model,
+            reading,
+            steps,
+            deadline=deadline,
+            commitment=self._commitment(states, remaining),
+            **kwargs,
+        )
+        return Outlook(
+            plan=plan, sources=tuple(sources), values=tuple(used), horizon=end, step_seconds=self.step_seconds
+        )
+
+    def _commitment(self, states, remaining):
+        """Return what the devices are committed to now, for the plan's one-cycle steps.
+
+        Args:
+            states (dict or None): device name -> the state it is in now
+            remaining (dict or None): switched device name -> seconds it must still hold
+
+        Returns:
+            Commitment: the commitment
+        """
+        cycle = self._cycle_seconds
+        cycles = {}
+        for device in self.devices:
+            minimum = float(self._min_transition_for(device))
+            # A switch held for less than a cycle is free again by the next one; a driven device
+            # holds no switch, and the window never splits it.
+            if device not in self._driven and minimum > cycle:
+                cycles[device] = math.ceil(minimum / cycle - _ROUNDING)
+        # Matched on the devices a switch commits and nothing else: a driven device mixed between
+        # two stages sits at a value neither sets, and is no commitment.
+        rung = None
+        if states:
+            for position, stage in enumerate(self.ladder):
+                if all(
+                    states.get(device) == state
+                    for device, state in stage.states.items()
+                    if device in states and device in cycles
+                ):
+                    rung = float(position)
+                    break
+        held = {
+            device: math.ceil(max(float(seconds), 0.0) / cycle - _ROUNDING)
+            for device, seconds in (remaining or {}).items()
+            if device in cycles
+        }
+        return Commitment(cycle_seconds=cycle, cycles=cycles, rung=rung, remaining=held)
 
     def _starts(self, now, end):
         """Return each step's start and length, from now to the last whole step before the end.
@@ -348,14 +442,43 @@ class Lookahead:
         Returns:
             list: ``(start, seconds)`` pairs; empty where not one whole step fits
         """
-        step = self.step_seconds
+        step, cycle = self.step_seconds, self._cycle_seconds
+        # The first boundary at least a whole step away: a one-cycle step must not be all that
+        # stands between now and the first whole step.
         boundary = (math.floor(now / step) + 1) * step
-        starts = [(now, boundary - now)] if boundary <= end else []
-        while boundary + step <= end:
+        if boundary - now < step:
+            boundary += step
+        starts, moment = [], now
+        while moment < min(boundary, end) - _ROUNDING:
+            seconds = min(cycle, boundary - moment)
+            if moment + seconds > end + _ROUNDING:
+                break
+            starts.append((moment, seconds))
+            moment += seconds
+        while boundary + step <= end + _ROUNDING:
             starts.append((boundary, step))
             boundary += step
-        # A plan needs at least one whole step: the first alone is short unless now is a boundary.
-        return starts if any(seconds == step for _, seconds in starts) else []
+        # A plan needs to reach at least one whole step ahead.
+        return starts if starts and starts[-1][0] + starts[-1][1] - now >= step - _ROUNDING else []
+
+    def _present_bindings(self, bindings, start):
+        """Return the bindings a step before the first boundary is planned with.
+
+        This cycle's, but the clock at the step's own start: it is known exactly, and a limit or
+        a cost written on it binds then, not at the minute the cycle began.
+
+        Args:
+            bindings (dict): this cycle's bindings
+            start (float): unix seconds the step begins
+
+        Returns:
+            dict: name -> value
+        """
+        values = dict(bindings)
+        for name, spec in self.inputs.items():
+            if is_clock_input(spec):
+                values[name] = clock_reading(spec.get("field"), start, self.zone)
+        return values
 
     def _future_bindings(self, start, forecasts):
         """Return the bindings a future step is planned with, and where each input's came from.
@@ -393,7 +516,7 @@ class Lookahead:
                 )
         return values, origin
 
-    def _step(self, start, seconds, values):
+    def _step(self, start, seconds, values, backoff=0.0):
         """Return one Step, evaluating the plan's rules and the gate with its bindings.
 
         **A gate, cap or cost that reads the controlled reading is worked out at each reading the
@@ -404,6 +527,7 @@ class Lookahead:
             start (float): unix seconds the step begins
             seconds (float): its length
             values (dict): name -> value for the step
+            backoff (float): how far to move each limit in, toward the other
 
         Returns:
             Step: the step
@@ -417,6 +541,14 @@ class Lookahead:
         try:
             lower = None if self.lower is None else self.lower.evaluate(values)
             upper = None if self.upper is None else self.upper.evaluate(values)
+            limits = (lower, upper)
+            if lower is not None and upper is not None:
+                # No further than they meet: crossed, every reading between them would be equally
+                # far outside both, and the cheapest would lie beyond the limit the devices push
+                # away from.
+                backoff = min(backoff, max(0.0, (upper - lower) / 2))
+            lower = None if lower is None else lower + backoff
+            upper = None if upper is None else upper - backoff
             # Without a cost every plan that keeps the limits would tie at zero, and the first
             # option tried, the lowest whole rung that suffices, would win even where a mix below
             # it would do: a price of one makes the cheapest plan the one that draws least.
@@ -432,16 +564,17 @@ class Lookahead:
         pricing = None
         if self.cost_reads_reading:
             pricing = _guarded(lambda reading: self.cost.evaluate(self._at(values, reading)), when)
-        made = functools.partial(Step, start, seconds, inputs, lower, upper, price, pricing=pricing)
+        made = functools.partial(Step, start, seconds, inputs, lower, upper, price, pricing=pricing, limits=limits)
+        rungs = self._rungs(seconds <= self._cycle_seconds + _ROUNDING)
         if acting is False:
             if self.leaves_unchanged:
-                return made(self._rungs(), holds=True)
+                return made(rungs, holds=True)
             return made((self._left_in(),))
         if acting is True and not self.cap_reads_reading:
-            return made(tuple(option for option in self._rungs() if self._under(option, static_cap)))
-        return made(*self._open_by_reading(values, moment, when, acting, static_cap))
+            return made(tuple(option for option in rungs if self._under(option, static_cap)))
+        return made(*self._open_by_reading(values, moment, when, acting, static_cap, rungs))
 
-    def _open_by_reading(self, values, moment, when, acting, static_cap):
+    def _open_by_reading(self, values, moment, when, acting, static_cap, rungs):
         """Return a step's options, and which are open from each reading, where that depends on it.
 
         Args:
@@ -450,6 +583,7 @@ class Lookahead:
             when (str): the same, for messages
             acting (bool or None): whether the control acts, or None where the gate reads the reading
             static_cap (float or None): the cap, where it does not read the reading
+            rungs (tuple): what the control may run over the step where it acts
 
         Returns:
             tuple: (options, ``allowed``), as a Step takes them
@@ -462,7 +596,7 @@ class Lookahead:
                 "the devices are left unchanged while the control may not act, and whether it acts depends on the "
                 "reading the plan predicts, so which steps hold what cannot be known in advance"
             )
-        options = self._rungs() + ((self._left_in(),) if acting is None else ())
+        options = rungs + ((self._left_in(),) if acting is None else ())
         # Whether the control acts and where the cap is, at a reading: worked out once per reading
         # and shared by every option asked about there, since the planner asks for each in turn.
         answers = {}
@@ -530,30 +664,41 @@ class Lookahead:
         lowest = self.ladder[0].level
         return top <= cap or (lowest > cap and top == lowest)
 
-    def _rungs(self):
+    def _rungs(self, cycle=False):
         """Return what the control may run over a step where it acts: each rung, and mixes.
 
         **A mix of two neighbouring rungs**, each held for a share of the step, as the controller
         time-proportions between them in the present: a plan that could only name whole rungs
         could not say "60% for the next hour". A mix's outputs and draw are the shares' weighted
         sum, which is what the model, linear in the outputs, makes of the step. Its ``rung`` is
-        its place on the ladder the plan works from, one stage per level: 1.25 is a quarter of the step at the rung
-        above 1.
+        its place on the ladder the plan works from, one stage per level: 1.25 is a quarter of
+        the step at the rung above 1. Over a step one cycle long the shares are finer
+        (:data:`CYCLE_MIX_SHARES`), and each mix carries the dwells the window runs it as.
+
+        Args:
+            cycle (bool): whether the step is one cycle long
 
         Returns:
-            tuple: Options, built once
+            tuple: Options, built once for each kind of step
 
         Raises:
             PlanningError: where a device's draw cannot be read
         """
-        if self._acting is None:
+        if cycle not in self._acting:
             whole = [self._option(float(position), stage.states) for position, stage in enumerate(self.ladder)]
-            options, self._top = list(whole), {}
+            options = list(whole)
             for position, option in enumerate(whole):
                 self._top[id(option)] = self.ladder[position].level
             for position in range(len(whole) - 1):
                 below, above = whole[position], whole[position + 1]
-                for share in MIX_SHARES:
+                minimum = minimum_transition(
+                    self.ladder[position], self.ladder[position + 1], self._min_transition_for, self._driven
+                )
+                for share in CYCLE_MIX_SHARES if cycle else MIX_SHARES:
+                    if min(share, 1 - share) * self._cycle_seconds < minimum:
+                        # Collapsed onto one rung by the window every cycle, so never run: offered,
+                        # the plan would choose a level and predict from a mix the devices do not do.
+                        continue
                     mixed = Option(
                         rung=position + share,
                         outputs={
@@ -561,11 +706,39 @@ class Lookahead:
                             for device in below.outputs
                         },
                         power=self._mix_power(position, share),
+                        dwells=self._dwells(position, share) if cycle else (),
                     )
                     options.append(mixed)
                     self._top[id(mixed)] = max(self.ladder[position].level, self.ladder[position + 1].level)
-            self._acting = tuple(options)
-        return self._acting
+            self._acting[cycle] = tuple(options)
+        return self._acting[cycle]
+
+    def _dwells(self, position, share):
+        """Return how the window runs a mix of a stage and the one above it within a cycle.
+
+        As ``staging.plan_window`` commands it: the lower stage first, then the upper, each for
+        its share, a driven device holding the value between the two throughout. Where only
+        driven devices differ between the stages nothing switches, and it is one dwell.
+
+        Args:
+            position (int): the lower stage's place on the ladder
+            share (float): the share of the cycle at the stage above
+
+        Returns:
+            tuple: ``(share, outputs)`` pairs, as an Option's ``dwells``; empty for one dwell
+        """
+        below, above = self.ladder[position].states, self.ladder[position + 1].states
+        switching = [device for device in below if device not in self._driven and below[device] != above[device]]
+        if not switching:
+            return ()
+        held = {
+            device: float(below[device]) * (1 - share) + float(above[device]) * share
+            for device in below
+            if device in self._driven
+        }
+        lower = {**{device: float(state) for device, state in below.items()}, **held}
+        upper = {**{device: float(state) for device, state in above.items()}, **held}
+        return ((1 - share, lower), (share, upper))
 
     def level_to_leave(self, outlook, closing=None):
         """Return the level to command now, where the devices are about to be left as they are.
@@ -601,6 +774,39 @@ class Lookahead:
         if choosing == 0 or (closing is not None and steps[choosing].step.start < closing):
             return self._level_of(steps[choosing].option.rung)
         return None
+
+    def first_level(self, outlook):
+        """Return the level the plan runs over its first step, which a planned cycle commands.
+
+        Args:
+            outlook (Outlook): this cycle's plan
+
+        Returns:
+            float or None: the level, a mix's lying between its two stages'; None where the first
+            step runs the state the devices are left in, which is no level on the ladder
+        """
+        rung = outlook.plan.steps[0].option.rung
+        return None if rung is None else self._level_of(rung)
+
+    def _leaves(self, option, frozen, states):
+        """Return whether an option leaves every frozen device in the state it is in now.
+
+        Args:
+            option (Option): a rung, a mix, or the state the devices are left in
+            frozen (frozenset): devices that may not change
+            states (dict): device name -> the state it is in now
+
+        Returns:
+            bool: True where it does; the state the devices are left in always does, since it
+            is not commanded while the control acts
+        """
+        if option.rung is None:
+            return True
+        position = int(option.rung)
+        stages = [self.ladder[position]] + ([self.ladder[position + 1]] if option.rung != position else [])
+        return all(
+            stage.states.get(device) == states[device] for stage in stages for device in frozen if device in states
+        )
 
     def closes_before(self, bindings, moment):
         """Return whether the control will not act at a moment, judged with this cycle's bindings.

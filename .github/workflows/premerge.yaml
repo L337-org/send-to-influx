@@ -81,8 +81,15 @@ jobs:
 
       - name: Run pytest with coverage
         # `-n auto` is one worker per core. pytest-cov combines the workers' data, so the
-        # report is the same one a serial run produces.
-        run: pytest -v -n auto --cov=toinflux --cov=sendtoinflux --cov-report=term-missing
+        # report is the same one a serial run produces. The closed-loop nights run in the next
+        # step instead: coverage's tracer slows the planner's tight loops many times over.
+        run: pytest -v -n auto --cov=toinflux --cov=sendtoinflux --cov-report=term-missing --ignore=tests/test_closed_loop.py
+
+      - name: Run the planned controls' closed-loop nights
+        # On one version, untraced: they test what the planner decides, which does not vary by
+        # Python, while the planner's unit tests run on every version above.
+        if: matrix.python-version == '3.14'
+        run: pytest -v -n auto tests/test_closed_loop.py
 
   integration-run:
     # Runs the marked integration tests (excluded from the default pytest run above)
@@ -310,7 +317,9 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Run pytest
-        run: pytest -v -n auto
+        # Without the closed-loop nights: they test what the planner decides, which does not
+        # vary by platform, and pytest-run runs them.
+        run: pytest -v -n auto --ignore=tests/test_closed_loop.py
 
       - name: Build .deb package
         run: packaging/deb/build-deb.sh
