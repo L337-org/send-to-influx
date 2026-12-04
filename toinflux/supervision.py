@@ -345,6 +345,9 @@ class Supervisor:
         # RuntimeError rather than a stale number.
         self._children_lock = threading.Lock()
         self._stopped = False
+        # The event :meth:`run` stops on, once it is running: a control that exits after it
+        # is set is one the service is stopping, not one that failed.
+        self._stop_event = None
         self._finished = False
         self._stop_lock = threading.Lock()
         self.children = {}
@@ -587,12 +590,31 @@ class Supervisor:
         for key, _mask in self._selector.select(timeout=timeout):
             self._read(key.data)
         now = self._clock()
+        if self.stopping:
+            # stop_all ends every child that is left, so nothing is started and a stall goes
+            # unjudged: killed here, it would be reported as the stop rather than the stall.
+            return self.events
         for child in list(self.children.values()):
             if child.running and now - child.last_beat > child.stall_seconds:
                 self._kill(child, f"no heartbeat for {now - child.last_beat:.0f}s")
             elif not child.running and child.restart_at is not None and now >= child.restart_at:
                 self._restart(child)
         return self.events
+
+    @property
+    def stopping(self):
+        """Return whether the service is stopping, so a control's exit is no failure.
+
+        Asked where a control's exit is handled, because the loop asks the stop event only
+        between passes. ``systemctl stop`` signals every process in the cgroup at once, so a
+        control commonly exits inside the pass that is already running when the event is
+        set; taken for a death, its clean exit was logged at ERROR with a restart scheduled
+        on every stop, and a pass slowed by an unreachable bridge could restart it.
+
+        Returns:
+            bool: True once the stop event is set or the controls are being stopped
+        """
+        return self._stopped or (self._stop_event is not None and self._stop_event.is_set())
 
     def status(self):
         """Return what is being supervised right now, safe to read from another thread.
@@ -831,6 +853,7 @@ class Supervisor:
             stop (threading.Event): set to end the loop
             poll_seconds (float): how long each pass waits for a pipe to become readable
         """
+        self._stop_event = stop
         self.start_all()
         try:
             while not stop.is_set():
@@ -927,11 +950,26 @@ class Supervisor:
     def _reap(self, child, reason, kind="died") -> None:
         """Record a control's death, make its devices safe, and schedule a restart.
 
+        **While the service is stopping, an exit is the stop, not a death** (:attr:`stopping`):
+        said at INFO, its devices made safe as for any exit, and nothing counted, scheduled
+        or recorded against it.
+
         Args:
             child (Child): the child that has gone
             reason (str): what happened, for the log line
             kind (str): the event kind to record
         """
+        if self.stopping:
+            pid, status = self._release(child)
+            logging.info(
+                "Control %r (pid %s) %s as the service stopped: %s",
+                child.name,
+                pid,
+                f"was killed by signal {-status}" if status < 0 else f"exited {status}",
+                reason,
+            )
+            self.make_safe(child.name)
+            return
         pid, status = self._release(child)
         child.failures += 1
         delay = self._backoff(child.failures)

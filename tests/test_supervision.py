@@ -709,6 +709,62 @@ class TestTheRunAsAWhole:
         invariants.check(invariants.devices_unenergised(bridge, ["far", "porch-heater"]))
 
 
+class TestAControlThatExitsAsTheServiceStops:
+    """``systemctl stop`` signals every process in the cgroup at once, so a control commonly exits
+    inside the supervisor's pass that is already running when its stop event is set. That exit
+    is the stop: no ERROR, nothing counted, no restart, and the devices still made safe."""
+
+    def test_its_exit_is_not_a_death(self, supervisor, bridge, caplog):
+        supervisor.start_all()
+        _wait_for(supervisor, "beat", "conservatory")
+        stop = threading.Event()
+        supervisor._stop_event = stop
+        stop.set()
+        child = supervisor.children["conservatory"]
+        bridge.lights[bridge.id_of("far")]["state"]["on"] = True
+        caplog.set_level(logging.INFO)
+        child.process.send_signal(signal.SIGTERM)
+        deadline = time.monotonic() + 30
+        while child.running and time.monotonic() < deadline:
+            supervisor.poll(timeout=0.2)
+        assert not child.running
+        assert child.failures == 0 and child.restart_at is None
+        assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+        assert any("as the service stopped" in record.getMessage() for record in caplog.records)
+        assert bridge.energised()["far"] is False
+        # Well past any backoff: still not started again.
+        for _ in range(5):
+            supervisor.poll(timeout=0.1)
+        assert not child.running
+
+    def test_a_stop_signalled_to_every_process_at_once_logs_no_error_and_starts_nothing(
+        self, supervisor, bridge, caplog
+    ):
+        """As systemd does it: the stop event set and every control sent SIGTERM together."""
+        caplog.set_level(logging.INFO)
+        stop = threading.Event()
+        thread = threading.Thread(target=supervisor.run, args=(stop,), daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not (
+            supervisor.children and all(child.running for child in supervisor.children.values())
+        ):
+            time.sleep(0.1)
+        time.sleep(1.0)
+        started = []
+        real_start = supervisor.start
+        supervisor.start = lambda name: started.append(name) or real_start(name)
+        pids = [child.process.pid for child in supervisor.children.values()]
+        stop.set()
+        for pid in pids:
+            os.kill(pid, signal.SIGTERM)
+        thread.join(timeout=60)
+        assert not thread.is_alive()
+        assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+        assert started == []
+        invariants.check(invariants.devices_unenergised(bridge, ["far", "porch-heater"]))
+
+
 class TestTheBackoffItself:
     def test_it_grows_and_never_collapses(self):
         """Measured against the real backoff rather than the fast one the scenarios inject,
@@ -777,6 +833,41 @@ class TestTheRestartDecisionItself:
         clock.now += 10
         supervisor.poll(timeout=0)
         assert started == ["conservatory"]
+
+    def test_nothing_is_restarted_once_the_service_is_stopping(self, state_directory, monkeypatch):
+        """A control whose exit was taken for a death just before the stop event was set has a
+        restart due; once the event is set it is not started, however long the pass took."""
+        clock = self._Clock()
+        supervisor = self._supervisor(state_directory, clock)
+        supervisor.children["conservatory"].restart_at = clock.now + 10
+        started = []
+        monkeypatch.setattr(supervisor, "start", lambda name: started.append(name))
+        stop = threading.Event()
+        supervisor._stop_event = stop
+        stop.set()
+        clock.now += 60
+        supervisor.poll(timeout=0)
+        assert started == []
+
+    def test_a_stall_is_not_judged_once_the_service_is_stopping(self, state_directory, monkeypatch):
+        """The stop ends every control that is left; killed here, a stall would be reported as
+        the stop."""
+        clock = self._Clock()
+        supervisor = self._supervisor(state_directory, clock)
+        child = supervisor.children["conservatory"]
+        child.process = SimpleNamespace()
+        child.last_beat = clock.now - 10 * child.stall_seconds
+        killed = []
+        monkeypatch.setattr(supervisor, "_kill", lambda stalled, reason: killed.append(stalled.name))
+        stop = threading.Event()
+        supervisor._stop_event = stop
+        stop.set()
+        supervisor.poll(timeout=0)
+        assert killed == []
+        stop.clear()
+        supervisor.poll(timeout=0)
+        assert killed == ["conservatory"], "the same stall is judged while the service runs"
+        child.process = None
 
     def test_a_control_that_will_not_start_does_not_take_the_others_down(self, state_directory, monkeypatch):
         """One control that cannot be started is one control's problem. Letting the failure
