@@ -2072,5 +2072,7 @@ in, by `save_control` and by `set_control_enabled` alike: the stored file then d
 was sent, its meaning does not, and the result's `warnings` lists each key that was moved. The
 keys are written in the order this guide describes them in. Nothing is lost by the rewrite:
 `save_control` already takes the document as parsed data and writes it back out, so a document
-saved over MCP never kept its comments.
+saved over MCP never kept its comments. Nor does one enabled or disabled with
+`set_control_enabled`, which rewrites the whole file to change that one key: a hand-written
+document loses its comments the first time it is switched over MCP.
 
