@@ -379,8 +379,8 @@ STARTING_OUTPUT_NOTES = [
     f"a hold longer than {RESUMABLE_HOLD_MINUTES:g} minutes such as the active period closing. A "
     "stored integral that passes its tests is always used instead",
     "a control with a `plan` runs its PID only on a cycle the plan cannot be made, and then starts it "
-    "from the level the plan last commanded where that was the cycle before; starting_output applies "
-    "there only where the PID starts with no plan to take over from",
+    f"from the level the plan last commanded where that was within {RESUMABLE_HOLD_MINUTES:g} minutes; "
+    "starting_output applies there only where the PID starts with no plan to take over from",
     "on the ladder's level scale, and clamped to the ladder after any max_level cap",
     "the value to aim for is the integral `i` once `input` has sat on `setpoint` long enough to "
     "settle: that is the output needed to hold it. Read `i` from the control's history with "

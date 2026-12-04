@@ -1184,7 +1184,7 @@ judged only on whether the model and the plant are the same - see
 [When the model is off](#when-the-model-is-off).
 
 The file is written whenever a device actually changes, and once per cycle for the loop
-half. Deleting it costs nothing but the memory; the control rebuilds both. A damaged file
+half. Deleting it costs nothing but the memory; the control rebuilds each half. A damaged file
 costs no more than that: an entry the control cannot use is dropped on its own, and a key it
 does not write, or a half that is not the shape it writes, is ignored with a warning in the
 log.
@@ -1196,12 +1196,13 @@ the difference between a single flaky reading, which must not cost the control w
 and the end of an active period, after which the integral from the last window says nothing
 about this one.
 
-`get_control_state` over MCP reports all of it - the integral, its age, whether it still
-matches the document, what the integral started from (`started_from`: `resumed`, `plan`,
-`starting_output` or `zero`, with `starting_integral`), what each device was last commanded to,
-and which devices are currently held by their `min_transition_seconds`. That is the tool to
-reach for when an output moves against its input, because the integral is the usual explanation
-and is invisible from the device side.  Where `controls.db` is set it also names where the
+`get_control_state` over MCP reports the loop and device halves - the integral, its age,
+whether it still matches the document, what the integral started from (`started_from`:
+`resumed`, `plan`, `starting_output` or `zero`, with `starting_integral`), what each device was
+last commanded to, and which devices are currently held by their `min_transition_seconds`. That
+is the tool to reach for when an output moves against its input, because the integral is the
+usual explanation and is invisible from the device side.  The bias half is not reported there;
+each planned cycle records it as `model_bias`.  Where `controls.db` is set it also names where the
 control's cycles are recorded, as a `source` and `instance` for `query_history`, so a caller
 tuning the gains can read the loop over time rather than only as it stands, and names
 `get_control_devices` for each device's share and `fit_control_model` for a model of the plant;

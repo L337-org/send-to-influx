@@ -446,7 +446,8 @@ this is how it is wired and what must not change.
   inputs can make the same field; every such name is an identifier, because a rule or the model
   reads it. **Only the steps on the plan's fixed boundaries are written**, so the one-cycle
   steps, whose starts move every cycle, add nothing. The `control` point carries `planned`,
-  `rule_setpoint`, `estimate`, `backoff` and `prediction_error`, from the plan fields
+  `rule_setpoint`, `model_bias`, `estimate`, `backoff`, `planning_share` and
+  `prediction_error`, from the plan fields
   `ControlProcess._plan()` returns; the setpoint the plan set is `setpoint`.
 
 ## The plant model (`toinflux/plant_model.py`)
