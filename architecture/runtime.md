@@ -533,49 +533,22 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   excursion is how far its end reading lies outside the limits, times its hours. No single
   weight between an excursion and a price suits every plant and tariff, and one small enough to
   let cost matter is large enough for some price to buy an excursion.
-- **Where the limits can be kept, the cost still to come is worked out exactly** (`_CostToGo`,
-  `_costs_to_go()`). The model is affine in the reading with a slope that depends on neither
-  the outputs nor the inputs, and a cost that does not read the reading is a constant per
-  option, so the least cost from a reading is `slope * reading` plus a piecewise constant, kept
-  as sorted pieces over intervals and worked backward option by option (`_option_back()`), the
-  least taken across options (`_lowest()`). A reading in no piece cannot keep the limits, so the
-  pieces' domain is the keepable set. The forward pass steps the model exactly from the reading
-  and takes the cheapest option that keeps every limit and lands in a piece.
-  `TestAgainstEveryPossiblePlan` holds it equal to exhaustive search under the same objective.
-  **Rejected: a finer grid.** The 121-point grid's interpolation error is about one step's
-  cost, which swamps a one-cycle decision; 481 points removed it on the cases tried at about
-  3.7 s a conservatory plan, and is still an approximation.
-- **Each boundary's pieces are cut to the readings the plant can reach by then** (`_reach()`,
-  from `_envelope()`: the model is affine, so each option's extremes are at the range's ends).
-  Every step back stretches the pieces outward, and uncut, a day's horizon grew thousands of
-  pieces of which a few hundred were reachable. `MAX_PIECES` bounds them.
-- **The horizon's end is valued** (`_terminal()`): at what the cheapest option would charge to
-  put a unit of reading back at the limit the devices push against, at the last step's price,
-  where the free options cannot hold that limit; otherwise at nothing. Without it a plan lets the
-  reading sag over its last steps, which saves cycles that the next plan then pays for.
-- **Ties go to the plan that ends the horizon furthest the way the devices push** (`_ahead_of()`):
-  costs within a horizon tie exactly more often than not, whichever of two equally priced heaters
-  runs, and the difference shows only beyond it. Each piece carries where the plan from it ends.
-- **Limits are kept at the end of every dwell** (`Option.dwells`, `_back_through()`): a one-cycle
-  mix runs its lower rung first, and the reading can cross a floor before the upper one brings it
-  back by the cycle's end.
-- **Across the leading one-cycle steps the plan carries what is committed** (`Commitment`,
-  `_Commitments`): the rung in force and, for each device whose minimum is longer than a cycle,
-  the cycles it must still hold. A move that would switch a held device is not offered, and a
-  switch commits the device for its minimum. Later steps are planned without it, being planned
-  again before they run.
-- **The grid stays for what is not a piecewise constant** (`_grid_plan()`): a plan that cannot
-  keep its limits from the reading now, scored by how far outside them it goes, and a cost that
-  reads the controlled reading. That is the planner before the exact cost, with its accepted
-  error of about one step's price, and it knows the devices' minimums only through the first
-  step's options. **Whether the limits can be kept is still worked out exactly there**
-  (`_keepable()`), so the grid's blur never makes a plan that holds look like one that misses.
-- **The target compares cost within the horizon only**: a second pass of `_costs_to_go()`
-  without the end's value, run only where the end has one, since with it every unit of reading
-  counts and no lower reading would ever give up nothing.
-- **The options are whatever the caller offers**: the lookahead offers each rung and mixes of two
-  neighbouring rungs, at `lookahead.CYCLE_MIX_SHARES` over a step one cycle long, with their
-  dwells, and at `lookahead.MIX_SHARES` beyond. The planner knows no ladder.
+- **Where the limits can be kept, the cost still to come is exact** (`_CostToGo`): the model's
+  slope depends on no output or input, so it is `slope * reading` plus a piecewise constant over
+  intervals, cut to the readings reachable at each boundary (`_reach()`, else thousands of
+  pieces). `TestAgainstEveryPossiblePlan` holds it to exhaustive search. **Rejected: a finer
+  grid**, still an approximation, and slow.
+- **The horizon's end is valued** (`_terminal()`) at what the cheapest option would charge to put
+  a unit of reading back, else a plan lets the reading sag over its last steps. **Ties go to the
+  plan ending furthest the devices' way** (`_ahead_of()`), which picks the more effective device.
+- **Limits hold at every dwell's end** (`Option.dwells`): a one-cycle mix runs its lower rung first.
+- **Across the leading one-cycle steps the plan carries what is committed** (`Commitment`), keyed
+  by the long-minimum devices' states and locks, not the rung, which multiplied the states past
+  the planning allowance.
+- **The grid remains for what is not piecewise constant** (`_grid_plan()`): a reading the limits
+  cannot be kept from, and a cost that reads the reading.
+- **The target compares cost within the horizon only**, a second pass without the end's value.
+- **The options are whatever the caller offers**; the planner knows no ladder.
 - **A step's options and price may depend on the reading at its start** (`Step.allowed`,
   `Step.pricing`), for a gate, cap or cost that reads the controlled reading. The exact limit
   check then opens each option only from the readings where it is allowed, found by `_where()`:
@@ -587,9 +560,8 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   planning output it will never be allowed to deliver.
 - **No plan rather than part of one.** `make_plan()` raises `PlanningError` on no steps, a step
   with no options, a model term no step gives a value, a price, limit or predicted reading that is
-  not finite (checked one by one, because `min` and `max` pass over a nan), a set of readings that
-  can keep the limits broken into more than `MAX_INTERVALS` pieces or a cost still to come into
-  more than `MAX_PIECES`, or a deadline passed. A plan
+  not finite (checked one by one, because `min` and `max` pass over a nan), more than
+  `MAX_INTERVALS` or `MAX_PIECES` pieces, or a deadline passed. A plan
   cut short scores its last steps as though nothing followed, so it is a different and worse
   answer, not a cheaper version of the right one; a caller should fall back on something that
   needs no plan.
@@ -677,16 +649,10 @@ parses only the plan's own three rule slots, which
   `rule_setpoint`. **Rejected:** leaving `max_level` out of the plan as a guard in the present. A
   rule reading the controlled reading does have a value ahead, the predicted reading, and a plan
   that ignored the cap could not plan around one on grid carbon.
-- **The steps run a cycle each from now to the first boundary at least a whole step away**, then
-  on fixed boundaries, multiples of the step length since the epoch (`Lookahead._starts()`). A
-  choice in a one-cycle step is committed for as long as it really is; a first step of up to a
-  whole step committed the plan, in its own scoring, for far longer than it ran, and on a plant
-  that moves within a step it supplied more than it needed. Only the steps on boundaries are
-  recorded (`ControlRecord.write_plan()`), so each cycle's plan overwrites the last at the same
-  timestamps rather than adding a plan's worth of points every cycle.
-- **What is committed now is handed to the planner** (`Lookahead._commitment()`): the rung the
-  devices' states match, and, for each switched device whose `min_transition_seconds` is longer
-  than a cycle, the whole cycles a switch commits it to and the cycles it must still hold now.
+- **The steps run a cycle each up to the first boundary at least a whole step away**, then on
+  fixed boundaries (`Lookahead._starts()`), so what runs now is committed only for as long as it
+  runs. Only steps on boundaries are recorded, so each cycle's plan overwrites the last's.
+  `Lookahead._commitment()` hands the planner what each long-minimum device must still hold.
 - **An input naming a forecast field reads the base field's forecasts that lead time past each
   step**: what it will read when the step arrives. Its series therefore reaches that much less
   far, and the horizon accounts for it.
@@ -739,31 +705,19 @@ to. This is what must not change and why.
   integral, which is two controllers making one decision. **Rejected: feed-forward plus a PID
   trim** (demand = plan level + PID), which brings back a setpoint anchored to the reading now
   and two loops reacting to one error.
-- **The plan starts from the reading filtered by the model** (`plant_model.StateEstimate`,
-  `ControlProcess._filter()`): last cycle's estimate stepped through the corrected model, moved
-  toward this cycle's reading by the steady-state Kalman gain for `model_noise` and a disturbance
-  of `DISTURBANCE_SHARE` of it. Without `model_noise` the gain is one and the estimate is the
-  reading. The limits are moved in by `StateEstimate.backoff()`: `BACKOFF_DEVIATIONS` standard
-  deviations of where the reading will be a cycle on, and the mean prediction error over the last
-  `UNABSORBED_CYCLES` where it is the unsafe way, what the bias has not yet absorbed. Recorded as
-  `estimate` and `backoff`. The filter's prediction and that mean are stored with the bias, so a
-  restart keeps both. **Rejected: learning the noise at run time.** The error correlations it
-  rests on carry a sampling error as large as the effect over a night of a slow plant's cycles,
-  so the fit measures it over weeks (`plant_model._sensor_noise()`, lag one less lag two, which
-  cancels a slow disturbance) and stores it with the model. **Rejected: backing off by the
-  filter's uncertainty alone**, which cost 3% to 11% on simulated nights and left the misses early
-  in a night with a wrong model, which is what the unabsorbed error covers.
+- **The plan starts from the reading filtered by `model_noise`** (`plant_model.StateEstimate`, a
+  steady-state Kalman filter; the reading itself without it), and its limits move in by
+  `StateEstimate.backoff()`. Both are stored with the bias across a restart. **Rejected: learning
+  the noise at run time**: a night of a slow plant's cycles is too few, so the fit measures it.
 - **Integral action comes from a bias estimate**, not a PID: offset-free model predictive
-  control. Each cycle's miss - the reading minus the filtered estimate stepped through the
-  corrected model, which is `prediction_error` where there is no `model_noise` - is turned into
-  the constant rate that would have explained it (`plant_model.rate_offset()`, the inverse of what a change to `model_constant`
+  control. Each cycle's miss against the filtered prediction is turned into the constant rate
+  that would have explained it (`plant_model.rate_offset()`, the inverse of what a change to `model_constant`
   does to `PlantModel.step()`), and folded into `plant_model.BiasEstimate` with a weight of the
   cycle's share of the time constant. The process plans and predicts with the model corrected by
   it (`_planning_model()`), so what it integrates is what is still unexplained and it settles
   where the corrected model predicts the plant. Learned wherever there is an error to learn from,
-  planned cycle or not. **From the filtered miss, not the raw error**: a filter that leans on the
-  model trusts a wrong one for as long as the bias takes to learn, and learning from the raw error
-  left a simulated noisy night two hours under its floor. The time constant is `plan.bias_hours`, else the model's own,
+  planned cycle or not. **From the filtered miss, not the raw error**, or a filter that leans on the
+  model trusts a wrong one until the bias learns. The time constant is `plan.bias_hours`, else the model's own,
   `1 / |model_self|` (`bias_hours()`), so a fast plant corrects in minutes and a slow one over
   hours with nothing set; one hour where the model has no time constant. Bounded by what every
   device at full output could move the reading by (`bias_bound()`), not by `model_constant`,
@@ -792,10 +746,9 @@ to. This is what must not change and why.
   `staging.minimum_transition()` of the switched devices changing between its rungs - the rule
   `plan_window()` collapses it by - and the first step offers only rungs that leave each device
   still inside its minimum where it is (`Lookahead._leaves()`, from the same `frozen` and states
-  the window is planned from), all rungs where none does, as `reachable_ladder()` returns. Across
-  the one-cycle steps the planner also knows how long each held device must still hold, from
-  `remaining`, the minimum less `TransitionLog.elapsed()`. Without these, the plan chose levels
-  the window then refused, and planned the rest of the night from a level that never ran.
+  the window is planned from), all rungs where none does, as `reachable_ladder()` returns.
+  Without this, the plan chose levels the window then refused, and planned the rest of the night
+  from a level that never ran.
 - **The PID takes over from the plan's last level.** `follow()` holds the PID at the level it
   commanded, its `_held` stamped now and marked as the plan's, so the next `resume()` hands that
   level back as the integral where the plan stopped recently (`started_from` `plan`, said once
