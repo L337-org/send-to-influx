@@ -303,7 +303,9 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Run pytest
-        run: pytest -v -n auto
+        # Without the closed-loop nights, which took three and a half minutes here and test what
+        # the planner decides rather than whether the package runs on arm64; pytest-run runs them.
+        run: pytest -v -n auto --ignore=tests/test_closed_loop.py
 
       - name: Ensure rsyslog and logrotate are present
         # Recommends:, not Depends: (see build-deb.sh) - typically present on
