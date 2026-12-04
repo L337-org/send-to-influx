@@ -7,8 +7,8 @@ permissions:
 # chosen faults - is caught before it merges rather than the morning after. Main gets a long one
 # nightly, because some interactions only turn up after thousands of ticks. Any seed that has
 # *failed* also runs with the ordinary suite, so a finding is never waiting on this job again.
-# The planned controls' simulated nights (tests/test_closed_loop.py) follow the same split: two
-# hours in the ordinary suite, six here nightly.
+# The planned controls' simulated nights (tests/test_closed_loop.py) follow the same split: short
+# in the ordinary suite, six hours here nightly.
 on:
   pull_request:
   schedule:
@@ -79,7 +79,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: [ubuntu-latest]
     name: Six-hour closed-loop nights
-    # About two minutes on four workers; the ceiling is for a run that wedges.
+    # The ceiling is for a run that wedges.
     timeout-minutes: 30
     steps:
       - name: Check out source repository

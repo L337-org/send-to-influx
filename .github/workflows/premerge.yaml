@@ -83,7 +83,7 @@ jobs:
       - name: Run pytest with coverage
         # `-n auto` is one worker per core. pytest-cov combines the workers' data, so the
         # report is the same one a serial run produces. The closed-loop nights run in the next
-        # step instead: under coverage's tracer they tripled this step on 3.10-3.12.
+        # step instead: coverage's tracer slows the planner's tight loops many times over.
         run: pytest -v -n auto --cov=toinflux --cov=sendtoinflux --cov-report=term-missing --ignore=tests/test_closed_loop.py
 
       - name: Run the planned controls' closed-loop nights
@@ -303,8 +303,9 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Run pytest
-        # Without the closed-loop nights, which took three and a half minutes here and test what
-        # the planner decides rather than whether the package runs on arm64; pytest-run runs them.
+        # Without the closed-loop nights, the suite's slowest tests by far on this runner, which
+        # test what the planner decides rather than whether the package runs on arm64;
+        # pytest-run runs them.
         run: pytest -v -n auto --ignore=tests/test_closed_loop.py
 
       - name: Ensure rsyslog and logrotate are present

@@ -36,9 +36,9 @@ NIGHT = datetime.datetime(2026, 12, 2, 23, 30, tzinfo=datetime.timezone.utc)
 #: How far below a floor, or above a ceiling, counts as missing it, beyond the plan's own grid.
 MARGIN = 0.1
 
-#: How long the conservatory's and the store's nights run, in hours. Two on every run, which keeps
-#: the suite to a few minutes; the nightly 'Chaos run' workflow sets ``CLOSED_LOOP_HOURS`` to six,
-#: long enough for a bias to settle and a whole night's economics to show.
+#: How long the conservatory's and the store's nights run, in hours: short by default, so the suite
+#: stays quick, and longer where ``CLOSED_LOOP_HOURS`` says, as the nightly 'Chaos run' workflow
+#: does, for a bias to settle and a whole night's economics to show.
 NIGHT_HOURS = float(os.environ.get("CLOSED_LOOP_HOURS", "2"))
 #: The minute of the day the night ends, from its 23:30 start.
 NIGHT_ENDS = round(23 * 60 + 30 + NIGHT_HOURS * 60) % (24 * 60)
@@ -47,8 +47,9 @@ NIGHT_ENDS = round(23 * 60 + 30 + NIGHT_HOURS * 60) % (24 * 60)
 #: The least each night below could draw, in device-hours, keeping its limit throughout: worked
 #: out by dynamic programming over every cycle, every rung and split of a cycle between two in
 #: twentieths, and every device's minimum, with the model known exactly and the reading on a grid
-#: of 2001 points on the safe side of the limit, so a bound the true least is at or below.
-LEAST = {"conservatory from 9": {2.0: 1.021, 6.0: 4.562}[NIGHT_HOURS], "small room from 19": 1.336}
+#: of 2001 points on the safe side of the limit, so a bound the true least is at or below. Worked
+#: out for the conservatory's nights of two and six hours only; None for any other length.
+LEAST = {"conservatory from 9": {2.0: 1.021, 6.0: 4.562}.get(NIGHT_HOURS), "small room from 19": 1.336}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -432,6 +433,8 @@ class TestAColdNight:
         assert rule.missed_hours == 0.0
         assert sum(result.on_hours.values()) < sum(rule.on_hours.values())
         # And within a percent of the least any plan could draw on this night.
+        if LEAST["conservatory from 9"] is None:
+            pytest.skip(f"no least is worked out for a {NIGHT_HOURS:g}-hour night; CLOSED_LOOP_HOURS of 2 or 6 has one")
         assert sum(result.on_hours.values()) <= LEAST["conservatory from 9"] * 1.01
 
     def test_from_the_floor_it_draws_little_more_than_holding_it_needs(self, night):
@@ -460,11 +463,14 @@ class TestAColdNight:
 
     def test_noise_the_model_knows_of_is_filtered_and_the_floor_still_kept(self, night):
         """Up to 0.15 either way, evenly, which is a variance of 0.0075: filtered by it, the plan
-        no longer takes a high reading for the room, and backs off by what remains uncertain."""
+        no longer takes a high reading for the room, and backs off by what remains uncertain. The
+        room itself then stays within 0.03 of the floor, where the same night planned on the raw
+        reading, as the test above runs it, goes 0.06 to 0.08 below."""
         plant = room()
         plant.document["parameters"]["model_noise"] = 0.15**2 / 3
         result = night(plant, 9.0, noise=0.15)
         assert result.missed_hours == 0.0
+        assert min(result.readings) > plant.bound - 0.03
 
     def test_heat_is_bought_while_it_is_cheap(self, night):
         """Cheap for the first half of the night, six times dearer after. Against the same night
@@ -511,8 +517,7 @@ class TestOtherPlants:
         assert result.missed_hours <= 0.1
         assert_no_switch_too_soon(plant, result)
         if share == 0.0:
-            # Within three percent of the least any plan could draw: whole steps of five minutes
-            # cost it fifteen.
+            # Within three percent of the least any plan could draw.
             assert sum(result.on_hours.values()) <= LEAST["small room from 19"] * 1.03
 
     @pytest.mark.parametrize("leak", [0.0, 1.0], ids=["model-right", "door-seal-leaking"])

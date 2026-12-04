@@ -339,7 +339,7 @@ from then on.
 
 The nightly run also simulates the planned controls' nights in `tests/test_closed_loop.py` at six
 hours, long enough for a learned bias to settle and a tariff's whole night to show; the ordinary
-suite runs them at two to stay quick. To run the long ones locally:
+suite runs them shorter to stay quick. To run the long ones locally:
 
 ```bash
 CLOSED_LOOP_HOURS=6 .venv/bin/pytest tests/test_closed_loop.py -n auto
