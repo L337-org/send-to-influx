@@ -531,8 +531,15 @@ class Lookahead:
         moment = datetime.datetime.fromtimestamp(start, datetime.timezone.utc)
         when = _rfc3339(start)
         try:
-            lower = None if self.lower is None else self.lower.evaluate(values) + backoff
-            upper = None if self.upper is None else self.upper.evaluate(values) - backoff
+            lower = None if self.lower is None else self.lower.evaluate(values)
+            upper = None if self.upper is None else self.upper.evaluate(values)
+            if lower is not None and upper is not None:
+                # No further than they meet: crossed, every reading between them would be equally
+                # far outside both, and the cheapest would lie beyond the limit the devices push
+                # away from.
+                backoff = min(backoff, max(0.0, (upper - lower) / 2))
+            lower = None if lower is None else lower + backoff
+            upper = None if upper is None else upper - backoff
             # Without a cost every plan that keeps the limits would tie at zero, and the first
             # option tried, the lowest whole rung that suffices, would win even where a mix below
             # it would do: a price of one makes the cheapest plan the one that draws least.

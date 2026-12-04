@@ -48,8 +48,8 @@ and keeps its limits where its model is somewhat off. A Grafana panel or stored 
 
 **What to do:** point any panel on `predicted` at `control_plan`'s `reading`, and add
 `model_bias` to a panel for the model's fit. Refit the model with `fit_control_model` and save
-its `model_noise` too, so a noisy sensor is filtered. A planned control's gains tune only its fallback, so
-retuning them is rarely needed.
+its `model_noise` too, so a noisy sensor is filtered. A planned control's gains tune only its
+fallback, so retuning them is rarely needed.
 
 ## 6.3 to 7.0
 

@@ -1026,9 +1026,8 @@ class Commitment:
 #: costs summed along different paths. Ties are then broken by where the horizon ends.
 COST_TOLERANCE = 1e-9
 
-#: The most pieces one step's cost still to come may break into before planning gives up. Cut to
-#: the readings the plant can reach, a day of quarter hours over four rungs and their mixes stays
-#: in the low hundreds; far beyond it something is wrong, and a plan that ran on would run late.
+#: The most pieces one step's cost still to come may break into before planning gives up: far
+#: beyond what the reachable readings need, something is wrong, and a plan that ran on would run late.
 MAX_PIECES = 5000
 
 
@@ -1253,8 +1252,7 @@ def _reach(pieces, bounds):
     """Return pieces cut to the readings the plant can be at by a boundary.
 
     No plan is ever made from anywhere else, and each step back stretches the pieces further
-    out, so uncut most of them would describe readings that cannot happen: a day's horizon
-    grows thousands where a few hundred are reachable.
+    out, so uncut most of them would describe readings that cannot happen.
 
     Args:
         pieces (list): sorted disjoint pieces

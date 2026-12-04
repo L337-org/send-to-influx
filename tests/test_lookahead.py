@@ -308,6 +308,16 @@ class TestWhatTheDevicesAreCommittedTo:
         assert outlook.plan.steps[1].step.price == 20 * 60 + 12
         assert outlook.sources[1]["outside"] == FROM_READING
 
+    def test_a_backoff_wider_than_half_a_band_meets_in_the_middle_rather_than_crossing(self):
+        """Crossed, the limits would leave every reading between them equally far outside both,
+        and the cheapest would be below the floor."""
+        document = heating(plan={"lower": "floor", "upper": "floor + 0.2", "cost": "1"})
+        outlook = Lookahead(document).outlook(
+            8.1, {**BINDINGS, "inside": 8.1}, NOW, outside_forecast(value=5.0), backoff=0.3
+        )
+        assert {(planned.step.lower, planned.step.upper) for planned in outlook.plan.steps} == {(8.1, 8.1)}
+        assert min(planned.reading for planned in outlook.plan.steps) > 8.0
+
     def test_the_backoff_moves_the_limits_in(self):
         document = heating(plan={"lower": "floor", "upper": "floor + 4"})
         outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast(), backoff=0.3)
