@@ -2,9 +2,8 @@
 # Developer convenience wrapper around packaging/deb/build-deb.sh: builds the
 # .deb into the (gitignored) dist/ directory for local/manual testing.
 #
-# Dev use only - CI (premerge.yaml's deb-build/arm64-test jobs and
-# release.yaml) invokes packaging/deb/build-deb.sh directly and must keep
-# doing so; nothing here may become load-bearing for an automated build.
+# Dev use only - CI (premerge.yaml and release.yaml) invokes
+# packaging/deb/build-deb.sh directly and must keep doing so; nothing here may become load-bearing for an automated build.
 #
 # Builds are version-stamped so an installed dev build is never mistaken for
 # the release: 4.4 becomes 4.4~dev<UTC timestamp>.g<short sha> (plus .dirty if
@@ -25,7 +24,7 @@
 #
 # Environment:
 #   BUILD_IMAGE       container image (default: debian:12, the oldest
-#                     supported target, as in CI's bookworm-verify job)
+#                     supported target)
 #   CONTAINER_ENGINE  docker or podman (default: whichever is found)
 set -euo pipefail
 
