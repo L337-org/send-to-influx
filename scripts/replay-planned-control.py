@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+r"""Replay a planned control's estimator and planner offline, against its records or a simulated plant.
+
+A diagnostic tool, run by hand from a source checkout. It drives the package's own
+``Lookahead``, ``BiasEstimate`` and ``StateEstimate`` - not a reimplementation of them - so
+what it shows is what the running control would have decided from the same numbers.
+
+  fetch      Save a control's records from InfluxDB's ``control`` measurement to a file.
+  estimator  Replay the bias and state estimate over recorded cycles, beside what was recorded.
+  plans      Replay the plan recorded cycles made, from their recorded estimate, bias and
+             backoff, and print each one's choice and the shortfall and cost behind it.
+  simulate   Run a night closed-loop against a simulated room that differs from the model by a
+             constant offset, responds late, and reads with noise.
+
+The control document is a JSON file: ``get_control``'s answer, or the document by itself.
+
+Inputs other than the controlled one and the clock are held at fixed values (``--input
+name=value``), so a replay does not reproduce a night whose weather moved much. The clock is
+read as the control reads it.
+
+How this differs from the running control, so a result is read for what it is:
+
+  * ``Lookahead.horizon`` and ``Lookahead._future_bindings`` are overridden in a subclass to
+    use the fixed inputs and ``plan.horizon_hours`` rather than stored forecasts. A change to
+    either method's signature breaks this script, not the service.
+  * ``simulate`` runs one cycle as: filter the reading, plan, apply the first step's option
+    for the whole cycle. A mix is applied as the output it averages to, not time-shared within
+    the cycle, and devices' minimum transitions are not enforced. ``tests/test_closed_loop.py``
+    runs the real ``ControlProcess`` against a simulated plant and is the authority on what
+    the control does; this is for asking what-if questions quickly.
+  * ``--limits-only-while-acting`` is a hypothetical planner change, not a setting: limits are
+    dropped on steps where the control may not act.
+
+It reads no configuration and no credentials of its own: ``fetch`` asks for the InfluxDB
+credential at a prompt.
+
+  replay-planned-control.py fetch --url http://influx:8086 --database pid_db \\
+      --control conservatory_heating --from 2026-12-04T23:00:00Z --to 2026-12-05T07:00:00Z \\
+      --output night.json
+  replay-planned-control.py estimator doc.json night.json --input outside=10.2
+  replay-planned-control.py plans doc.json night.json --input outside=10.2 --input dew=9 \\
+      --input dew_forecast_8h=9 --input cloud_forecast_8h=100 --input car_charging=0 --at 02:01
+  replay-planned-control.py simulate doc.json --start 2026-12-04T23:30:00Z --offset -0.8 \\
+      --delay 12 --sensor-sd 0.15 --input outside=10.2 ...
+"""
+
+__author__ = "Gavin Lucas"
+__copyright__ = "Copyright (C) 2026 Gavin Lucas"
+__license__ = "MIT"
+
+import argparse
+import base64
+import dataclasses
+import datetime
+import getpass
+import json
+import os
+import random
+import sys
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
+
+from toinflux.controls import is_clock_input, parameter_devices, rule_constants, section  # noqa: E402
+from toinflux.lookahead import Lookahead  # noqa: E402
+from toinflux.planner import drift_of  # noqa: E402
+from toinflux.plant_model import BiasEstimate, StateEstimate, bias_bound, bias_hours  # noqa: E402
+from toinflux.schedule import clock_reading  # noqa: E402
+
+#: How long the InfluxDB query may take, in seconds.
+QUERY_TIMEOUT = 60
+
+
+class Replay(Lookahead):
+    """A Lookahead that plans with fixed inputs and the document's horizon, not stored forecasts."""
+
+    def __init__(self, document, fixed, limits_only_while_acting=False):
+        """Read the document, and keep the values to plan with.
+
+        Args:
+            document (dict): the control document
+            fixed (dict): input name -> the value it holds throughout
+            limits_only_while_acting (bool): drop limits on steps where the control may not act
+        """
+        super().__init__(document)
+        self.fixed = fixed
+        self.limits_only_while_acting = limits_only_while_acting
+        if self.model is None:
+            sys.exit(f"the document's model cannot be used: {self.model_problem}")
+        if self.horizon_seconds is None:
+            sys.exit("the document has no plan.horizon_hours, which a replay needs in place of stored forecasts")
+
+    def values_at(self, moment):
+        """Return the bindings at a moment: the rule constants, the fixed inputs and the clock.
+
+        Args:
+            moment (float): unix seconds
+
+        Returns:
+            dict: name -> value
+        """
+        values = rule_constants(self.document)
+        values.update(self.fixed)
+        for name, spec in self.inputs.items():
+            if is_clock_input(spec):
+                values[name] = clock_reading(spec.get("field"), moment, self.zone)
+        missing = sorted(name for name in self.reads if name not in values and name != self.controlled)
+        if missing:
+            sys.exit(f"the plan reads {missing!r}: give each a value with --input name=value")
+        return values
+
+    def horizon(self, forecasts, now):
+        """Return the end of the document's horizon, which a replay plans to in place of forecasts.
+
+        Args:
+            forecasts (dict): unused: a replay has none
+            now (float): unix seconds
+
+        Returns:
+            float: unix seconds
+        """
+        return now + self.horizon_seconds
+
+    def _future_bindings(self, start, forecasts):
+        return self.values_at(start), {name: "replay" for name in self.fixed}
+
+    def _step(self, start, seconds, values, backoff=0.0):
+        step = super()._step(start, seconds, values, backoff)
+        if self.limits_only_while_acting and step.options and all(o.rung is None for o in step.options):
+            step = dataclasses.replace(step, lower=None, upper=None, limits=(None, None))
+        return step
+
+    def plan(self, estimate, now, model, backoff, states):
+        """Return the plan a cycle would make.
+
+        Args:
+            estimate (float): the filtered reading
+            now (float): unix seconds, the start of the cycle
+            model (PlantModel): the model with the bias applied
+            backoff (float): how far the limits are moved in
+            states (dict): device name -> whether it is on as the cycle starts
+
+        Returns:
+            Plan: the plan
+        """
+        bindings = self.values_at(now)
+        bindings[self.controlled] = estimate
+        return self.outlook(estimate, bindings, now, {}, model=model, backoff=backoff, states=states).plan
+
+    def outputs(self, rung):
+        """Return the outputs the model takes for a rung, a mix averaged, None for the end state.
+
+        Args:
+            rung (float or None): a ladder position, fractional for a mix
+
+        Returns:
+            dict: device name -> output
+        """
+        if rung is None:
+            return {name: 0.0 for name in self.model.devices}
+        position = int(rung)
+        lower = _stage_outputs(self.ladder[position])
+        if rung == position:
+            return lower
+        upper = _stage_outputs(self.ladder[position + 1])
+        share = rung - position
+        return {name: lower[name] * (1 - share) + upper[name] * share for name in lower}
+
+    def rung_of_level(self, level):
+        """Return the ladder position a recorded delivered level ran.
+
+        Args:
+            level (float): the level
+
+        Returns:
+            int: the position whose stage is at that level, or the nearest below
+        """
+        positions = [i for i, stage in enumerate(self.ladder) if stage.level <= level]
+        return positions[-1] if positions else 0
+
+    def states(self, rung):
+        """Return which devices a rung has on, for the planner's commitments.
+
+        Args:
+            rung (float or None): a ladder position
+
+        Returns:
+            dict: device name -> bool
+        """
+        return {name: output > 0 for name, output in self.outputs(rung).items()}
+
+    def estimators(self):
+        """Return a fresh bias and state estimate, as the control builds them.
+
+        Returns:
+            tuple: (BiasEstimate, StateEstimate or None)
+        """
+        stages = section(self.document, "output").get("stages") or []
+        bias = BiasEstimate(
+            hours=bias_hours(self.model, self.bias_hours),
+            bound=bias_bound(self.model, stages, parameter_devices(self.devices)),
+        )
+        return bias, (StateEstimate(noise=self.model.noise) if self.model.noise else None)
+
+
+def _stage_outputs(stage):
+    return {
+        name: (float(state) if not isinstance(state, bool) else (1.0 if state else 0.0))
+        for name, state in stage.states.items()
+    }
+
+
+def _clock(moment):
+    return datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).strftime("%H:%M")
+
+
+def _unix(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+
+def _document(path):
+    with open(path, encoding="utf-8") as handle:
+        loaded = json.load(handle)
+    return loaded.get("document", loaded)
+
+
+def _records(path):
+    """Return the recorded cycles that planned, oldest first.
+
+    Args:
+        path (str): the file fetch saved
+
+    Returns:
+        list: dict per cycle, field name -> value
+    """
+    with open(path, encoding="utf-8") as handle:
+        loaded = json.load(handle)
+    rows = []
+    for result in loaded.get("results", []):
+        for series in result.get("series", []):
+            rows.extend(dict(zip(series["columns"], values)) for values in series["values"])
+    rows = [row for row in rows if row.get("planned") and row.get("input") is not None]
+    if not rows:
+        sys.exit(f"{path!r} holds no planned cycles")
+    return sorted(rows, key=lambda row: row["time"])
+
+
+def fetch(args):
+    """Save a control's records, as InfluxDB's v1 query API returns them.
+
+    Args:
+        args (argparse.Namespace): the parsed command line
+    """
+    credential = getpass.getpass("InfluxDB credential (user:password): ").strip()
+    control = args.control.replace("'", "\\'")
+    query = f"SELECT * FROM control WHERE control='{control}' AND time >= '{args.from_}' AND time <= '{args.to}'"
+    url = args.url.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": args.database, "q": query, "epoch": "s"})
+    request = urllib.request.Request(url)
+    request.add_header("Authorization", "Basic " + base64.b64encode(credential.encode()).decode())
+    try:
+        with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:
+            body = response.read().decode("utf-8", "replace")
+    except OSError as exc:
+        sys.exit(f"querying {args.url!r} database {args.database!r} for control {args.control!r} failed: {exc}")
+    with open(args.output, "w", encoding="utf-8") as handle:
+        handle.write(body)
+    print(f"saved to {args.output}")
+
+
+def estimator(args):
+    """Replay the estimator over recorded cycles, beside what was recorded.
+
+    Args:
+        args (argparse.Namespace): the parsed command line
+    """
+    replay = Replay(_document(args.document), dict(args.input))
+    rows = _records(args.records)
+    base = replay.model
+    bias, state = replay.estimators()
+    if state is not None:
+        gain, _ = state.settled(base, replay._cycle_seconds)
+        print(f"filter gain {gain:.3f}; bias time constant {bias.hours:.3f} h, bound {bias.bound:.3f}")
+    print("time   reading  estimate (recorded, replayed)  bias (recorded, replayed)  level")
+    prior = None
+    for i, row in enumerate(rows):
+        now, reading = row["time"], row["input"]
+        estimate = reading
+        if prior is not None:
+            predicted, seconds = prior
+            bias.learn(base, reading - predicted, seconds)
+            if state is not None:
+                estimate = state.correct(base, seconds, predicted, reading)
+        print(
+            f"{_clock(now)}  {reading:7.2f}  {row.get('estimate') or 0:9.2f} {estimate:9.2f}"
+            f"           {row.get('model_bias') or 0:+9.2f} {bias.value:+9.2f}      {row.get('delivered') or 0:g}"
+        )
+        prior = None
+        if i + 1 < len(rows):
+            seconds = rows[i + 1]["time"] - now
+            outputs = replay.outputs(replay.rung_of_level(row.get("delivered") or 0))
+            inputs = {name: replay.values_at(now)[name] for name in base.inputs}
+            prior = (bias.applied_to(base).step(estimate, outputs, inputs, seconds), seconds)
+
+
+def plans(args):
+    """Replay the plan each recorded cycle made, from its recorded estimate, bias and backoff.
+
+    Args:
+        args (argparse.Namespace): the parsed command line
+    """
+    replay = Replay(_document(args.document), dict(args.input), args.limits_only_while_acting)
+    rows = _records(args.records)
+    wanted = set(args.at or ())
+    previous = 0.0
+    for row in rows:
+        now = row["time"]
+        states = replay.states(replay.rung_of_level(previous))
+        previous = row.get("delivered") or 0
+        if wanted and _clock(now) not in wanted:
+            continue
+        model = dataclasses.replace(replay.model, constant=replay.model.constant + (row.get("model_bias") or 0))
+        plan = replay.plan(row["estimate"], now, model, row.get("backoff") or 0.0, states)
+        shortfall = sum(step.excursion for step in plan.steps)
+        print(
+            f"{_clock(now)} recorded: level {row.get('delivered') or 0:g} setpoint {row.get('setpoint') or 0:6.2f}"
+            f" | replayed: rung {plan.steps[0].option.rung} target {_round(plan.target)}"
+            f" shortfall {shortfall:.3f} cost {plan.cost:.0f}"
+            f"  (estimate {row['estimate']:.2f} bias {row.get('model_bias') or 0:+.2f})"
+        )
+        if wanted:
+            for step in plan.steps:
+                print(
+                    f"    {_clock(step.step.start)} {step.step.seconds / 60:4.0f} min  rung {step.option.rung}"
+                    f"  ends {step.reading:6.2f}  lower {step.step.lower}  shortfall {step.excursion:.3f}"
+                )
+
+
+def simulate(args):
+    """Run a night closed-loop against a simulated room.
+
+    Args:
+        args (argparse.Namespace): the parsed command line
+    """
+    document = _document(args.document)
+    if args.noise is not None:
+        document = json.loads(json.dumps(document))
+        section(document, "model")["noise"] = args.noise
+    replay = Replay(document, dict(args.input), args.limits_only_while_acting)
+    base = replay.model
+    room = dataclasses.replace(base, constant=base.constant + args.offset)
+    cycle = replay._cycle_seconds
+    generator = random.Random(args.seed)
+    bias, state = replay.estimators()
+    if not args.learn_bias:
+        bias = None
+    start = _unix(args.start)
+    truth = args.start_reading
+    applied = []  # the room's outputs minute by minute, for the delay
+    rung, prior, expected = 0.0, None, None
+    history = []
+    for index in range(int(args.hours * 3600 / cycle)):
+        now = start + index * cycle
+        reading = round(truth + generator.gauss(0, args.sensor_sd), 2)
+        inputs = {name: replay.values_at(now)[name] for name in base.inputs}
+        if expected is not None and state is not None:
+            state.note_error(reading - expected)
+        estimate = reading
+        if prior is not None:
+            if bias is not None:
+                bias.learn(base, reading - prior, cycle)
+            if state is not None:
+                estimate = state.correct(base, cycle, prior, reading)
+        model = bias.applied_to(base) if bias is not None else base
+        backoff = state.backoff(model, cycle, drift_of(base)) if state is not None else 0.0
+        plan = replay.plan(estimate, now, model, backoff, replay.states(rung))
+        rung = plan.steps[0].option.rung
+        outputs = replay.outputs(rung)
+        prior = model.step(estimate, outputs, inputs, cycle)
+        expected = model.step(reading, outputs, inputs, cycle)
+        for _ in range(int(cycle // 60)):
+            applied.append(outputs)
+            late = applied[-1 - args.delay] if len(applied) > args.delay else replay.outputs(None)
+            truth = room.step(truth, late, inputs, 60)
+        history.append((now, reading, estimate, bias.value if bias is not None else 0.0, rung, plan.target))
+        if args.trace:
+            print(
+                f"{_clock(now)} reading {reading:6.2f} estimate {estimate:6.2f} bias {history[-1][3]:+5.2f}"
+                f" rung {rung} target {_round(plan.target)}"
+            )
+    readings = [entry[1] for entry in history]
+    rungs = [entry[4] or 0.0 for entry in history]
+    biases = [entry[3] for entry in history]
+    power = {name: float(spec.get("power", 0)) / 1000 for name, spec in replay.devices.items()}
+    kwh = sum(
+        sum(replay.outputs(r)[name] * power.get(name, 0.0) for name in base.devices) * cycle / 3600 for r in rungs
+    )
+    print(
+        f"room {min(readings):.2f}-{max(readings):.2f}  switches {sum(a != b for a, b in zip(rungs, rungs[1:]))}"
+        f"  kWh {kwh:.2f}  bias {min(biases):+.2f}..{max(biases):+.2f}  rungs used {sorted(set(rungs))}"
+    )
+
+
+def _round(value):
+    return value if value is None else round(value, 2)
+
+
+def _pair(text):
+    name, separator, value = text.partition("=")
+    if not separator:
+        raise argparse.ArgumentTypeError(f"{text!r} is not name=value")
+    return name, float(value)
+
+
+def main(argv=None):
+    """Run the command the command line names.
+
+    Args:
+        argv (list or None): the arguments, or None for the process's own
+    """
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    command = commands.add_parser("fetch", help=fetch.__doc__.split("\n", 1)[0])
+    command.add_argument("--url", required=True)
+    command.add_argument("--database", required=True)
+    command.add_argument("--control", required=True)
+    command.add_argument("--from", dest="from_", required=True, help="RFC 3339")
+    command.add_argument("--to", required=True, help="RFC 3339")
+    command.add_argument("--output", required=True)
+    command.set_defaults(run=fetch)
+
+    for name, run in (("estimator", estimator), ("plans", plans), ("simulate", simulate)):
+        command = commands.add_parser(name, help=run.__doc__.split("\n", 1)[0])
+        command.add_argument("document", help="the control document, as JSON")
+        if name != "simulate":
+            command.add_argument("records", help="the control's records, as fetch saves them")
+        command.add_argument("--input", type=_pair, action="append", default=[], help="name=value, held throughout")
+        if name != "estimator":
+            command.add_argument("--limits-only-while-acting", action="store_true")
+        command.set_defaults(run=run)
+        if name == "plans":
+            command.add_argument("--at", action="append", help="HH:MM UTC: only these cycles, with every step")
+        if name == "simulate":
+            command.add_argument("--start", required=True, help="RFC 3339, the first cycle")
+            command.add_argument("--hours", type=float, default=6.0)
+            command.add_argument("--start-reading", type=float, required=True)
+            command.add_argument(
+                "--offset", type=float, default=0.0, help="the room's rate beyond the model's, per hour"
+            )
+            command.add_argument(
+                "--delay", type=int, default=0, help="minutes before a device's output reaches the room"
+            )
+            command.add_argument("--sensor-sd", type=float, default=0.0, help="the reading's noise, standard deviation")
+            command.add_argument("--noise", type=float, help="the model's noise figure, in place of the document's")
+            command.add_argument("--no-bias", dest="learn_bias", action="store_false")
+            command.add_argument("--seed", type=int, default=1)
+            command.add_argument("--trace", action="store_true", help="print every cycle")
+
+    args = parser.parse_args(argv)
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()
