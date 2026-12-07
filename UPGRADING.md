@@ -6,6 +6,29 @@ optional with a safe default.
 
 ## 7.1 to 7.2
 
+### A stale reading gives way to the forecast for now, and a look-ahead in a plan is warned about
+
+**Who this affects:** anyone with a control input on a field the installation forecasts, such as
+Open-Meteo's `dew_point_2m` with `forecast_hours` set, and anyone whose plan reads a forecast
+field such as `dew_point_2m_forecast_8h`. Nothing needs doing for a control to keep working.
+
+An input whose reading is older than its `max_age` now takes the freshest stored forecast
+covering now, where there is one, rather than failing the cycle or taking its `fallback`; the
+journal says so once at WARNING when that starts, and once when a young enough reading returns.
+A forecast field (`<field>_forecast_<N>h`) is read as a look-ahead everywhere, from the freshest
+forecast covering that far ahead: in a live cycle as before, and at each plan step N hours past
+the step. A document whose plan reads one is now warned about when it is saved or checked,
+because at each step it holds the plan to a value N hours later.
+
+**What happens if you do nothing:** a control whose weather reading has gone stale keeps running
+on the forecast instead of falling back or failing safe, and the warning appears on saving.
+
+**What to do:** where the plan wants the value at each step, read the base field (`dew_point_2m`)
+instead of the look-ahead; the plan takes its forecasts for each step itself. Keep a look-ahead
+where the value hours ahead is the point, as in a PID rule starting a pump before a frost.
+`scripts/replay-planned-control.py fetch --document` now saves the inputs a document reads, so a
+night can be replayed through the same choice as the control made.
+
 ### A planned cycle's `setpoint` is the reading the plan intends, and the plan says what it expects
 
 **Who this affects:** anyone with a control that has a `plan`, and a Grafana panel or stored

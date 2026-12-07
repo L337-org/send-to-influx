@@ -620,6 +620,26 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
 - **Nothing from the MCP layer is imported**, so a control process can plan without the SDK:
   `tests/test_planner.py::TestTheModuleStandsAlone`.
 
+## The value at a moment (`toinflux/lookup.py`)
+
+`value_at()` is the one decision, for a live cycle, a plan step and the replay script alike, of
+what a field holds at a moment: a reading where the moment is not after now and the reading is
+young enough, else the shortest lead's slot covering it, else missing. Each caller reads its own
+data, because a cycle needs one point and a plan a night of forecasts in one query.
+
+- **Missing is returned, not raised**, with how far the data reaches: still an answer a caller
+  reports, and a status nothing can take for a number.
+- **Only slots known at `now` count**: a slot of lead L at `s` was written by a collection within
+  one slot before `s - L` (`influx.forecast_slots()`), so live this is exact and in a replay at
+  most one slot generous.
+- **A lead field is a look-ahead** (`lookahead.is_look_ahead()`): its callers ask for the moment
+  L hours later, over all of the base field's leads. **Rejected:** reading it as that lead's
+  forecast of the moment itself; a document wanting the moment names the base field, and
+  existing documents use lead fields to look ahead.
+- **A stale live reading falls back to the forecast for now** (`ControlProcess._usable_reading()`
+  and `_forecast_for_now()`); `difference` inputs are excluded, since a forecast is not a
+  change. `_report_forecasts()` reports the start and end once each through `RepeatingProblem`.
+
 ## The steps ahead (`toinflux/lookahead.py`)
 
 Builds the `Step` list `make_plan()` plans over from a control document, this cycle's bindings
@@ -630,7 +650,7 @@ parses only the plan's own three rule slots, which
 `test_the_rule_slot_table_describes_every_slot_the_runtime_parses` counts.
 
 - **Three sources for an input at a future step, and no others.** A collected forecast of the
-  input's field, through `planner.forecast_value()`; the clock, exactly, through
+  input's field, through `lookup.value_at()`; the clock, exactly, through
   `schedule.clock_reading()`; or the input's `fallback`. The steps before the first boundary are
   the present and take this cycle's bindings as gathered, as one step running to the boundary
   did, so a reactive signal counts that far and no further. An input the plan reads with none of the three is a `PlanningError` naming it.

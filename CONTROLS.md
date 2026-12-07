@@ -216,7 +216,9 @@ time or a field that is not collected is refused, with a message naming the sett
 
 **A forecast field is a look-ahead.** `temperature_2m_forecast_4h` is the temperature four
 hours after the moment it is read at: four hours from now in a live cycle, four hours after
-each step in a plan. To read the temperature at the moment itself, name `temperature_2m`.
+each step in a plan. To read the temperature at the moment itself, name `temperature_2m`. A
+document whose plan reads a look-ahead is warned about when it is saved or checked, naming the
+base field to read instead, because a plan step holding a value hours later is rarely intended.
 
 **It takes the freshest forecast covering that moment**, from the shortest collected lead
 time whose slot covers it, so normally the four-hour lead itself. Where that lead has stopped
