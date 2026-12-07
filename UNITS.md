@@ -92,9 +92,8 @@ nothing. An hour the API has no entry for reads as 0, meaning nothing has been r
 
 `pst` is the only field that says a car is plugged in: `che` moves only while the car draws power,
 so a car plugged in and waiting for a charging slot looks the same as no car. MyEnergi publishes no
-meanings for its codes; these are the community's, and match what a zappi was seen to report from
-plug-in to the end of a charge (`A`, `B1`, `C2`, `B2`). `C1` and `F` are documented but not yet
-seen. A code not in the table is still written as it arrived.
+meanings for its codes; these are the community's. A code not in the table is still written as it
+arrived.
 
 `pst` codes:
 
@@ -108,7 +107,7 @@ seen. A code not in the table is still written as it arrived.
 | `F` | fault |
 
 `plug_state` codes, from the letter of `pst` alone (`A` 0, `B` 1, `C` or `D` 2, `E` or `F` -1, any
-other -2), so a digit not yet seen still maps by its letter:
+other -2), so a digit not in the table still maps by its letter:
 
 | Value | Meaning |
 |---|---|

@@ -150,7 +150,7 @@ class ReadSchema:
     discovered from InfluxDB (the injection allowlist); ``field_metadata`` maps a
     field key - or a ``_``-delimited suffix, which matches the device-prefixed keys
     Nuki wrote before 5.3 (see :func:`metadata_for`) - to a dict of annotations, **every key optional**:
-    ``unit`` (str), ``codes`` (``{int: str}``), ``kind`` (one of
+    ``unit`` (str), ``codes`` (``{int: str}``, or ``{str: str}`` for a text code), ``kind`` (one of
     :data:`FIELD_KINDS`) and ``description`` (str). A key is absent rather than
     empty where a source has nothing to say, so read it with ``.get()`` - a flag
     has no unit, and most fields need no description at all.
@@ -337,8 +337,8 @@ def _decode_code(value, codes):
 def annotate_rows(schema, field, columns, values):
     """Shape a query's (columns, values) into a domain-aware result dict.
 
-    Adds the field's unit (if known) and, for coded fields (Nuki state), a
-    decoded label alongside each raw numeric value - an undocumented code is
+    Adds the field's unit (if known) and, for coded fields (a Nuki state, the zappi's
+    plug status), a decoded label alongside each raw value - an undocumented code is
     passed through with a null label rather than dropped, matching the collector's
     raw-passthrough rule.
 

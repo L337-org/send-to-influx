@@ -934,7 +934,7 @@ class TestThePlugState:
             ("D", 2.0),
             ("E", -1.0),
             ("F", -1.0),
-            # A digit not yet seen still maps by its letter.
+            # A digit not in the table still maps by its letter.
             ("B3", 1.0),
             (" c2 ", 2.0),
             # Anything else is the unknown code, never a guess and never left out.

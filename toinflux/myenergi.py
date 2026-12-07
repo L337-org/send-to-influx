@@ -40,7 +40,7 @@ _STA_DESCRIPTION = "Raw MyEnergi status code; MyEnergi documents no value table,
 
 # The zappi's plug status codes, as the community documents them: MyEnergi publishes none.
 # They appear to be the IEC 61851 control-pilot states, the letter the state and the digit
-# whether the charger is offering power. Seen on a live zappi: A, B1, C2 and B2.
+# whether the charger is offering power.
 PST_CODES = {
     "A": "car disconnected",
     "B1": "car connected",
@@ -62,7 +62,7 @@ PLUG_STATE_CODES = {
     2: "charging",
 }
 
-# By the code's letter alone, so a digit not yet seen still maps by its state.
+# By the code's letter alone, so a digit not in the table still maps by its state.
 _PLUG_STATE_OF_LETTER = {"A": 0, "B": 1, "C": 2, "D": 2, "E": -1, "F": -1}
 
 _PST_DESCRIPTION = (

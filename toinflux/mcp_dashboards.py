@@ -166,7 +166,7 @@ def value_mappings(codes):
     strings because that is what Grafana writes, and ``index`` fixes the legend order.
 
     Args:
-        codes (dict or None): the field's ``{int: str}`` code map
+        codes (dict or None): the field's ``{int: str}`` or ``{str: str}`` code map, its keys all of one type
 
     Returns:
         list: the mappings, empty when there are no codes
