@@ -57,7 +57,8 @@ credential at a prompt.
 
   replay-planned-control.py fetch --url http://influx:8086 --database pid_db \\
       --control conservatory_heating --from 2026-12-04T23:00:00Z --to 2026-12-05T07:00:00Z \\
-      --document doc.json --output night.json
+      --document doc.json --source-database openmeteo=weather_db --source-database zappi=myenergi_db \\
+      --output night.json
   replay-planned-control.py estimator doc.json night.json
   replay-planned-control.py plans doc.json night.json --input car_charging=0 --at 02:01
   replay-planned-control.py simulate doc.json --start 2026-12-04T23:30:00Z --offset -0.8 \\
@@ -337,6 +338,7 @@ def fetch(args):
     control = args.control.replace("'", "\\'")
     saved = _query(
         args,
+        args.database,
         credential,
         f"SELECT * FROM control WHERE control='{control}' AND time >= '{args.from_}' AND time <= '{args.to}'",
         f"control {args.control!r}",
@@ -345,24 +347,49 @@ def fetch(args):
         start = _rfc3339(_unix(args.from_) - LOOKBACK_SECONDS)
         live_end, ahead_end = args.to, _rfc3339(_unix(args.to) + AHEAD_SECONDS)
         saved["inputs"] = {"live": {}, "forecast": {}}
-        for source, (live, forecast) in sorted(_input_measurements(_document(args.document)).items()):
-            saved["inputs"]["live"][source] = _query(
-                args, credential, _range_query(live, start, live_end), f"{source!r} readings in {live!r}"
+        measurements = _input_measurements(_document(args.document))
+        databases = dict(args.source_database)
+        unnamed = sorted(set(measurements) - set(databases))
+        if unnamed:
+            # Each source writes to a database of its own, named by its own section's db
+            # setting, which this script does not read; asking the control's database would
+            # find nothing and save it as though the night had no readings.
+            sys.exit(
+                "fetch --document: no database given for "
+                + ", ".join(repr(source) for source in unnamed)
+                + "; name each with --source-database SOURCE=DB, its section's db setting"
             )
+        for source, (live, forecast) in sorted(measurements.items()):
+            database = databases[source]
+            reads = [("live", live, live_end, "readings")]
             if forecast is not None:
-                saved["inputs"]["forecast"][source] = _query(
-                    args, credential, _range_query(forecast, start, ahead_end), f"{source!r} forecasts in {forecast!r}"
+                reads.append(("forecast", forecast, ahead_end, "forecasts"))
+            for kind, measurement, end, what in reads:
+                answer = _query(
+                    args,
+                    database,
+                    credential,
+                    _range_query(measurement, start, end),
+                    f"{source!r} {what} in {measurement!r}",
                 )
+                if not _columns(answer):
+                    print(
+                        f"no {what} found for {source!r} in {measurement!r} of database {database!r} "
+                        f"from {start} to {end}; check --source-database",
+                        file=sys.stderr,
+                    )
+                saved["inputs"][kind][source] = answer
     with open(args.output, "w", encoding="utf-8") as handle:
         json.dump(saved, handle)
     print(f"saved to {args.output}")
 
 
-def _query(args, credential, query, what):
+def _query(args, database, credential, query, what):
     """Return InfluxDB's answer to one query, refusing one that is an error.
 
     Args:
-        args (argparse.Namespace): the parsed command line, for the server and database
+        args (argparse.Namespace): the parsed command line, for the server
+        database (str): the database to ask
         credential (str): ``user:password``
         query (str): the InfluxQL
         what (str): what is being read, for messages
@@ -370,10 +397,10 @@ def _query(args, credential, query, what):
     Returns:
         dict: the parsed answer
     """
-    url = args.url.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": args.database, "q": query, "epoch": "s"})
+    url = args.url.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": database, "q": query, "epoch": "s"})
     request = urllib.request.Request(url)
     request.add_header("Authorization", "Basic " + base64.b64encode(credential.encode()).decode())
-    attempt = f"querying {args.url!r} database {args.database!r} for {what}"
+    attempt = f"querying {args.url!r} database {database!r} for {what}"
     try:
         with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:
             raw = response.read(MAX_ANSWER_BYTES + 1)
@@ -679,6 +706,13 @@ def _pair(text):
     return name, float(value)
 
 
+def _pair_text(text):
+    name, separator, value = text.partition("=")
+    if not separator or not name or not value:
+        raise argparse.ArgumentTypeError(f"{text!r} is not SOURCE=DB")
+    return name.lower(), value
+
+
 def main(argv=None):
     """Run the command the command line names.
 
@@ -696,6 +730,14 @@ def main(argv=None):
     command.add_argument("--to", required=True, help="RFC 3339")
     command.add_argument("--output", required=True)
     command.add_argument("--document", help="the control document: also save its inputs' readings and stored forecasts")
+    command.add_argument(
+        "--source-database",
+        type=_pair_text,
+        action="append",
+        default=[],
+        metavar="SOURCE=DB",
+        help="with --document, the database a source writes to: its section's db setting; one per source read",
+    )
     command.set_defaults(run=fetch)
 
     for name, run in (("estimator", estimator), ("plans", plans), ("simulate", simulate)):

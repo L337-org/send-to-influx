@@ -340,13 +340,35 @@ def test_fetch_with_the_document_saves_each_sources_readings_and_forecasts(tmp_p
     weather = _answer("weather", [{"time": START_SECONDS, "temperature_2m": 4.0}])
     forecasts = _answer("weather_forecast", [{"time": START_SECONDS, "temperature_2m_forecast_4h": 3.0}])
     bodies = (control, json.dumps(weather).encode(), json.dumps(forecasts).encode())
-    output, opened = _fetch(tmp_path, *bodies, extra=["--document", _document_file(tmp_path, plant)])
+    extra = ["--document", _document_file(tmp_path, plant), "--source-database", "openmeteo=weather_db"]
+    output, opened = _fetch(tmp_path, *bodies, extra=extra)
     saved = json.loads(output.read_text())
     assert saved["inputs"] == {"live": {"openmeteo": weather}, "forecast": {"openmeteo": forecasts}}
     asked = [call.args[0].full_url for call in opened.call_args_list]
     assert "FROM+%22weather%22" in asked[1] and "FROM+%22weather_forecast%22" in asked[2]
+    # The control's records from its own database, each source's from the source's.
+    assert "db=db&" in asked[0] and all("db=weather_db&" in url for url in asked[1:])
     # From three hours before the night, and forecasts to two days past it.
     assert "2026-12-06T20%3A00%3A00Z" in asked[1] and "2026-12-09T07%3A00%3A00Z" in asked[2]
+
+
+def test_fetch_with_the_document_refuses_a_source_with_no_database_named(tmp_path):
+    control = json.dumps(_answer("control", [{"time": START_SECONDS, "input": 17.0}])).encode()
+    with pytest.raises(SystemExit) as refused:
+        _fetch(tmp_path, control, extra=["--document", _document_file(tmp_path, small_room(floor=18.0))])
+    assert "no database given for 'openmeteo'" in str(refused.value)
+    assert "--source-database" in str(refused.value)
+    assert not (tmp_path / "night.json").exists()
+
+
+def test_fetch_says_when_a_source_has_nothing_saved(tmp_path, capsys):
+    control = json.dumps(_answer("control", [{"time": START_SECONDS, "input": 17.0}])).encode()
+    empty = json.dumps({"results": [{"statement_id": 0}]}).encode()
+    extra = ["--document", _document_file(tmp_path, small_room(floor=18.0)), "--source-database", "openmeteo=pid_db"]
+    _fetch(tmp_path, control, empty, empty, extra=extra)
+    said = capsys.readouterr().err
+    assert "no readings found for 'openmeteo' in 'weather' of database 'pid_db'" in said
+    assert "no forecasts found for 'openmeteo' in 'weather_forecast'" in said
 
 
 def _saved_night(tmp_path, rows, stored, readings):
