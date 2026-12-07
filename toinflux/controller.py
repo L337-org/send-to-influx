@@ -48,8 +48,8 @@ class StepTerms:
 
     Attributes:
         input (float): the evaluated input rule
-        setpoint (float): the setpoint in force: on a planned cycle the plan's target, the
-            reading that gives up nothing; otherwise the evaluated setpoint rule
+        setpoint (float): the setpoint in force: on a planned cycle the reading the plan intends
+            by the end of the cycle; otherwise the evaluated setpoint rule
         demand (float): the level asked of the ladder: the plan's first step on a planned cycle,
             otherwise what the PID asked for
         p (float or None): the proportional term's contribution to the demand
@@ -481,7 +481,7 @@ class Controller:
         Args:
             bindings (dict): name -> value for every input and parameter the rules read
             level (float): the level the plan's first step runs
-            setpoint (float): the plan's target, the reading that gives up nothing, recorded as
+            setpoint (float): the reading the plan intends by the end of this cycle, recorded as
                 the setpoint
             frozen (frozenset): devices whose ``min_transition_seconds`` has not elapsed
             states (dict or None): device name to the state it is currently in
@@ -490,12 +490,12 @@ class Controller:
             tuple: Dwell, filling one cycle window
 
         Raises:
-            RuleEvaluationError: where the reading, the cap, the level or the target is not a
-                finite number. The controller is left untouched
+            RuleEvaluationError: where the reading, the cap, the level or the intended reading is
+                not a finite number. The controller is left untouched
             ConfigError: where the cycle window or the cap is unusable
         """
         level = finite(level, "the planned level")
-        setpoint = finite(setpoint, "the plan's target")
+        setpoint = finite(setpoint, "the plan's intended reading")
         process_variable = finite(self._input_rule.evaluate(bindings), CONTROLLED_KEY)
         ladder, curve = self._ladders(bindings, frozen, states)
         plan = plan_window(ladder, level, self.cycle_seconds, self.min_transition_for, self.driven, curve=curve)
@@ -521,7 +521,7 @@ class Controller:
         self.last_step = StepTerms(process_variable, setpoint, level, None, None, None, None, None, None, curve=curve)
         if logging.getLogger().isEnabledFor(logging.DEBUG):
             logging.debug(
-                "input=%.3f target=%.3f planned level=%g plan=%s%s",
+                "input=%.3f intended=%.3f planned level=%g plan=%s%s",
                 process_variable,
                 setpoint,
                 level,

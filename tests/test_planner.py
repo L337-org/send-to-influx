@@ -342,92 +342,36 @@ class TestAgainstEveryPossiblePlan:
         assert plan.cost == pytest.approx(22.25)
 
 
-class TestTheTarget:
-    """The plan's target, recorded as its setpoint: the reading that gives up nothing, furthest
-    the way the plant drifts without its devices - not the plan's own predicted reading, which
-    starts from the reading now and so only follows it."""
+class TestWhatThePlanExpects:
+    """What a plan says about its limits, which a planned cycle records: how far outside them it
+    expects to go, and from when. The reading it intends, recorded as the setpoint, is held by
+    the control process's tests."""
 
-    def test_a_room_that_coasts_above_its_floor_aims_at_the_floor_not_at_where_it_is(self):
-        """Settling at 10 with nothing on, against a floor of 5: nothing need ever run, so the
-        target is the floor, wherever the room is now."""
-        model = PlantModel(constant=2.5, self_rate=-0.25, devices={"unit": 2.0}, inputs={})
-        for reading in (12.0, 15.0, 18.0):
-            plan = make_plan(model, reading, steps(16, 10.0, lower=5.0))
-            assert not any(runs(plan))
-            assert plan.target == pytest.approx(5.0)
-
-    def test_a_room_that_must_not_coast_below_its_floor_later_aims_at_the_least_that_reaches_the_end(self):
-        """Cooling toward 0 with nothing on: from 20 it clears a floor of 5 for the two hours
-        without heat, and the lowest reading after the first quarter that still does is the
-        floor taken back up the seven quarters left."""
+    def test_a_plan_that_keeps_its_limits_expects_no_shortfall(self):
         plan = make_plan(heater(), 20.0, steps(8, 10.0, lower=5.0))
-        assert not any(runs(plan))
-        assert plan.target == pytest.approx(5.0 * math.exp(0.25 * 7 * QUARTER / 3600.0))
-        assert plan.target < plan.steps[0].reading
+        assert plan.excursion == 0.0
+        assert plan.shortfall_at is None
 
-    def test_where_the_plan_heats_ahead_of_a_dear_stretch_it_aims_no_lower_than_that_stretch_allows(self):
-        """The heat comes a whole quarter at a time, so a little below the plan's own reading the
-        same quarters still keep the floor and cost no more; any lower takes another quarter at the
-        dear price, which gives something up."""
-        prices = lambda index: 1.0 if index < 8 else 30.0  # noqa: E731
-        horizon = steps(32, prices, lower=5.0)
+    def test_a_plan_that_cannot_keep_them_says_from_when_it_expects_to_miss(self):
+        """The first step whose predicted reading lies outside the limits, at that step's end."""
+        horizon = steps(16, 50.0, lower=10.0)
         plan = make_plan(heater(), 6.0, horizon)
-        assert runs(plan)[0]
-        assert 5.0 < plan.target < plan.steps[0].reading
-        rest = horizon[1:]
-        costs = [make_plan(heater(), reading, rest) for reading in (plan.target, plan.steps[0].reading)]
-        assert costs[0].cost == pytest.approx(costs[1].cost)
-        assert make_plan(heater(), plan.target - 0.01, rest).cost > costs[1].cost + 1.0
-
-    def test_a_store_its_device_cools_aims_at_its_ceiling(self):
-        """Settling at 2 with nothing on, against a ceiling of 4: the drift is upward, so the
-        target is the highest reading that gives up nothing."""
-        model = PlantModel(constant=0.4, self_rate=-0.2, devices={"unit": -4.5}, inputs={})
-        plan = make_plan(model, 1.0, steps(16, 10.0, upper=4.0))
-        assert not any(runs(plan))
-        assert plan.target == pytest.approx(4.0)
-
-    def test_devices_that_push_both_ways_aim_where_the_plan_goes(self):
-        """No one way is "without them", so there is no drift to aim along."""
-        model = PlantModel(constant=2.5, self_rate=-0.25, devices={"up": 2.0, "down": -2.0}, inputs={})
-        off = Option(rung=0, outputs={"up": 0.0, "down": 0.0}, power=0.0)
-        up = Option(rung=1, outputs={"up": 1.0, "down": 0.0}, power=1.0)
-        plan = make_plan(model, 15.0, steps(8, 10.0, lower=5.0, options=(off, up)))
-        assert plan.target == plan.steps[0].reading
-
-    def test_where_the_limits_cannot_be_kept_it_aims_where_the_plan_goes(self):
-        plan = make_plan(heater(), 6.0, steps(16, 50.0, lower=10.0))
         assert plan.excursion > 0.0
-        assert plan.target == plan.steps[0].reading
+        first = next(planned for planned in plan.steps if planned.excursion > 0.0)
+        assert plan.shortfall_at == first.step.start + first.step.seconds
+        assert plan.steps[0].reading < 10.0, "the case should miss from the first step"
+        assert plan.shortfall_at == horizon[0].start + horizon[0].seconds
 
-    def test_without_a_limit_on_the_drift_s_side_it_aims_no_further_than_it_can_reach(self):
-        """A heater with only a ceiling has no floor to coast to: the target is the lowest it
-        can reach by the step's end, not an unbounded one."""
-        plan = make_plan(heater(), 6.0, steps(8, 10.0, upper=9.0))
-        assert math.isfinite(plan.target)
-        assert plan.target == pytest.approx(plan.steps[0].reading)
-
-    @pytest.mark.parametrize("kind", TestAgainstEveryPossiblePlan.KINDS)
-    def test_from_the_target_the_rest_keeps_the_limits_at_no_more_cost(self, kind):
-        """Against exhaustive search: from the target, the steps after the first keep every limit
-        and cost no more than from the plan's own reading, within the step's price the planner's
-        grid allows itself. And it never lies past the plan's reading the way the devices push."""
-        checked = 0
-        for model, reading, horizon in TestAgainstEveryPossiblePlan().cases(kind):
-            plan = make_plan(model, reading, horizon)
-            if plan.excursion > 1e-9:
-                continue
-            push = math.copysign(1.0, model.devices["unit"])
-            assert (plan.target - plan.steps[0].reading) * push <= 1e-9
-            rest = horizon[1:]
-            low, high = planner._limits(horizon[0])
-            assert low - 1e-9 <= plan.target <= high + 1e-9
-            excursion, cost = exhaustive(model, plan.target, rest)
-            _, planned_cost = exhaustive(model, plan.steps[0].reading, rest)
-            assert excursion <= 1e-9
-            assert cost <= planned_cost + max(abs(step.price) for step in rest) * QUARTER / 3600.0 + 1e-9
-            checked += 1
-        assert checked >= 30, "too few cases keep the limits to show anything"
+    def test_a_miss_later_in_the_horizon_is_dated_where_it_happens(self):
+        """A floor the heater cannot hold only from the fourth quarter on, so the miss is dated
+        there and not at the start."""
+        horizon = [
+            dataclasses.replace(step, lower=4.0 if index < 3 else 50.0)
+            for index, step in enumerate(steps(8, 10.0, lower=4.0))
+        ]
+        plan = make_plan(heater(), 20.0, horizon)
+        assert plan.excursion > 0.0
+        assert plan.shortfall_at == horizon[3].start + horizon[3].seconds
 
 
 class TestOptionsThatDependOnTheReading:
@@ -1005,12 +949,12 @@ class TestTheCostStillToCome:
     shows only as a plan made on the grid instead, which small cases cannot tell apart."""
 
     def test_where_two_options_cost_the_same_the_one_ending_further_the_devices_way_is_kept(self):
-        cheap_cold = [(-1.0, 1.0, 5.0, 5.0, 2.0)]
-        cheap_warm = [(-1.0, 1.0, 5.0, 5.0, 3.0)]
+        cheap_cold = [(-1.0, 1.0, 5.0, 2.0)]
+        cheap_warm = [(-1.0, 1.0, 5.0, 3.0)]
         assert planner._lowest([cheap_cold, cheap_warm], 1) == cheap_warm
         assert planner._lowest([cheap_warm, cheap_cold], 1) == cheap_warm
         assert planner._lowest([cheap_cold, cheap_warm], -1) == cheap_cold
-        dearer_warm = [(-1.0, 1.0, 6.0, 6.0, 9.0)]
+        dearer_warm = [(-1.0, 1.0, 6.0, 9.0)]
         assert planner._lowest([cheap_cold, dearer_warm], 1) == cheap_cold
 
     def test_a_mix_is_not_counted_as_keeping_a_limit_it_crosses_part_way_through_a_cycle(self):
@@ -1019,7 +963,7 @@ class TestTheCostStillToCome:
         on = Option(rung=1.0, outputs={"unit": 1.0}, power=1.0)
         half = Option(rung=0.5, outputs={"unit": 0.5}, power=0.5, dwells=((0.5, off.outputs), (0.5, on.outputs)))
         step = Step(0.0, 300.0, {}, 18.0, None, 1.0, (off, half, on))
-        after = planner._CostToGo([(-math.inf, math.inf, 0.0, 0.0, 0.0)], 0.0, 1.0, 1)
+        after = planner._CostToGo([(-math.inf, math.inf, 0.0, 0.0)], 0.0, 1.0, 1)
         pieces = planner._option_back(model, after, [step], half, (0.0, 40.0))
         lowest = min(piece[0] for piece in pieces)
         # The lower rung's half must end at or above 18, which takes starting at 18 e^(1.2/24).

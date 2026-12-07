@@ -163,9 +163,8 @@ class ControlRecord(DataHandler):
             "kind": "gauge",
             "description": "The setpoint this cycle, in the same units as input. Where planned is false, the "
             "pid.setpoint rule as evaluated, which the PID works to bring input to. Where planned is true, the "
-            "plan's target: the reading furthest the way the plant drifts without its devices (lowest for a "
-            "plant they heat, highest for one they cool) from which the rest of the plan keeps its limits at no "
-            "more cost than its best; the plan is content for input to go there, and nothing chases it.",
+            "reading the plan intends by the end of this cycle: its prediction, from estimate and the level it "
+            "commands, so the next cycle's input can be read against it.",
         },
         "demand": {
             "kind": "gauge",
@@ -228,7 +227,7 @@ class ControlRecord(DataHandler):
             "kind": "gauge",
             "description": "What the pid.setpoint rule gave this cycle, in input's units, written only where "
             "planned is true: what the PID would aim for if the plan could not be made. Compare it with "
-            "setpoint to see where the plan's target departs from it.",
+            "setpoint to see where the plan's intended reading departs from it.",
         },
         "prediction_error": {
             "kind": "gauge",
@@ -260,6 +259,27 @@ class ControlRecord(DataHandler):
             "has not yet absorbed where the plant is doing worse than the model. The plan keeps lower plus "
             "this, and upper less it; where they are closer than twice this, they meet in the middle "
             "instead. Written only where planned is true.",
+        },
+        "shortfall": {
+            "kind": "gauge",
+            "description": "How far outside its limits the plan expects input to go over its whole horizon, in "
+            "input's units times hours, against the limits moved in by backoff: 0 where it expects to keep "
+            "them. Above 0, the plan is spending to make the miss as small as it can, which may be hours "
+            "ahead. Written only where planned is true.",
+        },
+        "shortfall_in": {
+            "unit": "s",
+            "kind": "gauge",
+            "description": "How long from this cycle until the plan first expects input outside its limits: to "
+            "the end of the first plan step whose predicted reading lies outside them. Small means the miss "
+            "is close; hours means the plan is spending now against a miss far ahead. Written only where "
+            "planned is true and shortfall is above 0.",
+        },
+        "plan_cost": {
+            "kind": "gauge",
+            "description": "What the plan expects to spend over its whole horizon: each step's cost rule times "
+            "the power its devices draw times the step's hours, in whatever units cost prices; without a "
+            "cost rule, power times hours. Written only where planned is true.",
         },
         "planning_share": {
             "kind": "gauge",

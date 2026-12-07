@@ -336,7 +336,7 @@ for tuning.
 
 | Field | Unit | Notes |
 |---|---|---|
-| `input`, `setpoint` | - | In whatever units the control's `controls` and `pid.setpoint` rules produce; `setpoint` is the plan's target where `planned` is true |
+| `input`, `setpoint` | - | In whatever units the control's `controls` and `pid.setpoint` rules produce; `setpoint` is the reading the plan intends by the end of the cycle where `planned` is true |
 | `rule_setpoint` | - | A control with a plan, on a planned cycle: what the `pid.setpoint` rule gave, in `input`'s units |
 | `demand`, `delivered` | - | On the control's own level scale, the `level` of its stages; `demand` is the plan's first step's where `planned` is true |
 | `p`, `i`, `d` | - | Each term's share of `demand`, on the same level scale; `i` is the integral. Absent, with the gains, where `planned` is true |
@@ -349,6 +349,9 @@ for tuning.
 | `estimate` | - | Where `planned` is true: where the plan took `input` to be, filtered by `model.noise`, in `input`'s units |
 | `backoff` | - | Where `planned` is true: how far the plan moves its limits in, in `input`'s units; a band narrower than twice it meets in the middle |
 | `planning_share` | - | Where `planned` is true: the share of its time allowance planning took, 0 to 1 |
+| `shortfall` | - | Where `planned` is true: how far outside its limits, moved in by `backoff`, the plan expects `input` to go over its horizon, in `input`'s units times hours |
+| `shortfall_in` | s | Where `shortfall` is above 0: how long from the cycle until the plan first expects `input` outside its limits |
+| `plan_cost` | - | Where `planned` is true: what the plan expects to spend over its horizon, in the units `plan.cost` prices, or power x hours without one |
 
 Each cycle also writes one point per device to the `control_device` measurement, tagged `control`,
 `device` and, for a driven device, `parameter`:
