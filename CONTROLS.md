@@ -1090,7 +1090,7 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | Field | What it is |
 |---|---|
 | `input` | the `controls` rule as evaluated this cycle |
-| `setpoint` | where `planned` is true, the plan's target - see [How a plan drives the devices](#how-a-plan-drives-the-devices); otherwise the `pid.setpoint` rule as evaluated |
+| `setpoint` | where `planned` is true, the reading the plan intends by the end of the cycle - see [How a plan drives the devices](#how-a-plan-drives-the-devices); otherwise the `pid.setpoint` rule as evaluated |
 | `demand` | the level asked of the ladder: where `planned` is true, the plan's first step's; otherwise what the PID asked for, `p + i + d`, limited to the ladder and any `max_level` |
 | `p`, `i`, `d` | each term's share of `demand`. `i` is the integral, in levels. Only where the PID decided: absent where `planned` is true |
 | `kp`, `ki`, `kd` | the gains in effect for the cycle; absent where `planned` is true, since none is |
@@ -1103,6 +1103,9 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `backoff` | where `planned` is true: how far the plan moves its limits in, in the reading's units, where a `lower` and `upper` are no closer than twice it; closer, they meet in the middle - see [When the reading is noisy](#when-the-reading-is-noisy) |
 | `planning_share` | where `planned` is true: how much of its time allowance planning took, 1 being all of it |
 | `rule_setpoint` | where `planned` is true: what the `pid.setpoint` rule gave, which the PID would aim for were there no plan. Left out where `planned` is false, since `setpoint` is then the rule's |
+| `shortfall` | where `planned` is true: how far outside its limits, moved in by `backoff`, the plan expects the reading to go over its whole horizon, in the reading's units times hours; 0 where it expects to keep them |
+| `shortfall_at` | where `shortfall` is above 0: when the plan first expects the reading outside its limits, as unix seconds |
+| `plan_cost` | where `planned` is true: what the plan expects to spend over its whole horizon, in whatever units `cost` prices |
 
 **`delivered` is what was commanded, as a level.** For switched devices it is the rungs used,
 weighted by how long each was held: level 0 for 140s then level 750 for 160s delivers 400. A
@@ -1616,23 +1619,19 @@ step.
 **The reading the plan ends at counts**, at what it would cost to put back, so a plan does not
 let the reading sag over its last steps for the next plan to pay for.
 
-**The setpoint recorded on a planned cycle is the plan's target: the reading that gives up
-nothing**, as far as it lies the way the reading drifts without the devices - lowest for a plant
-they heat, highest for one they cool. From there every later limit can still be kept at no more
-cost than the plan's own path. Nothing chases it: it says where the plan is content for the
-reading to go, beside the `input` it is compared with.
+**The setpoint recorded on a planned cycle is the reading the plan intends by the end of the
+cycle**: its own prediction, from where it takes the reading to be (`estimate`) and the level it
+commands. It means the same thing every cycle, so the next cycle's `input` can be read straight
+against it: a room whose `input` keeps landing below the last `setpoint` is cooling faster than
+the plan thinks. It is not a limit: a room coasting towards a floor of 7 from 11 has a setpoint
+a little under 11, then a little under that, as the plan expects it to fall.
 
-* **Where the plan runs nothing**, because the plant stays within its limits without the devices,
-  the target is the limit it drifts towards: a room that cools towards 9 degrees overnight against
-  a floor of 7 has a setpoint of about 7 all night, whatever it reads.
-* **Where the plan heats, or would have to heat later for every degree lower it lets the room
-  go**, the target is where the plan's own heating takes the reading, or a little below it where
-  what the plan already runs covers the difference. Heating ahead of a dear stretch is this case.
-* **Where there is no one way to drift** - devices whose model terms push the reading both ways -
-  or where the plan cannot keep its limits and offers only its best effort, the target is the
-  plan's own predicted reading. **A limit only on the side the devices push**, such as a heater
-  with only an `upper`, gives no limit to drift to, and the target is the furthest the reading
-  can drift by the end of the first step.
+**Beside it, what the plan expects over its whole horizon.** `shortfall` is how far outside its
+limits it expects the reading to go, in reading-hours, and `shortfall_at` when that first
+happens; `plan_cost` is what it expects to spend. A plan that expects a shortfall spends to make
+it as small as it can, wherever in the horizon it falls, so a control heating a room that is
+already warm, or running at full power for a miss hours away, shows it here. The log says when a
+plan starts expecting a shortfall, and when it stops.
 
 #### When the model is off
 
@@ -1875,8 +1874,11 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
   `get_control_state` says why. **`planning_share`** creeping towards 1 says it soon will not:
   a shorter `horizon_hours` or a longer `step_minutes` plans faster.
 * **`rule_setpoint`**, beside `setpoint` on a planned cycle, is what the `pid.setpoint` rule would
-  set. Graphed together they show where the plan's target departs from what the PID would aim
-  for; whether the plan helped is in the two points below.
+  set. Graphed together they show where the plan's intended reading departs from what the PID
+  would aim for; whether the plan helped is in the two points below.
+* **`shortfall`**, **`shortfall_at`** and **`plan_cost`** say what the plan expected over its
+  horizon each cycle: a cycle that heats a room already within its limits usually has a
+  `shortfall` above 0, and `shortfall_at` says how far ahead the miss it is spending against lies.
 * **`control_plan`** holds the plan, one point per step on a boundary at the time it is for: the expected
   `reading`, the `lower` and `upper` limits, the `price`, the `rung` and its `power`, whether the
   control may act, and each input it read ahead as `input_<name>` with where it came from in

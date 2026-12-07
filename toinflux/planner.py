@@ -4,8 +4,7 @@ Given a fitted :class:`~toinflux.plant_model.PlantModel`, the reading now, and a
 steps - each with the inputs expected over it, the limits the reading must stay within, the
 price of drawing power, and the rungs the control may run - :func:`make_plan` finds the
 sequence of rungs that keeps the predicted reading within the limits wherever the plant can,
-and among the sequences that do equally well at that, the cheapest. With it comes the plan's
-target, the reading a control should aim for: see :func:`_target`.
+and among the sequences that do equally well at that, the cheapest.
 
 **Within the limits first, then cost.** The two are compared in that order rather than added
 with a weight, because no weight is right for every plant: a price in pence and an excursion in
@@ -65,11 +64,6 @@ GRID_POINTS = 121
 #: Two excursions closer than this, in reading-hours, are the same excursion, and cost decides.
 #: Compared only where no option can keep the limits, between plans that cannot; only rounding.
 EXCURSION_TOLERANCE = 1e-9
-
-#: How much dearer, as a share of the plan's own cost still to come, a reading may leave what
-#: follows and still count as giving up nothing, for :func:`_target`. Only rounding: the scores it
-#: compares are read off one grid, so two readings that truly tie score alike.
-TARGET_COST_TOLERANCE = 1e-9
 
 
 #: The most consecutive slots a forecast series may be missing and still be read across: a fetch
@@ -214,16 +208,10 @@ class Plan:
     Attributes:
         start (float): the reading it was planned from
         steps (tuple): PlannedSteps, in order
-        target (float or None): the reading to aim for by the end of the first block, the steps
-            the first choice runs for: the furthest the reading may go the way the plant drifts
-            without its devices and still give up nothing - every later limit kept, at no more
-            cost still to come than the plan's own reading there. See :func:`_target`. None only
-            for a plan built by hand
     """
 
     start: float
     steps: tuple
-    target: object = None
 
     @property
     def cost(self):
@@ -251,6 +239,19 @@ class Plan:
             float: the predicted reading
         """
         return self.steps[0].reading
+
+    @property
+    def shortfall_at(self):
+        """Return when the plan first expects the reading to be outside its limits.
+
+        Returns:
+            float or None: unix seconds at the end of the first step whose reading lies outside
+            them, or None where the plan expects to stay within them throughout
+        """
+        for planned in self.steps:
+            if planned.excursion > EXCURSION_TOLERANCE:
+                return planned.step.start + planned.step.seconds
+        return None
 
 
 def _excursion(reading, step):
@@ -743,9 +744,7 @@ def _grid_plan(model, reading, steps, bounds, points, deadline, clock):
                 )
             )
         current = best.end
-    boundary = blocks[0][1] + 1
-    target = _target(model, steps, boundary, planned[boundary - 1].reading, grids[boundary], keepable[boundary], bounds)
-    return Plan(start=reading, steps=tuple(planned), target=target)
+    return Plan(start=reading, steps=tuple(planned))
 
 
 def drift_of(model):
@@ -760,97 +759,6 @@ def drift_of(model):
     """
     signs = {math.copysign(1, coefficient) for coefficient in model.devices.values() if coefficient}
     return int(signs.pop()) if len(signs) == 1 else 0
-
-
-def _target(model, steps, boundary, planned, after, keepable, bounds):
-    """Return the plan's target by a boundary, recorded as its setpoint: the reading that gives up nothing.
-
-    **Not the plan's own predicted reading.** That is where the plan's choice takes the reading
-    from where it is now, so it follows the reading: where the plan runs nothing it sits just
-    short of the reading, and says nothing about where the plan is content for it to go. The
-    target is instead the reading furthest the way the plant drifts without its devices - lowest
-    for a plant they heat, highest for one they cool - from which every later limit can still be
-    kept (exactly, as ``keepable`` says) and what follows costs no more than it does from the
-    plan's own reading. So it never lies past the plan's
-    reading the way the devices push: where the plan is spending to get somewhere, or will
-    have to spend later for every bit lower it lets the reading go, the two are the same.
-
-    **What follows is scored in two ways.** Within the readings the plant can reach by the
-    boundary, off the plan's own grid. Beyond them, where the plan draws nothing from the
-    boundary on, exactly: the readings from which the devices' free options alone - those that
-    draw nothing - keep every later limit, worked back as ``keepable`` is. That is the case a
-    plan that coasts is in, and the one whose target lies out of reach by the boundary: a room
-    at 11 degrees with a floor of 7 aims at about 7, not at wherever 30 minutes of cooling takes
-    it.
-
-    Args:
-        model (PlantModel): the plant
-        steps (list): every Step
-        boundary (int): the boundary to aim for: the end of the first block
-        planned (float): the plan's predicted reading there
-        after (_Grid): the scores at that boundary
-        keepable (list): the readings there from which every later limit can be kept
-        bounds (list): the readings reachable at each boundary, from :func:`_envelope`
-
-    Returns:
-        float: the target; the plan's own reading where the plant's devices push both ways, or
-        where the plan cannot keep the limits from there and has only its own best effort to offer
-
-    Raises:
-        PlanningError: where the free options' readings break into more than
-            :data:`MAX_INTERVALS` pieces
-    """
-    drift = drift_of(model)
-    low, high = _limits(steps[boundary - 1])
-    allowed = _intersect(keepable, low, high)
-    if drift == 0 or not _contains(allowed, planned):
-        return planned
-    reference = after.score(planned)[1]
-    ceiling = reference + TARGET_COST_TOLERANCE * max(1.0, abs(reference))
-    target = planned
-    # Off the grid: the reading furthest the way of the drift that gives up nothing. Grid
-    # readings run low to high, so the drift's side is scanned from its end inward.
-    positions = range(after.count) if drift > 0 else range(after.count - 1, -1, -1)
-    for position in positions:
-        reading = after.reading(position)
-        if (reading - target) * drift >= 0:
-            break
-        if after.cost[position] <= ceiling and _contains(allowed, reading):
-            target = reading
-            break
-    # Beyond the reachable readings, only where drawing nothing from here on gives up nothing.
-    if ceiling >= 0.0 and boundary < len(steps):
-        free = _free_steps(steps[boundary:])
-        if free is not None:
-            region = _intersect(_union(_keepable(model, free, bounds[boundary:])[0]), low, high)
-            piece = next(((a, b) for a, b in region if a - _ROUNDING <= target <= b + _ROUNDING), None)
-            if piece is not None:
-                end = piece[0] if drift > 0 else piece[1]
-                if math.isfinite(end) and (end - target) * drift < 0:
-                    target = end
-    return target
-
-
-def _free_steps(steps):
-    """Return the steps with only the options that draw nothing, or None where a choice has none.
-
-    A step that holds keeps the block's choice, so only the steps that choose are filtered.
-
-    Args:
-        steps (list): Steps
-
-    Returns:
-        list or None: the filtered steps
-    """
-    free = []
-    for step in steps:
-        if not step.holds:
-            options = tuple(option for option in step.options if option.power == 0)
-            if not options:
-                return None
-            step = dataclasses.replace(step, options=options)
-        free.append(step)
-    return free
 
 
 def _bounds(model, reading, steps):
@@ -1127,18 +1035,6 @@ class _CostToGo:
         if piece is None:
             return None
         return piece[2] + self.slope * reading, -self.drift * (self.gain * reading + piece[4])
-
-    def within(self, reading):
-        """Return the cost still to come from a reading within the horizon alone, or None.
-
-        Args:
-            reading (float): the reading
-
-        Returns:
-            float or None: the cost, or None where the reading cannot keep the limits
-        """
-        piece = self._piece(reading)
-        return None if piece is None else piece[3]
 
     def back(self, slope, offset, cost, low, high):
         """Return these pieces as the readings a dwell earlier that reach them within a range.
@@ -1493,7 +1389,7 @@ class _Commitments:
         return found
 
 
-def _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock, valued=True):
+def _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock):
     """Return the cost still to come at every boundary, backward from the horizon's end.
 
     Within the one-cycle steps there is one set per state the plan can be in there.
@@ -1506,8 +1402,6 @@ def _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock, valu
         drift (int): which way the devices push
         deadline (float or None): as :func:`make_plan` takes it
         clock (callable): what ``deadline`` is measured on
-        valued (bool): whether the horizon's end is valued (:func:`_terminal`); without, the
-            cost is the horizon's alone
 
     Returns:
         tuple: (boundary -> _CostToGo after the one-cycle steps, (boundary, state) -> _CostToGo
@@ -1517,7 +1411,7 @@ def _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock, valu
         PlanningError: where the deadline passes, or a set breaks into too many pieces
     """
     blocks = _blocks(steps)
-    end = _terminal(model, steps, drift) if valued else None
+    end = _terminal(model, steps, drift)
     if end is None or end.slope == 0.0:
         end = _CostToGo([(-math.inf, math.inf, 0.0, 0.0, 0.0)], 0.0, 1.0, drift)
     later, within = {len(steps): end}, {}
@@ -1600,17 +1494,10 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
     commitments = _Commitments(steps, commitment)
     later, within, blocks = _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock)
     try:
-        planned, (boundary, state) = _follow(model, reading, steps, blocks, commitments, later, within)
+        planned = _follow(model, reading, steps, blocks, commitments, later, within)
     except _Unkept:
         return _grid_plan(model, reading, steps, bounds, points, deadline, clock)
-    # The target compares the cost within the horizon alone. Where the horizon's end is valued
-    # that is a second set of costs: the plan's own carry the end's value, under which every unit
-    # of reading counts and no lower reading would ever give up nothing.
-    if later[len(steps)].slope != 0.0:
-        later, within, _ = _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock, valued=False)
-    after = within.get((boundary, state)) or later[boundary]
-    target = _exact_target(model, steps, boundary, planned[boundary - 1].reading, after, bounds)
-    return Plan(start=reading, steps=tuple(planned), target=target)
+    return Plan(start=reading, steps=tuple(planned))
 
 
 class _Unkept(PlanningError):
@@ -1634,7 +1521,7 @@ def _follow(model, reading, steps, blocks, commitments, later, within):
         within (dict): from :func:`_costs_to_go`
 
     Returns:
-        tuple: (PlannedSteps, (the first block's end boundary, the state there))
+        list: the PlannedSteps
 
     Raises:
         _Unkept: where no option keeps the limits, which only the readings' rounding can lead
@@ -1642,7 +1529,7 @@ def _follow(model, reading, steps, blocks, commitments, later, within):
     """
     if (within.get((0, commitments.start)) or later[0]).key(reading) is None:
         raise _Unkept()
-    planned, current, state, first_after = [], reading, commitments.start, None
+    planned, current, state = [], reading, commitments.start
     for first, last in blocks:
         block = steps[first : last + 1]
         open_ = block[0].open_from(current)
@@ -1669,54 +1556,7 @@ def _follow(model, reading, steps, blocks, commitments, later, within):
             for step, end, cost in zip(block, ends, costs)
         ]
         current = ends[-1]
-        first_after = first_after or (last + 1, state)
-    return planned, first_after
-
-
-def _exact_target(model, steps, boundary, planned, after, bounds):
-    """Return the plan's target, as :func:`_target` does, read off the exact cost still to come.
-
-    Args:
-        model (PlantModel): the plant
-        steps (list): every Step
-        boundary (int): the boundary to aim for: the end of the first block
-        planned (float): the plan's predicted reading there
-        after (_CostToGo): the costs within the horizon alone at that boundary
-        bounds (list): the readings reachable at each boundary
-
-    Returns:
-        float: the target
-
-    Raises:
-        PlanningError: where the free options' readings break into more than
-            :data:`MAX_INTERVALS` pieces
-    """
-    drift = drift_of(model)
-    low, high = _limits(steps[boundary - 1])
-    reference = after.within(planned)
-    if drift == 0 or reference is None:
-        return planned
-    ceiling = reference + TARGET_COST_TOLERANCE * max(1.0, abs(reference))
-    target = planned
-    # Within the reachable readings: the furthest the way of the drift that gives up nothing. The
-    # pieces run low to high, so the drift's side is scanned from its end inward.
-    for start, end, _, cost, _ in after.pieces if drift > 0 else reversed(after.pieces):
-        start, end = max(start, low), min(end, high)
-        start, end = (start, min(end, planned)) if drift > 0 else (max(start, planned), end)
-        if start <= end and cost <= ceiling:
-            target = start if drift > 0 else end
-            break
-    # Beyond them, only where drawing nothing from here on gives up nothing.
-    if ceiling >= 0.0 and boundary < len(steps):
-        free = _free_steps(steps[boundary:])
-        if free is not None:
-            region = _intersect(_union(_keepable(model, free, bounds[boundary:])[0]), low, high)
-            piece = next(((a, b) for a, b in region if a - _ROUNDING <= target <= b + _ROUNDING), None)
-            if piece is not None:
-                end = piece[0] if drift > 0 else piece[1]
-                if math.isfinite(end) and (end - target) * drift < 0:
-                    target = end
-    return target
+    return planned
 
 
 def forecast_spacing(points):

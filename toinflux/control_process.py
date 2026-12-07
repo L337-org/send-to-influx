@@ -504,6 +504,9 @@ class ControlProcess:
             self._resume_the_bias()
         #: The planner's last report, in memory, so ``since`` carries from one cycle to the next.
         self._plan_report = None
+        #: Whether the last cycle's plan expected the reading outside its limits, so the log says
+        #: when that starts and stops rather than every cycle it holds.
+        self._shortfall_expected = False
         # Whether the last cycle acted only because `acting.period.also_when` held.
         self._extended = False
         self.guard = DeviceGuard(
@@ -1050,9 +1053,12 @@ class ControlProcess:
         against what :meth:`_expect_next` worked out after the last window, and it moves the
         bias estimate, so the plan made now is made with the model corrected by it.
 
-        The setpoint recorded for a planned cycle is the plan's target: the reading that gives
-        up nothing, furthest the way the plant drifts without its devices. Nothing chases it;
-        it says where the plan is content for the reading to go.
+        **The setpoint recorded for a planned cycle is the reading the plan intends by the end
+        of this cycle**: its predicted reading at the end of its first step, which is a cycle
+        long. It means the same every cycle, so the next cycle's ``input`` can be read against
+        it. Beside it go what the plan expects over its whole horizon: ``shortfall``, the
+        reading-hours outside its limits, ``shortfall_at``, when that first happens, and
+        ``plan_cost``.
 
         Args:
             bindings (dict): this cycle's bindings
@@ -1063,9 +1069,9 @@ class ControlProcess:
             remaining (dict or None): each of those devices -> seconds it must still hold
 
         Returns:
-            tuple: (the plan's target or None, the fields for the cycle's point or None, the
-            Outlook or None, the level the plan commands or None). Every element but the fields
-            is None where the PID decides this cycle
+            tuple: (the reading the plan intends by the end of this cycle or None, the fields for
+            the cycle's point or None, the Outlook or None, the level the plan commands or None).
+            Every element but the fields is None where the PID decides this cycle
 
         Raises:
             RuleEvaluationError: where ``controls`` cannot be evaluated, which fails the cycle
@@ -1137,6 +1143,7 @@ class ControlProcess:
         fields["planned"] = True
         fields["estimate"] = estimate
         fields["backoff"] = backoff
+        self._record_plan(fields, outlook.plan)
         # How much of its allowance planning took, reads included, so a plan close to running out
         # of time shows before one does.
         fields["planning_share"] = (time.monotonic() - began) / allowance if allowance > 0 else 0.0
@@ -1144,7 +1151,44 @@ class ControlProcess:
         if rule is not None:
             fields["rule_setpoint"] = rule
         self._report_plan(now, reaches=outlook.horizon)
-        return outlook.plan.target, fields, outlook, level
+        return outlook.plan.next_reading, fields, outlook, level
+
+    def _record_plan(self, fields, plan) -> None:
+        """Add what the plan expects over its horizon to the cycle's fields, and log a change in it.
+
+        Args:
+            fields (dict): the fields for this cycle's point, added to in place
+            plan (Plan): this cycle's plan
+        """
+        fields["shortfall"] = plan.excursion
+        fields["plan_cost"] = plan.cost
+        if plan.shortfall_at is not None:
+            fields["shortfall_at"] = float(plan.shortfall_at)
+        self._note_shortfall(plan)
+
+    def _note_shortfall(self, plan) -> None:
+        """Log when the plan starts or stops expecting the reading outside its limits.
+
+        Said when it changes rather than every cycle: an expected shortfall is what makes a plan
+        spend to protect a limit, often one hours ahead or outside the hours the control may act,
+        and nothing else the control records says so as it happens.
+
+        Args:
+            plan (Plan): this cycle's plan
+        """
+        expected = plan.shortfall_at is not None
+        if expected and not self._shortfall_expected:
+            logging.info(
+                "Control %r expects its reading outside its limits from %s, %.3g reading-hours over its plan, "
+                "and plans for that at a cost of %.3g",
+                self.name,
+                datetime.datetime.fromtimestamp(plan.shortfall_at, datetime.timezone.utc).isoformat(timespec="minutes"),
+                plan.excursion,
+                plan.cost,
+            )
+        elif self._shortfall_expected and not expected:
+            logging.info("Control %r no longer expects its reading outside its limits", self.name)
+        self._shortfall_expected = expected
 
     def _backoff(self):
         """Return how far to move the plan's limits in this cycle, for what is still uncertain.
@@ -1220,7 +1264,7 @@ class ControlProcess:
         return None, fields, None, None
 
     def _rule_setpoint(self, bindings):
-        """Return what ``pid.setpoint`` gives this cycle, to record beside the plan's target.
+        """Return what ``pid.setpoint`` gives this cycle, to record beside the plan's intended reading.
 
         Recorded only while the plan decides, so the two can be compared; where it does not,
         ``setpoint`` is already the rule's. A rule that cannot be evaluated here is no reason to

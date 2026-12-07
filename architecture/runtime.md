@@ -560,7 +560,6 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   the planning allowance.
 - **The grid remains for what is not piecewise constant** (`_grid_plan()`): a reading the limits
   cannot be kept from, and a cost that reads the reading.
-- **The target compares cost within the horizon only**, a second pass without the end's value.
 - **The options are whatever the caller offers**; the planner knows no ladder.
 - **A step's options and price may depend on the reading at its start** (`Step.allowed`,
   `Step.pricing`), for a gate, cap or cost that reads the controlled reading. The exact limit
@@ -794,19 +793,17 @@ to. This is what must not change and why.
   It records `model_bias`, `estimate` and `backoff`, `planning_share` (the share of its allowance
   planning took), and `rule_setpoint`, what the PID would aim for. A rule that cannot be evaluated leaves
   `rule_setpoint` out and is said once, rather than failing a cycle the plan decides.
-- **The setpoint recorded on a planned cycle is the plan's target** (`Plan.target`, from
-  `planner._exact_target()`, or `planner._target()` on the grid): the reading at the end of the
-  first block, as far the way the plant drifts without its devices (`drift_of()`, the sign of the
-  model's device terms) as gives up nothing - within the limits there, in the exact set that
-  keeps every later one, and with no more cost still to come within the horizon than from the
-  plan's own reading. Within the readings reachable by then it is read off that boundary's cost
-  still to come, scanned from the drift's side; beyond them, only where
-  drawing nothing from there on gives up nothing, it is the end of the exact set from which the
-  options that draw nothing keep every later limit (`_free_steps()` through `_keepable()`), which
-  is how a room at 11 degrees with a floor of 7 records 7 rather than wherever one step of cooling
-  takes it. Devices pushing both ways, or a plan that cannot keep its limits, give the plan's own
-  reading. Nothing chases it. Only `pid.starting_output` reads `setpoint`; `output.max_level`
-  may not read it at all, since a cap that moved with the setpoint would be no cap.
+- **The setpoint recorded on a planned cycle is the reading the plan intends by the end of the
+  cycle** (`Plan.next_reading`), with `shortfall` (`Plan.excursion`), `shortfall_at`
+  (`Plan.shortfall_at`) and `plan_cost` beside it, and a log line when an expected shortfall
+  starts or stops (`ControlProcess._note_shortfall()`). Safe now because nothing chases it: 7.0
+  recorded the same figure and let the PID hold the reading there (above). **Rejected: the plan's
+  target** (7.1), the reading furthest the way of the drift that gave up nothing. It meant a
+  permission on cycles that expected to keep the limits and the plan's own reading on those that
+  did not, so it could not be read against `input`, and nothing said which. Its limits are not
+  added to the control point: `control_plan` already holds them per step. Only
+  `pid.starting_output` reads `setpoint`; `output.max_level` may not read it at all, since a cap
+  that moved with the setpoint would be no cap.
 - **Before a stretch the devices are left unchanged through, the plan's rung for it is
   commanded.** `Lookahead.level_to_leave()` gives the level of the rung the step before the first
   holding one chose, where that is the present step, or where the next cycle will not act

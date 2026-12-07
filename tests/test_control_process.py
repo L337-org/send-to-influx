@@ -2191,30 +2191,58 @@ def _plan_points(influx):
 
 
 class TestACycleWithAPlan:
-    def test_where_the_plan_heats_its_level_is_commanded_and_its_target_recorded(self, planning, influx, bridge):
+    def test_where_the_plan_heats_its_level_is_commanded_and_its_intended_reading_recorded(
+        self, planning, influx, bridge
+    ):
         """16 degrees against a floor of 18: the plan heats, and its first step's level is what
-        the devices are commanded to, from the first cycle. The setpoint recorded is its target,
-        where its heating takes the room by the end of the step, above 16 and no further than 18.
-        The PID was not stepped, so none of its terms is written, and it waits at the plan's
-        level to take over."""
+        the devices are commanded to, from the first cycle. The setpoint recorded is the reading
+        it intends by the end of the cycle, where its heating takes the room, above 16 and no
+        further than 18. The room starts below its floor, so the plan expects a shortfall from
+        its first step, and spends to make it as small as it can. The PID was not stepped, so
+        none of its terms is written, and it waits at the plan's level to take over."""
         planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         fields = _fields(_recorded_points(influx)[0])
         assert fields["planned"] == "true"
         assert float(fields["demand"]) == 1500.0
         assert bridge.energised() == {"far": True, "near": True}
         assert 16.0 < float(fields["setpoint"]) <= 18.0 + 1e-6
+        assert float(fields["shortfall"]) > 0.0
+        assert int(float(fields["shortfall_at"])) == int(NIGHT.timestamp()) + 60
+        assert float(fields["plan_cost"]) > 0.0
         assert not {"predicted", "prediction_error", "p", "i", "d", "kp", "ki", "kd"} & set(fields)
         assert float(fields["model_bias"]) == 0.0
         assert 0.0 <= float(fields["planning_share"]) < 1.0
         assert (planning.controller.started_from, planning.controller.starting_integral) == ("plan", 1500.0)
 
+    def test_an_expected_shortfall_is_logged_when_it_starts_and_when_it_ends_not_every_cycle(
+        self, planning, influx, caplog
+    ):
+        """A plan spending to protect a limit hours ahead looks, from outside, like a control
+        heating a room that is already warm enough; the log says when that starts and stops."""
+        started = "expects its reading outside its limits from"
+        ended = "no longer expects its reading outside its limits"
+        with caplog.at_level(logging.INFO):
+            planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+            planning.cycle(dt=60, moment=NIGHT + datetime.timedelta(seconds=60), sleep=_never_sleep)
+        assert caplog.text.count(started) == 1
+        assert ended not in caplog.text
+        assert "reading-hours over its plan" in caplog.text
+        caplog.clear()
+        plan = unittest.mock.Mock(shortfall_at=None, excursion=0.0, cost=0.0)
+        with caplog.at_level(logging.INFO):
+            planning._note_shortfall(plan)
+            planning._note_shortfall(plan)
+        assert caplog.text.count(ended) == 1
+
     @pytest.mark.parametrize("inside", [24.0, 22.0])
-    def test_where_the_plan_runs_nothing_the_setpoint_is_the_floor_and_nothing_runs(
+    def test_where_the_plan_runs_nothing_the_setpoint_is_where_the_room_drifts_and_nothing_runs(
         self, state_directory, influx, bridge, inside
     ):
         """A room that settles at 20 with nothing on, against a floor of 10: the plan runs
         nothing all night, so nothing runs, however high a pid.starting_output would have started
-        the PID, and the setpoint recorded is the floor whatever the room reads now."""
+        the PID. The setpoint recorded is where the room is expected to drift by the end of the
+        cycle, between where it is and where it settles, not the floor: the floor is a limit, and
+        the plan expects to keep it, at no cost."""
         document = _planning(lower="10")
         document["model"]["constant"] = 20.0
         document["pid"]["starting_output"] = "1500"
@@ -2230,7 +2258,10 @@ class TestACycleWithAPlan:
             process.close()
         fields = _fields(_recorded_points(influx)[0])
         assert fields["planned"] == "true"
-        assert float(fields["setpoint"]) == pytest.approx(10.0)
+        assert 20.0 < float(fields["setpoint"]) < inside
+        assert float(fields["shortfall"]) == 0.0
+        assert "shortfall_at" not in fields
+        assert float(fields["plan_cost"]) == 0.0
         assert bridge.energised() == {"far": False, "near": False}
 
     def test_where_no_plan_can_be_made_the_integral_starts_from_pid_starting_output(self, state_directory, influx):

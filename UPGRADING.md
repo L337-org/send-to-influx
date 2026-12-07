@@ -4,6 +4,28 @@ Version-specific steps needed when moving between releases. Anything not listed 
 with no action: `settings.yaml` is never rewritten by an upgrade, and new configuration is
 optional with a safe default.
 
+## 7.1 to 7.2
+
+### A planned cycle's `setpoint` is the reading the plan intends, and the plan says what it expects
+
+**Who this affects:** anyone with a control that has a `plan`, and a Grafana panel or stored
+query on its `setpoint`. Nothing needs doing for a control to keep working.
+
+On a planned cycle, `setpoint` is now the reading the plan intends by the end of the cycle: its
+prediction from `estimate` and the level it commands, as `predicted` was in 7.0. In 7.1 it was
+the plan's target, which meant the lowest the plan was content to let the reading go on some
+cycles and where it intended to hold it on others, so it could not be read against `input`.
+New fields on planned cycles say what the plan expects over its horizon: `shortfall`, how far
+outside its limits in reading-hours, `shortfall_at`, from when, and `plan_cost`. The log says
+when a plan starts or stops expecting a shortfall.
+
+**What happens if you do nothing:** a panel on `setpoint` for a planned control shows the plan's
+expected reading from the upgrade on, close to `input` rather than near a limit.
+
+**What to do:** read a planned control's limits from `control_plan`'s `lower` and `upper`, which
+are unchanged, and add `shortfall` to a panel to see when the plan is spending to protect a
+limit.
+
 ## 7.0 to 7.1
 
 ### A control document groups its keys by what they belong to
