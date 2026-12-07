@@ -52,13 +52,18 @@ How this differs from the running control, so a result is read for what it is:
     dropped on steps where the control may not act, whether it leaves its devices in a state or
     leaves them unchanged.
 
-It reads no configuration and no credentials of its own: ``fetch`` asks for the InfluxDB
-credential at a prompt.
+``fetch`` takes where to read from the installation's settings file, ``--settings``, by default
+``settings.yaml`` in the project root as ``sendtoinflux.py`` does: InfluxDB's URL, the database the
+control records go to (the ``controls`` section) and each source's database, read as the service
+reads them. ``--url``, ``--database`` and ``--source-database`` override the file, and are needed
+only for what it does not say. The InfluxDB user and password are taken from the file where they
+are real values; on a packaged install they are in systemd-creds, which only the service can
+read, so ``fetch`` asks for what the file does not hold. Only InfluxDB 1.x is spoken: a settings
+file with an InfluxDB 2.x token is refused.
 
-  replay-planned-control.py fetch --url http://influx:8086 --database pid_db \\
-      --control conservatory_heating --from 2026-12-04T23:00:00Z --to 2026-12-05T07:00:00Z \\
-      --document doc.json --source-database openmeteo=weather_db --source-database zappi=myenergi_db \\
-      --output night.json
+  replay-planned-control.py fetch --control conservatory_heating \\
+      --from 2026-12-04T23:00:00Z --to 2026-12-05T07:00:00Z --document doc.json --output night.json
+  replay-planned-control.py fetch --settings /etc/send-to-influx/settings.yaml --control ...
   replay-planned-control.py estimator doc.json night.json
   replay-planned-control.py plans doc.json night.json --input car_charging=0 --at 02:01
   replay-planned-control.py simulate doc.json --start 2026-12-04T23:30:00Z --offset -0.8 \\
@@ -82,9 +87,12 @@ import sys
 import urllib.parse
 import urllib.request
 
+import yaml
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
 
 from toinflux.control_process import PREDICTION_TOLERANCE  # noqa: E402
+from toinflux.control_record import RECORD_SOURCE, record_destination  # noqa: E402
 from toinflux.controls import (  # noqa: E402
     is_clock_input,
     parameter_devices,
@@ -94,12 +102,16 @@ from toinflux.controls import (  # noqa: E402
 )
 from toinflux.exceptions import ConfigError  # noqa: E402
 from toinflux.general import source_class  # noqa: E402
-from toinflux.influx import FORECAST_FIELD_RE  # noqa: E402
+from toinflux.credentials import PLACEHOLDER_VALUES, SENTINEL_PREFIX  # noqa: E402
+from toinflux.influx import FORECAST_FIELD_RE, resolve_db  # noqa: E402
 from toinflux.lookahead import Lookahead  # noqa: E402
 from toinflux.lookup import value_at  # noqa: E402
 from toinflux.planner import drift_of  # noqa: E402
 from toinflux.plant_model import BiasEstimate, StateEstimate, bias_bound, bias_hours  # noqa: E402
 from toinflux.schedule import clock_reading  # noqa: E402
+
+#: The settings file fetch reads where --settings names none, as ``sendtoinflux.py`` defaults.
+DEFAULT_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "settings.yaml")
 
 #: How long the InfluxDB query may take, in seconds.
 QUERY_TIMEOUT = 60
@@ -334,11 +346,36 @@ def fetch(args):
     Args:
         args (argparse.Namespace): the parsed command line
     """
-    credential = getpass.getpass("InfluxDB credential (user:password): ").strip()
+    settings = _settings(args)
+    influx = settings.get("influx") if isinstance(settings.get("influx"), dict) else {}
+    if _real(influx.get("token"), "influx-token"):
+        sys.exit(
+            f"fetch: {args.settings_used!r} sets influx.token, so the installation writes to InfluxDB 2.x, "
+            "and fetch speaks only the 1.x query API"
+        )
+    url = args.url or influx.get("url")
+    database = args.database or record_destination(settings)
+    _require(url, "InfluxDB's URL", "influx.url", "--url", args)
+    _require(database, "the control records' database", f"{RECORD_SOURCE}.db", "--database", args)
+    measurements = _input_measurements(_document(args.document)) if args.document else {}
+    databases = {}
+    for source in sorted(measurements):
+        section = settings.get(source) if isinstance(settings.get(source), dict) else {}
+        databases[source] = dict(args.source_database).get(source) or resolve_db(section, influx)
+    unnamed = [source for source, name in databases.items() if not name]
+    if unnamed:
+        # Each source writes to a database of its own; asking the control's database would find
+        # nothing and save it as though the night had no readings.
+        sys.exit(
+            "fetch --document: no database found for "
+            + ", ".join(repr(source) for source in unnamed)
+            + f" in {_described(args)}; set the section's db, or name each with --source-database SOURCE=DB"
+        )
+    credential = _credential(influx)
     control = args.control.replace("'", "\\'")
     saved = _query(
-        args,
-        args.database,
+        url,
+        database,
         credential,
         f"SELECT * FROM control WHERE control='{control}' AND time >= '{args.from_}' AND time <= '{args.to}'",
         f"control {args.control!r}",
@@ -347,35 +384,22 @@ def fetch(args):
         start = _rfc3339(_unix(args.from_) - LOOKBACK_SECONDS)
         live_end, ahead_end = args.to, _rfc3339(_unix(args.to) + AHEAD_SECONDS)
         saved["inputs"] = {"live": {}, "forecast": {}}
-        measurements = _input_measurements(_document(args.document))
-        databases = dict(args.source_database)
-        unnamed = sorted(set(measurements) - set(databases))
-        if unnamed:
-            # Each source writes to a database of its own, named by its own section's db
-            # setting, which this script does not read; asking the control's database would
-            # find nothing and save it as though the night had no readings.
-            sys.exit(
-                "fetch --document: no database given for "
-                + ", ".join(repr(source) for source in unnamed)
-                + "; name each with --source-database SOURCE=DB, its section's db setting"
-            )
         for source, (live, forecast) in sorted(measurements.items()):
-            database = databases[source]
             reads = [("live", live, live_end, "readings")]
             if forecast is not None:
                 reads.append(("forecast", forecast, ahead_end, "forecasts"))
             for kind, measurement, end, what in reads:
                 answer = _query(
-                    args,
-                    database,
+                    url,
+                    databases[source],
                     credential,
                     _range_query(measurement, start, end),
                     f"{source!r} {what} in {measurement!r}",
                 )
                 if not _columns(answer):
                     print(
-                        f"no {what} found for {source!r} in {measurement!r} of database {database!r} "
-                        f"from {start} to {end}; check --source-database",
+                        f"no {what} found for {source!r} in {measurement!r} of database {databases[source]!r} "
+                        f"from {start} to {end}; check the source's db setting or --source-database",
                         file=sys.stderr,
                     )
                 saved["inputs"][kind][source] = answer
@@ -384,11 +408,88 @@ def fetch(args):
     print(f"saved to {args.output}")
 
 
-def _query(args, database, credential, query, what):
+def _settings(args):
+    """Return the parsed settings file fetch reads, or an empty one where there is none.
+
+    The default file is optional, so a copy of the data can be fetched from anywhere by naming
+    everything on the command line; a file named with ``--settings`` must exist.
+
+    Args:
+        args (argparse.Namespace): the parsed command line; ``settings_used`` is set to the
+            file read, or None
+
+    Returns:
+        dict: the settings, empty where no file was read
+    """
+    path = args.settings or DEFAULT_SETTINGS
+    args.settings_used = None
+    if not args.settings and not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            loaded = yaml.safe_load(handle)
+    except (OSError, yaml.YAMLError) as exc:
+        sys.exit(f"fetch: reading the settings file {path!r} failed: {exc}")
+    if not isinstance(loaded, dict):
+        sys.exit(f"fetch: the settings file {path!r} is not a mapping of settings")
+    args.settings_used = os.path.normpath(path)
+    print(f"settings from {args.settings_used}", file=sys.stderr)
+    return loaded
+
+
+def _described(args):
+    return f"the settings file {args.settings_used!r}" if args.settings_used else "no settings file"
+
+
+def _require(value, what, setting, flag, args):
+    if value:
+        return
+    if args.settings_used:
+        sys.exit(f"fetch: {what} is not known: {args.settings_used!r} sets no {setting}; set it there, or give {flag}")
+    sys.exit(f"fetch: {what} is not known: no settings file was read; give {flag}")
+
+
+def _real(value, name):
+    """Return whether a settings value is a real one, not empty, the example's or systemd-creds' placeholder.
+
+    Args:
+        value (object): the value from the settings file
+        name (str): the credential's systemd-creds name, such as ``influx-password``
+
+    Returns:
+        bool: True where the value can be sent
+    """
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and value != PLACEHOLDER_VALUES.get(name)
+        and not value.startswith(SENTINEL_PREFIX)
+    )
+
+
+def _credential(influx):
+    """Return ``user:password`` for InfluxDB, from the settings where real, otherwise asked for.
+
+    Args:
+        influx (dict): the settings' ``influx`` section, empty where there is none
+
+    Returns:
+        str: the credential; never printed
+    """
+    user = influx.get("user") if _real(influx.get("user"), "influx-user") else None
+    password = influx.get("password") if _real(influx.get("password"), "influx-password") else None
+    if user and password:
+        return f"{user}:{password}"
+    if user:
+        return f"{user}:" + getpass.getpass(f"InfluxDB password for {user!r}: ")
+    return getpass.getpass("InfluxDB credential (user:password): ").strip()
+
+
+def _query(server, database, credential, query, what):
     """Return InfluxDB's answer to one query, refusing one that is an error.
 
     Args:
-        args (argparse.Namespace): the parsed command line, for the server
+        server (str): InfluxDB's URL
         database (str): the database to ask
         credential (str): ``user:password``
         query (str): the InfluxQL
@@ -397,10 +498,10 @@ def _query(args, database, credential, query, what):
     Returns:
         dict: the parsed answer
     """
-    url = args.url.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": database, "q": query, "epoch": "s"})
+    url = server.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": database, "q": query, "epoch": "s"})
     request = urllib.request.Request(url)
     request.add_header("Authorization", "Basic " + base64.b64encode(credential.encode()).decode())
-    attempt = f"querying {args.url!r} database {database!r} for {what}"
+    attempt = f"querying {server!r} database {database!r} for {what}"
     try:
         with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:
             raw = response.read(MAX_ANSWER_BYTES + 1)
@@ -723,8 +824,12 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
 
     command = commands.add_parser("fetch", help=fetch.__doc__.split("\n", 1)[0])
-    command.add_argument("--url", required=True)
-    command.add_argument("--database", required=True)
+    command.add_argument(
+        "--settings",
+        help="the installation's settings file (default: settings.yaml in the project root, if there is one)",
+    )
+    command.add_argument("--url", help="InfluxDB's URL, in place of the settings' influx.url")
+    command.add_argument("--database", help="the control records' database, in place of the settings' controls.db")
     command.add_argument("--control", required=True)
     command.add_argument("--from", dest="from_", required=True, help="RFC 3339")
     command.add_argument("--to", required=True, help="RFC 3339")
@@ -736,7 +841,7 @@ def main(argv=None):
         action="append",
         default=[],
         metavar="SOURCE=DB",
-        help="with --document, the database a source writes to: its section's db setting; one per source read",
+        help="with --document, the database a source writes to, in place of its section's db setting",
     )
     command.set_defaults(run=fetch)
 

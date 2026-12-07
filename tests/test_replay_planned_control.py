@@ -8,6 +8,7 @@ a document and records as the control would: not what a plan decides, which
 ``tests/test_closed_loop.py`` is the authority on.
 """
 
+import base64
 import copy
 import importlib.util
 import io
@@ -285,21 +286,30 @@ class _Answer(io.BytesIO):
         return False
 
 
-def _fetch(tmp_path, *bodies, extra=()):
+def _fetch(
+    tmp_path, *bodies, extra=(), where=("--url", "http://influx.invalid:8086", "--database", "db"), typed="user:secret"
+):
+    """Run fetch against stubbed answers, with no settings file unless ``extra`` names one.
+
+    Returns:
+        tuple: the output path, the stubbed urlopen, and the stubbed prompt
+    """
     output = tmp_path / "night.json"
-    argv = ["fetch", "--url", "http://influx.invalid:8086", "--database", "db", "--control", "room"]
+    argv = ["fetch", *where, "--control", "room"]
     argv += ["--from", "2026-12-06T23:00:00Z", "--to", "2026-12-07T07:00:00Z", "--output", str(output), *extra]
     with (
-        patch.object(replay.getpass, "getpass", return_value="user:secret"),
+        # Never the developer's own settings.yaml in the project root.
+        patch.object(replay, "DEFAULT_SETTINGS", str(tmp_path / "absent.yaml")),
+        patch.object(replay.getpass, "getpass", return_value=typed) as prompted,
         patch.object(replay.urllib.request, "urlopen", side_effect=[_Answer(body) for body in bodies]) as opened,
     ):
         replay.main(argv)
-    return output, opened
+    return output, opened, prompted
 
 
 def test_fetch_saves_the_answer_and_sends_the_credential_in_a_header(tmp_path, capsys):
     body = json.dumps({"results": [{"statement_id": 0, "series": []}]}).encode()
-    output, opened = _fetch(tmp_path, body)
+    output, opened, _ = _fetch(tmp_path, body)
     assert json.loads(output.read_text()) == json.loads(body)
     request = opened.call_args.args[0]
     assert "secret" not in request.full_url
@@ -341,7 +351,7 @@ def test_fetch_with_the_document_saves_each_sources_readings_and_forecasts(tmp_p
     forecasts = _answer("weather_forecast", [{"time": START_SECONDS, "temperature_2m_forecast_4h": 3.0}])
     bodies = (control, json.dumps(weather).encode(), json.dumps(forecasts).encode())
     extra = ["--document", _document_file(tmp_path, plant), "--source-database", "openmeteo=weather_db"]
-    output, opened = _fetch(tmp_path, *bodies, extra=extra)
+    output, opened, _ = _fetch(tmp_path, *bodies, extra=extra)
     saved = json.loads(output.read_text())
     assert saved["inputs"] == {"live": {"openmeteo": weather}, "forecast": {"openmeteo": forecasts}}
     asked = [call.args[0].full_url for call in opened.call_args_list]
@@ -356,7 +366,7 @@ def test_fetch_with_the_document_refuses_a_source_with_no_database_named(tmp_pat
     control = json.dumps(_answer("control", [{"time": START_SECONDS, "input": 17.0}])).encode()
     with pytest.raises(SystemExit) as refused:
         _fetch(tmp_path, control, extra=["--document", _document_file(tmp_path, small_room(floor=18.0))])
-    assert "no database given for 'openmeteo'" in str(refused.value)
+    assert "no database found for 'openmeteo' in no settings file" in str(refused.value)
     assert "--source-database" in str(refused.value)
     assert not (tmp_path / "night.json").exists()
 
@@ -369,6 +379,94 @@ def test_fetch_says_when_a_source_has_nothing_saved(tmp_path, capsys):
     said = capsys.readouterr().err
     assert "no readings found for 'openmeteo' in 'weather' of database 'pid_db'" in said
     assert "no forecasts found for 'openmeteo' in 'weather_forecast'" in said
+
+
+def _settings_file(tmp_path, influx, **sections):
+    path = tmp_path / "settings.yaml"
+    path.write_text(json.dumps({"influx": influx, **sections}))  # JSON is YAML
+    return str(path)
+
+
+INFLUX = {"url": "http://influx.example:8086", "user": "reader", "password": "s3cret"}
+
+
+def _night_bodies():
+    control = json.dumps(_answer("control", [{"time": START_SECONDS, "input": 17.0}])).encode()
+    weather = json.dumps(_answer("weather", [{"time": START_SECONDS, "temperature_2m": 4.0}])).encode()
+    forecasts = json.dumps(_answer("weather_forecast", [{"time": START_SECONDS, "temperature_2m_forecast_4h": 3.0}]))
+    return control, weather, forecasts.encode()
+
+
+def test_fetch_takes_the_server_databases_and_credential_from_the_settings_file(tmp_path):
+    settings = _settings_file(tmp_path, INFLUX, controls={"db": "pid_db"}, openmeteo={"db": "weather_db"})
+    document = _document_file(tmp_path, small_room(floor=18.0))
+    _, opened, prompted = _fetch(
+        tmp_path, *_night_bodies(), where=(), extra=["--settings", settings, "--document", document]
+    )
+    prompted.assert_not_called()
+    asked = [call.args[0] for call in opened.call_args_list]
+    assert all(request.full_url.startswith("http://influx.example:8086/query?") for request in asked)
+    assert "db=pid_db&" in asked[0].full_url and all("db=weather_db&" in r.full_url for r in asked[1:])
+    sent = base64.b64decode(asked[0].get_header("Authorization").split()[1]).decode()
+    assert sent == "reader:s3cret"
+
+
+def test_the_command_line_wins_over_the_settings_file(tmp_path):
+    settings = _settings_file(tmp_path, INFLUX, controls={"db": "pid_db"}, openmeteo={"db": "weather_db"})
+    document = _document_file(tmp_path, small_room(floor=18.0))
+    extra = ["--settings", settings, "--document", document, "--source-database", "openmeteo=other_db"]
+    _, opened, _ = _fetch(
+        tmp_path, *_night_bodies(), where=("--url", "http://elsewhere:8086", "--database", "mine"), extra=extra
+    )
+    asked = [call.args[0].full_url for call in opened.call_args_list]
+    assert asked[0].startswith("http://elsewhere:8086/query?") and "db=mine&" in asked[0]
+    assert all("db=other_db&" in url for url in asked[1:])
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        "your_influx_password",
+        "<stored in systemd-creds - run 'send-to-influx-set-credential influx-password' to modify>",
+        "",
+    ],
+    ids=["the example's", "systemd-creds'", "empty"],
+)
+def test_a_password_the_file_does_not_hold_is_asked_for_with_the_user_filled_in(tmp_path, password):
+    settings = _settings_file(tmp_path, {**INFLUX, "password": password}, controls={"db": "pid_db"})
+    _, opened, prompted = _fetch(tmp_path, _night_bodies()[0], where=(), extra=["--settings", settings], typed="typed")
+    assert prompted.call_args.args[0] == "InfluxDB password for 'reader': "
+    sent = base64.b64decode(opened.call_args.args[0].get_header("Authorization").split()[1]).decode()
+    assert sent == "reader:typed"
+
+
+def test_a_settings_file_for_influxdb_2_is_refused(tmp_path):
+    settings = _settings_file(tmp_path, {**INFLUX, "token": "abc"}, controls={"bucket": "pid"})
+    with pytest.raises(SystemExit) as refused:
+        _fetch(tmp_path, where=(), extra=["--settings", settings])
+    assert "sets influx.token" in str(refused.value) and "1.x" in str(refused.value)
+    assert "abc" not in str(refused.value)
+
+
+def test_what_neither_the_file_nor_the_command_line_says_is_refused_naming_both(tmp_path):
+    settings = _settings_file(tmp_path, INFLUX)
+    with pytest.raises(SystemExit) as refused:
+        _fetch(tmp_path, where=(), extra=["--settings", settings])
+    message = str(refused.value)
+    assert "the control records' database is not known" in message
+    assert "sets no controls.db" in message and "--database" in message
+
+
+def test_without_a_settings_file_everything_comes_from_the_command_line(tmp_path):
+    with pytest.raises(SystemExit) as refused:
+        _fetch(tmp_path, where=("--database", "db"))
+    assert str(refused.value) == "fetch: InfluxDB's URL is not known: no settings file was read; give --url"
+
+
+def test_a_settings_file_named_but_missing_is_an_error(tmp_path):
+    with pytest.raises(SystemExit) as refused:
+        _fetch(tmp_path, where=(), extra=["--settings", str(tmp_path / "nowhere.yaml")])
+    assert "reading the settings file" in str(refused.value) and "nowhere.yaml" in str(refused.value)
 
 
 def _saved_night(tmp_path, rows, stored, readings):
