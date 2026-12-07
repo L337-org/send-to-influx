@@ -48,9 +48,10 @@ from toinflux.controls import (
 )
 from toinflux.exceptions import ConfigError, ToolParamError
 from toinflux.gating import Gate, commands_for
-from toinflux.general import render_external
+from toinflux.general import render_external, source_class
 from toinflux.influx import forecast_field_name, forecast_field_parts
 from toinflux.inputs import history_points, source_handler
+from toinflux.lookup import FORECAST, MISSING, PUBLISHED_LEAD, Value, value_at
 from toinflux.plant_model import PlantModel, rule_reads
 from toinflux.planner import (
     Commitment,
@@ -61,7 +62,6 @@ from toinflux.planner import (
     forecast_change,
     forecast_reach,
     forecast_spacing,
-    forecast_value,
     make_plan,
 )
 from toinflux.rules import RuleEvaluationError, RuleSyntaxError, parse_rule
@@ -99,10 +99,6 @@ FROM_CLOCK = "clock"
 FROM_FORECAST = "forecast"
 FROM_PUBLISHED = "published"
 
-#: The lead-time key a source's published values are kept under among an input's series. They
-#: are not forecasts and have no lead time; zero sorts first, so a published value is taken
-#: before any forecast, and its offset from the step is none.
-PUBLISHED_LEAD = 0
 
 #: How far past now a published series is read. Each source bounds what it stores; this only
 #: has to reach past that, and stays well inside MAX_FORECAST_POINTS at half-hour slots.
@@ -361,7 +357,7 @@ class Lookahead:
             if start < boundary:
                 values, origin = self._present_bindings(bindings, start), present
             else:
-                values, origin = self._future_bindings(start, forecasts)
+                values, origin = self._future_bindings(start, forecasts, now)
             steps.append(self._step(start, seconds, values, backoff))
             sources.append(origin)
             used.append({name: values[name] for name in origin if name in values})
@@ -489,12 +485,18 @@ class Lookahead:
                 values[name] = clock_reading(spec.get("field"), start, self.zone)
         return values
 
-    def _future_bindings(self, start, forecasts):
+    def _future_bindings(self, start, forecasts, now):
         """Return the bindings a future step is planned with, and where each input's came from.
+
+        **Each input's value from :func:`toinflux.lookup.value_at`**: the freshest forecast
+        covering the step's start, or for an input whose field names a lead, covering that long
+        after it. ``temperature_2m_forecast_4h`` is a look-ahead, the value four hours on: what
+        the same input reads live when the step arrives.
 
         Args:
             start (float): unix seconds the step begins
             forecasts (dict): from :func:`stored_forecasts`
+            now (float): unix seconds the plan is made at
 
         Returns:
             tuple: (name -> value, input name -> where it came from)
@@ -511,11 +513,16 @@ class Lookahead:
             elif name in forecasts:
                 offset, series, *span = forecasts[name]
                 moment = start + offset * 3600.0
-                found = forecast_value(series, moment) if not span else forecast_change(series, moment, span[0])
-                if found is None:
-                    raise PlanningError(f"input {name!r} has no stored forecast for {_rfc3339(start)}")
-                values[name] = float(found[0])
-                origin[name] = FROM_PUBLISHED if found[1] == PUBLISHED_LEAD else f"{FROM_FORECAST} {found[1]}h"
+                if span:
+                    change = forecast_change(series, moment, span[0])
+                    found = Value(MISSING) if change is None else Value(FORECAST, float(change[0]), lead=change[1])
+                else:
+                    found = value_at(moment, now, forecasts=series)
+                if not found.found:
+                    reach = "" if found.reaches is None else f"; its forecasts reach {_rfc3339(found.reaches)}"
+                    raise PlanningError(f"input {name!r} has no stored forecast for {_rfc3339(moment)}{reach}")
+                values[name] = float(found.value)
+                origin[name] = FROM_PUBLISHED if found.lead == PUBLISHED_LEAD else f"{FROM_FORECAST} {found.lead}h"
             elif "fallback" in spec:
                 values[name], origin[name] = float(spec["fallback"]), FROM_FALLBACK
             else:
@@ -1193,6 +1200,30 @@ def forecast_of(handler, section, spec):
     return base, offset, leads
 
 
+def is_look_ahead(spec, settings):
+    """Return whether an input's field names a forecast lead, and so reads that far ahead.
+
+    ``temperature_2m_forecast_4h`` is the temperature four hours after the moment it is read
+    at, live or at a plan's step; ``temperature_2m`` is the temperature at it.
+
+    Args:
+        spec (dict): the input's declaration
+        settings (dict): the whole parsed settings document
+
+    Returns:
+        bool: True for a field naming a lead this installation collects
+    """
+    source = spec.get("source")
+    if not isinstance(source, str):
+        return False
+    try:
+        handler = source_class(source)
+    except ConfigError:
+        return False
+    forecast = forecast_of(handler, settings.get(source.lower()), spec)
+    return forecast is not None and forecast[1] > 0
+
+
 def stored_forecasts(
     session, settings, lookahead, now, enabled, settings_file=None, deadline=None, clock=time.monotonic
 ):
@@ -1232,39 +1263,73 @@ def stored_forecasts(
         with source_handler(
             spec["source"], enabled, settings_file=settings_file, instance=spec.get("instance")
         ) as handler:
-            # The handler's own section, which is also what the reads resolve the database from.
-            forecast = forecast_of(handler, handler.source_settings, spec)
-            if forecast is None:
-                continue
-            base, offset, leads = forecast
-            series = {}
-            for lead in leads:
-                if deadline is not None and clock() > deadline:
-                    raise PlanningError("reading the stored forecasts took longer than planning may take")
-                published = lead == PUBLISHED_LEAD
-                points = history_points(
-                    session,
-                    settings,
-                    handler,
-                    base if published else forecast_field_name(base, lead),
-                    _rfc3339(now - _LOOKBACK_SECONDS),
-                    _rfc3339(now + (_PUBLISHED_READ_HOURS if published else lead + 1) * 3600.0),
-                    MAX_FORECAST_POINTS + 1,
-                    ahead=published,
-                )
-                if len(points) > MAX_FORECAST_POINTS:
-                    raise PlanningError(
-                        f"input {name!r}: the {'published values' if published else f'{lead}h forecast'} of "
-                        f"{base!r} hold more than {MAX_FORECAST_POINTS} points ahead, more than a plan reads"
-                    )
-                series[lead] = points
+            read = input_forecasts(session, settings, handler, name, spec, now, deadline, clock)
+            section = handler.source_settings
+        if read is None:
+            continue
+        offset, series = read
         if spec.get("difference") is True:
             # A difference reads the change between two of the field's points, which the collector
             # writes an interval apart, so the forecast's change over that interval stands for it.
-            found[name] = (offset, series, _collection_interval(handler.source_settings, series))
+            found[name] = (offset, series, _collection_interval(section, series))
         else:
             found[name] = (offset, series)
     return found
+
+
+def input_forecasts(session, settings, handler, name, spec, now, deadline=None, clock=time.monotonic):
+    """Return one input's stored forecasts around now, or None where its field is not forecast here.
+
+    One range query per collected lead time, from a little before now to as far as that lead
+    reaches. Shared by :func:`stored_forecasts`, for a plan, and by a live cycle whose reading
+    is too old or whose field is a look-ahead, so both read the same series.
+
+    Args:
+        session (requests.Session): the session to query through
+        settings (dict): the whole parsed settings document
+        handler (DataHandler): the input's source handler, scoped to its instance
+        name (str): the input's name, for messages
+        spec (dict): the input's declaration
+        now (float): unix seconds
+        deadline (float or None): when the reads must finish, on ``clock``
+        clock (callable): what the deadline is measured on
+
+    Returns:
+        tuple or None: ``(lead hours of the input's own field or 0, lead hours -> (unix seconds,
+        value) slots oldest first)``
+
+    Raises:
+        SourceConnectionError: where InfluxDB cannot be read
+        PlanningError: where a series is longer than :data:`MAX_FORECAST_POINTS`, or the deadline
+            passes before the reads are done
+    """
+    # The handler's own section, which is also what the reads resolve the database from.
+    forecast = forecast_of(handler, handler.source_settings, spec)
+    if forecast is None:
+        return None
+    base, offset, leads = forecast
+    series = {}
+    for lead in leads:
+        if deadline is not None and clock() > deadline:
+            raise PlanningError("reading the stored forecasts took longer than planning may take")
+        published = lead == PUBLISHED_LEAD
+        points = history_points(
+            session,
+            settings,
+            handler,
+            base if published else forecast_field_name(base, lead),
+            _rfc3339(now - _LOOKBACK_SECONDS),
+            _rfc3339(now + (_PUBLISHED_READ_HOURS if published else lead + 1) * 3600.0),
+            MAX_FORECAST_POINTS + 1,
+            ahead=published,
+        )
+        if len(points) > MAX_FORECAST_POINTS:
+            raise PlanningError(
+                f"input {name!r}: the {'published values' if published else f'{lead}h forecast'} of "
+                f"{base!r} hold more than {MAX_FORECAST_POINTS} points ahead, more than a plan reads"
+            )
+        series[lead] = points
+    return offset, series
 
 
 def _collection_interval(section, series):

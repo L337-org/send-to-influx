@@ -42,6 +42,7 @@ isn't covered here, look in `architecture/`.
 │   ├── plant_model.py      # the model of a control's plant: fitted from its history, stepped by a planner
 │   ├── planner.py          # planning a control's output ahead from the model, its limits and a cost
 │   ├── lookahead.py        # the steps a planner plans over: stored forecasts, the clock, fallbacks, the gate
+│   ├── lookup.py           # a field's value at a moment: a fresh reading, else the freshest forecast covering it
 │   ├── credentials.py      # systemd-creds substitution into loaded settings
 │   ├── credential_cli.py   # send-to-influx-set-credential
 │   ├── influx.py           # DataHandler base class - owns send_data() (line protocol, handed to the writer)
@@ -344,6 +345,10 @@ suite runs them shorter to stay quick. To run the long ones locally:
 ```bash
 CLOSED_LOOP_HOURS=6 .venv/bin/pytest tests/test_closed_loop.py -n auto
 ```
+
+To explain a real night rather than a simulated one, `scripts/replay-planned-control.py` replays a
+planned control's estimator and plans from its recorded cycles, and runs what-if nights against a
+room that differs from the model. Its docstring lists how it differs from the running control.
 
 ### Slack notifications
 

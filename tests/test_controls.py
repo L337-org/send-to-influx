@@ -2277,6 +2277,42 @@ class TestWhatIsSaidAboutAPlan:
         assert not any(warning.startswith("plan.lower") for warning in control_warnings(document))
 
 
+class TestWhatIsSaidAboutALookAhead:
+    """A plan reading a look-ahead field at each step reads the value that long after the step."""
+
+    def _planning_with_dew_ahead(self, rule="if(minute_of_day >= 1410 or minute_of_day < 480, dew_3h + 3, 0)"):
+        document = a_planning_control(lower=rule)
+        document["inputs"]["dew_3h"] = {"source": "openmeteo", "field": "dew_point_2m_forecast_3h"}
+        return document
+
+    def test_a_plan_reading_one_is_told_which_input_and_what_to_read_instead(self):
+        warnings = [w for w in control_warnings(self._planning_with_dew_ahead(), FORECASTING) if "look-ahead" in w]
+        assert warnings == [
+            "inputs.dew_3h: 'dew_point_2m_forecast_3h' is a look-ahead, so at each plan step it is the forecast 3 "
+            "hours after the step, not at it; to plan with the value at each step, read 'dew_point_2m' instead"
+        ]
+
+    def test_without_settings_it_is_judged_by_the_fields_name(self):
+        assert any("is a look-ahead" in warning for warning in control_warnings(self._planning_with_dew_ahead()))
+
+    def test_a_field_merely_named_like_one_on_a_source_with_no_forecasts_is_not_a_look_ahead(self):
+        document = self._planning_with_dew_ahead()
+        document["inputs"]["dew_3h"] = {"source": "hue", "field": "sensor_forecast_3h"}
+        assert not any("look-ahead" in warning for warning in control_warnings(document, FORECASTING))
+
+    def test_one_only_the_pid_reads_is_not_warned_about(self):
+        """Acting now on what is coming is what a look-ahead is for."""
+        document = a_planning_control()
+        document["inputs"]["dew_3h"] = {"source": "openmeteo", "field": "dew_point_2m_forecast_3h"}
+        document["pid"]["setpoint"] = "dew_3h + 3"
+        assert not any("look-ahead" in warning for warning in control_warnings(document, FORECASTING))
+
+    def test_a_control_with_no_plan_is_not_warned_about(self):
+        document = self._planning_with_dew_ahead()
+        del document["plan"]
+        assert not any("look-ahead" in warning for warning in control_warnings(document, FORECASTING))
+
+
 class TestValidatingLoadsNoMcp:
     def test_checking_a_document_loads_nothing_from_the_mcp_layer(self):
         """A control process validates its document at start and never loads the MCP SDK. The

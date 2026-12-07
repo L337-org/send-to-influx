@@ -214,11 +214,25 @@ everything it acts on is in the history and can be read back. Collecting it is t
 `forecast_hours` setting (see [UNITS.md](UNITS.md#forecasts)), and a control naming a lead
 time or a field that is not collected is refused, with a message naming the setting to change.
 
-**How old a forecast is** is judged against the time it is for, because that is how it is
-stamped. The newest four-hour forecast collected just now is for about four hours from now,
-and reads as fresh. One whose newest point is for only one hour from now was collected about
-three hours ago, reads as three hours old, and past its `max_age` is not acted on, like any
-other stale reading. A forecast is never fetched live, however old it is.
+**A forecast field is a look-ahead.** `temperature_2m_forecast_4h` is the temperature four
+hours after the moment it is read at: four hours from now in a live cycle, four hours after
+each step in a plan. To read the temperature at the moment itself, name `temperature_2m`. A
+document whose plan reads a look-ahead is warned about when it is saved or checked, naming the
+base field to read instead, because a plan step holding a value hours later is rarely intended.
+
+**It takes the freshest forecast covering that moment**, from the shortest collected lead
+time whose slot covers it, so normally the four-hour lead itself. Where that lead has stopped
+being written, a longer lead still covering the moment is used; only where none covers it is
+the stored four-hour point judged against its `max_age`, its age measured from the time it is
+for. A forecast is never fetched live, however old it is.
+
+**A reading too old to act on gives way to the forecast for now.** An input on a field the
+installation forecasts, such as `dew_point_2m`, whose reading is past its `max_age`, takes the
+freshest stored forecast covering now instead of failing the cycle or taking its `fallback`.
+The journal says so once, at WARNING, when that starts, and once when it stops, naming what
+took over: a young enough reading, or the `fallback` where no forecast covers now any more.
+Where no forecast covers now either, the cycle fails, or takes the `fallback` if there is one.
+A plan's future steps choose the same way (see "Where each future step's inputs come from").
 
 Reading Octopus's smart-charging dispatches
 -------------------------------------------
@@ -1755,7 +1769,8 @@ Every input the plan reads at a future step - the model's inputs, and what `lowe
 * **a stored forecast of its field**, from the shortest collected lead time whose series reaches
   the step. An input on `temperature_2m` takes the stored `temperature_2m_forecast_<N>h` series;
   one on carbonintensity's `intensity_actual` takes `intensity_forecast_<N>h`. An input that
-  names a forecast field itself takes the forecast that far past each step;
+  names a forecast field itself is a look-ahead, and takes the freshest forecast for that far
+  past each step;
 * **a published value of its field**, where its source publishes values ahead and the
   installation collects them: an input on octopus's `unit_rate_p_per_kwh` takes the rate stored
   for each step's half-hour with `octopus.rates_ahead` on, and one on `dispatches` or

@@ -56,7 +56,8 @@ from toinflux.general import (
     without_moving_detail,
 )
 from toinflux.inputs import input_max_age, read_input, source_handler
-from toinflux.lookahead import PLAN_KEY, Lookahead, stored_forecasts
+from toinflux.lookahead import PLAN_KEY, Lookahead, input_forecasts, is_look_ahead, stored_forecasts
+from toinflux.lookup import PUBLISHED_LEAD, value_at
 from toinflux.planner import PlanningError, drift_of
 from toinflux.plant_model import BiasEstimate, StateEstimate, bias_bound, bias_hours
 from toinflux.rules import RuleEvaluationError
@@ -89,7 +90,7 @@ PREDICTION_TOLERANCE = 0.5
 _PLAN_MOVING = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|\d+ of \d+ steps|reach \d+ minutes|step \d+")
 
 
-def gather(document, settings, session, settings_file=None, now=None, fallbacks=None):
+def gather(document, settings, session, settings_file=None, now=None, fallbacks=None, forecast=None):
     """Return name -> value for everything a control's rules may read.
 
     Parameters first, then inputs, so a parameter can never quietly shadow a reading: the
@@ -113,6 +114,9 @@ def gather(document, settings, session, settings_file=None, now=None, fallbacks=
         now (float or None): the clock, for tests
         fallbacks (dict or None): filled with input name -> the failure its fallback stood in
             for, so the caller can report it; left alone where None
+        forecast (dict or None): filled with input name -> the :class:`~toinflux.lookup.Value`
+            a stored forecast gave for now where its reading was too old, so the caller can
+            report it; left alone where None
 
     Returns:
         dict: name -> value, every reading finite. The controller checks the finished rule
@@ -138,7 +142,7 @@ def gather(document, settings, session, settings_file=None, now=None, fallbacks=
             bindings[name] = clock_reading(spec.get("field"), moment, control_zone(document))
             continue
         try:
-            bindings[name] = _usable_reading(name, spec, settings, session, settings_file, now)
+            bindings[name] = _usable_reading(name, spec, settings, session, settings_file, moment, forecast)
         except NeverWrittenError:
             # A field never written is most likely misspelt; a fallback would hide that.
             raise
@@ -151,8 +155,13 @@ def gather(document, settings, session, settings_file=None, now=None, fallbacks=
     return bindings
 
 
-def _usable_reading(name, spec, settings, session, settings_file, now):
+def _usable_reading(name, spec, settings, session, settings_file, now, forecast=None):
     """Return one input's value, or raise saying why it cannot be acted on.
+
+    **The value :func:`toinflux.lookup.value_at` gives for now**, as a plan's step gives it for
+    the step: the reading where it is young enough, otherwise the freshest stored forecast
+    covering now. A field that names a lead (``temperature_2m_forecast_4h``) is a look-ahead,
+    so it is the freshest forecast covering that long from now.
 
     Args:
         name (str): the input's name in the document, for messages
@@ -160,7 +169,9 @@ def _usable_reading(name, spec, settings, session, settings_file, now):
         settings (dict): the whole parsed settings document
         session (requests.Session): the session to read through
         settings_file (str or None): the settings path the process was started with
-        now (float or None): the clock, for tests
+        now (float): the cycle's moment
+        forecast (dict or None): filled with name -> the Value a forecast gave in place of a
+            reading too old to use
 
     Returns:
         float: the value, finite and young enough
@@ -172,15 +183,26 @@ def _usable_reading(name, spec, settings, session, settings_file, now):
     """
     reading = read_input(session, settings, spec, settings_file=settings_file, now=now)
     limit = input_max_age(spec, settings)
-    if reading.age > limit:
+    found = None
+    if spec.get("difference") is not True and (reading.age > limit or is_look_ahead(spec, settings)):
+        found = _forecast_for_now(name, spec, settings, session, settings_file, now, reading, limit)
+    if found is not None and found.found:
+        # A forecast covering the moment, which its slot makes current however long ago it
+        # was made: the freshest data there is for it, so the reading's age no longer applies.
+        if reading.age > limit and forecast is not None:
+            forecast[name] = found
+        value = found.value
+    elif reading.age > limit:
         # Raised rather than returned, and as a cycle failure rather than a config
         # fault: acting on a value that stopped being true an hour ago is the failure
         # this bound exists to prevent, and the source may well be back next cycle.
         raise RuleEvaluationError(
             f"input {name!r} is {reading.age:.0f}s old, past the {limit:.0f}s it may be "
-            f"acted on: reading {spec.get('field')!r} from {spec.get('source')!r}"
+            f"acted on: reading {spec.get('field')!r} from {spec.get('source')!r}, and no stored forecast covers now"
         )
-    if not math.isfinite(reading.value):
+    else:
+        value = reading.value
+    if not math.isfinite(value):
         # Same shape as the staleness check above, and the same answer: this cycle has
         # failed, not this control. A nan or an infinity in the stored series is a bad
         # point rather than a bad document, and the next one written may be fine.
@@ -190,10 +212,42 @@ def _usable_reading(name, spec, settings, session, settings_file, now):
         # worked example's own `max(target, dew + 5)` hands back the target as though
         # nothing had happened. By the time the controller looks, there is nothing to see.
         raise RuleEvaluationError(
-            f"input {name!r} read {reading.value!r} from {spec.get('field')!r} of "
+            f"input {name!r} read {value!r} from {spec.get('field')!r} of "
             f"{spec.get('source')!r}, which is not a value a control can act on"
         )
-    return reading.value
+    return value
+
+
+def _forecast_for_now(name, spec, settings, session, settings_file, now, reading, limit):
+    """Return what the lookup gives an input for now, or None where its field is not forecast.
+
+    Args:
+        name (str): the input's name, for messages
+        spec (dict): its declaration
+        settings (dict): the whole parsed settings document
+        session (requests.Session): the session to read through
+        settings_file (str or None): the settings path the process was started with
+        now (float): the cycle's moment
+        reading (InputReading): what :func:`read_input` returned
+        limit (float): the input's max_age
+
+    Returns:
+        Value or None: from :func:`toinflux.lookup.value_at`
+    """
+    with source_handler(
+        spec["source"], enabled_sources(settings), settings_file=settings_file, instance=spec.get("instance")
+    ) as handler:
+        try:
+            read = input_forecasts(session, settings, handler, name, spec, now)
+        except PlanningError as exc:
+            # A series too long to read is no forecast for now; the reading is judged as it is.
+            logging.warning("Control input %r: its stored forecasts could not be read: %s", name, render_external(exc))
+            return None
+    if read is None:
+        return None
+    offset, series = read
+    own = None if offset else (reading.timestamp, reading.value)
+    return value_at(now + offset * 3600.0, now, reading=own, max_age=limit, forecasts=series)
 
 
 def command_devices(name, document, commands, settings_file=None, transitions=None, forced=False, *, enabled) -> None:
@@ -576,15 +630,21 @@ class ControlProcess:
             dict: name -> value
         """
         if self._bindings is None:
-            fallbacks = {}
+            fallbacks, forecast = {}, {}
             self._bindings = gather(
-                self.document, self.settings, self._session, settings_file=self.settings_file, fallbacks=fallbacks
+                self.document,
+                self.settings,
+                self._session,
+                settings_file=self.settings_file,
+                fallbacks=fallbacks,
+                forecast=forecast,
             )
             self._fallen_back = frozenset(fallbacks)
-            self._report_fallbacks(fallbacks)
+            self._report_fallbacks(fallbacks, forecast)
+            self._report_forecasts(forecast, fallbacks)
         return self._bindings
 
-    def _report_fallbacks(self, fallbacks) -> None:
+    def _report_fallbacks(self, fallbacks, forecast=None) -> None:
         """Say once when an input starts using its fallback, and once when it stops.
 
         Keyed per input, and identified by the input alone rather than by the rendered
@@ -595,8 +655,12 @@ class ControlProcess:
         Only inputs this cycle actually read are cleared, which is all of them, because
         gather either reads every input or raises and never reaches here.
 
+        Where a stored forecast replaced the fallback, the end says so rather than that the
+        reading is usable: the reading is still too old.
+
         Args:
             fallbacks (dict): input name -> the failure its fallback stood in for
+            forecast (dict or None): input name -> the forecast standing in this cycle
         """
         for name, spec in (self.document.get("inputs") or {}).items():
             if not (isinstance(spec, dict) and "fallback" in spec):
@@ -613,8 +677,49 @@ class ControlProcess:
                     render_external(fallbacks[name]),
                     identity=name,
                 )
+            elif name in (forecast or {}):
+                self._problems.cleared(
+                    problem, "Control %r has a stored forecast for input %r in place of its fallback", self.name, name
+                )
             else:
                 self._problems.cleared(problem, "Control %r has a usable reading for input %r again", self.name, name)
+
+    def _report_forecasts(self, forecast, fallbacks=None) -> None:
+        """Say once when an input's reading is too old and a stored forecast stands in, and once when it stops.
+
+        Keyed per input, as the fallbacks are, so the forecast's changing value does not make
+        each cycle look like a new problem. Where the fallback replaced the forecast, the end
+        says so rather than that the reading is young enough: it is still too old.
+
+        Args:
+            forecast (dict): input name -> the Value the forecast gave
+            fallbacks (dict or None): input name -> the failure its fallback stood in for this cycle
+        """
+        for name, spec in (self.document.get("inputs") or {}).items():
+            if not isinstance(spec, dict):
+                continue
+            problem = ("forecast", name)
+            if name in forecast:
+                found = forecast[name]
+                self._problems.report(
+                    problem,
+                    logging.WARNING,
+                    "Control %r is using the %s for now for input %r, because its reading of %r is older than its "
+                    "max_age",
+                    self.name,
+                    "published value" if found.lead == PUBLISHED_LEAD else f"{found.lead}h forecast",
+                    name,
+                    spec.get("field"),
+                    identity=name,
+                )
+            elif name in (fallbacks or {}):
+                self._problems.cleared(
+                    problem, "Control %r has no stored forecast covering now for input %r any more", self.name, name
+                )
+            else:
+                self._problems.cleared(
+                    problem, "Control %r has a reading young enough for input %r again", self.name, name
+                )
 
     def cycle(self, dt=None, moment=None, sleep=time.sleep):
         """Run one cycle window to its end, and return what was decided.

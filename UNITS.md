@@ -176,6 +176,12 @@ a control input names the source itself, `openmeteo` or `carbonintensity`, with 
 the installation collects, and reads it from the forecast measurement; see
 [CONTROLS.md](CONTROLS.md#reading-a-forecast).
 
+**A control takes the value for a moment from the freshest data covering it**: a reading young
+enough for the input's `max_age`, otherwise the forecast from the shortest lead time with a slot
+covering the moment. So `dew_point_2m` read when its reading is stale, or at a plan's future step,
+is the newest forecast for that time, and `dew_point_2m_forecast_8h` is the value eight hours
+after the moment it is read at, not the eight-hour forecast of the moment itself.
+
 ## Octopus Energy (`octopus`)
 
 | Field | Unit | Notes |
