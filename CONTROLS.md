@@ -223,14 +223,15 @@ base field to read instead, because a plan step holding a value hours later is r
 **It takes the freshest forecast covering that moment**, from the shortest collected lead
 time whose slot covers it, so normally the four-hour lead itself. Where that lead has stopped
 being written, a longer lead still covering the moment is used; only where none covers it is
-the stored four-hour point judged against its `max_age`, as before, its age measured from the
-time it is for. A forecast is never fetched live, however old it is.
+the stored four-hour point judged against its `max_age`, its age measured from the time it is
+for. A forecast is never fetched live, however old it is.
 
 **A reading too old to act on gives way to the forecast for now.** An input on a field the
 installation forecasts, such as `dew_point_2m`, whose reading is past its `max_age`, takes the
 freshest stored forecast covering now instead of failing the cycle or taking its `fallback`.
-The journal says so once, at WARNING, when that starts and once when a young enough reading
-returns. Where no forecast covers now either, the cycle fails or takes the fallback as before.
+The journal says so once, at WARNING, when that starts, and once when it stops, naming what
+took over: a young enough reading, or the `fallback` where no forecast covers now any more.
+Where no forecast covers now either, the cycle fails, or takes the `fallback` if there is one.
 A plan's future steps choose the same way (see "Where each future step's inputs come from").
 
 Reading Octopus's smart-charging dispatches

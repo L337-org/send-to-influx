@@ -2776,8 +2776,8 @@ def _warn_about_look_aheads(document, settings, warnings) -> None:
     ``dew_point_2m_forecast_8h``, is the forecast eight hours on from whenever it is read: in a
     PID rule that is the point, acting now on what is coming. In what a plan reads at each step
     it is rarely what was meant: a floor written as ``dew_forecast_8h + 2`` holds each step to
-    the dew point eight hours later, and the conservatory's held the night to midday's. The
-    field's own quantity is read at each step from the freshest forecast covering it.
+    the dew point eight hours later. The field's own quantity is read at each step from the
+    freshest forecast covering it.
 
     Args:
         document (dict): the control document

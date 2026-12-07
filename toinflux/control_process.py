@@ -640,11 +640,11 @@ class ControlProcess:
                 forecast=forecast,
             )
             self._fallen_back = frozenset(fallbacks)
-            self._report_fallbacks(fallbacks)
-            self._report_forecasts(forecast)
+            self._report_fallbacks(fallbacks, forecast)
+            self._report_forecasts(forecast, fallbacks)
         return self._bindings
 
-    def _report_fallbacks(self, fallbacks) -> None:
+    def _report_fallbacks(self, fallbacks, forecast=None) -> None:
         """Say once when an input starts using its fallback, and once when it stops.
 
         Keyed per input, and identified by the input alone rather than by the rendered
@@ -655,8 +655,12 @@ class ControlProcess:
         Only inputs this cycle actually read are cleared, which is all of them, because
         gather either reads every input or raises and never reaches here.
 
+        Where a stored forecast replaced the fallback, the end says so rather than that the
+        reading is usable: the reading is still too old.
+
         Args:
             fallbacks (dict): input name -> the failure its fallback stood in for
+            forecast (dict or None): input name -> the forecast standing in this cycle
         """
         for name, spec in (self.document.get("inputs") or {}).items():
             if not (isinstance(spec, dict) and "fallback" in spec):
@@ -673,17 +677,23 @@ class ControlProcess:
                     render_external(fallbacks[name]),
                     identity=name,
                 )
+            elif name in (forecast or {}):
+                self._problems.cleared(
+                    problem, "Control %r has a stored forecast for input %r in place of its fallback", self.name, name
+                )
             else:
                 self._problems.cleared(problem, "Control %r has a usable reading for input %r again", self.name, name)
 
-    def _report_forecasts(self, forecast) -> None:
+    def _report_forecasts(self, forecast, fallbacks=None) -> None:
         """Say once when an input's reading is too old and a stored forecast stands in, and once when it stops.
 
         Keyed per input, as the fallbacks are, so the forecast's changing value does not make
-        each cycle look like a new problem.
+        each cycle look like a new problem. Where the fallback replaced the forecast, the end
+        says so rather than that the reading is young enough: it is still too old.
 
         Args:
             forecast (dict): input name -> the Value the forecast gave
+            fallbacks (dict or None): input name -> the failure its fallback stood in for this cycle
         """
         for name, spec in (self.document.get("inputs") or {}).items():
             if not isinstance(spec, dict):
@@ -701,6 +711,10 @@ class ControlProcess:
                     name,
                     spec.get("field"),
                     identity=name,
+                )
+            elif name in (fallbacks or {}):
+                self._problems.cleared(
+                    problem, "Control %r has no stored forecast covering now for input %r any more", self.name, name
                 )
             else:
                 self._problems.cleared(

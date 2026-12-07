@@ -3249,6 +3249,53 @@ class TestAValueForNow:
             reading("dew_point_2m", age=3600)
 
 
+def _reporting_control():
+    from toinflux.general import RepeatingProblem
+
+    control = ControlProcess.__new__(ControlProcess)
+    control.name = "room"
+    control.document = {"inputs": {"dew": {"source": "openmeteo", "field": "dew_point_2m", "fallback": 0}}}
+    control._problems = RepeatingProblem()
+    return control
+
+
+def _report_cycle(control, fallbacks, forecast):
+    control._report_fallbacks(fallbacks, forecast)
+    control._report_forecasts(forecast, fallbacks)
+
+
+def test_a_forecast_giving_way_to_the_fallback_does_not_say_the_reading_returned(state_directory, caplog):
+    from toinflux.lookup import FORECAST, Value
+
+    control = _reporting_control()
+    caplog.set_level(logging.DEBUG)
+    _report_cycle(control, {}, {"dew": Value(FORECAST, 9.0, lead=4)})
+    caplog.clear()
+    _report_cycle(control, {"dew": RuleEvaluationError("stale, and no stored forecast covers now")}, {})
+    said = [record.getMessage() for record in caplog.records if record.levelno >= logging.INFO]
+    assert said[0].startswith("Control 'room' is using the fallback 0 for input 'dew'")
+    assert said[1:] == [
+        "Control 'room' has no stored forecast covering now for input 'dew' any more (after 1 failure(s))"
+    ]
+    assert not any("again" in line for line in said)
+
+
+def test_the_fallback_giving_way_to_a_forecast_does_not_say_the_reading_is_usable(state_directory, caplog):
+    from toinflux.lookup import FORECAST, Value
+
+    control = _reporting_control()
+    caplog.set_level(logging.DEBUG)
+    _report_cycle(control, {"dew": RuleEvaluationError("stale, and no stored forecast covers now")}, {})
+    caplog.clear()
+    _report_cycle(control, {}, {"dew": Value(FORECAST, 9.0, lead=4)})
+    said = [record.getMessage() for record in caplog.records if record.levelno >= logging.INFO]
+    assert (
+        said[0] == "Control 'room' has a stored forecast for input 'dew' in place of its fallback (after 1 failure(s))"
+    )
+    assert said[1].startswith("Control 'room' is using the 4h forecast for now for input 'dew'")
+    assert len(said) == 2
+
+
 def test_a_forecast_standing_in_for_a_stale_reading_is_reported_once_and_its_end_once(state_directory, caplog):
     from toinflux.lookup import FORECAST, Value
 
