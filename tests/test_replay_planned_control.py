@@ -358,8 +358,18 @@ def test_fetch_with_the_document_saves_each_sources_readings_and_forecasts(tmp_p
     assert "FROM+%22weather%22" in asked[1] and "FROM+%22weather_forecast%22" in asked[2]
     # The control's records from its own database, each source's from the source's.
     assert "db=db&" in asked[0] and all("db=weather_db&" in url for url in asked[1:])
-    # From three hours before the night, and forecasts to two days past it.
-    assert "2026-12-06T20%3A00%3A00Z" in asked[1] and "2026-12-09T07%3A00%3A00Z" in asked[2]
+    # From three hours before the night, and forecasts to the plan's hour-long horizon past its
+    # last cycle, and a slot more.
+    assert "2026-12-06T20%3A00%3A00Z" in asked[1] and "2026-12-07T08%3A30%3A00Z" in asked[2]
+
+
+def test_fetch_reads_forecasts_as_far_as_a_look_ahead_reads_past_the_horizon(tmp_path):
+    document = copy.deepcopy(small_room(floor=18.0).document)
+    document["inputs"]["outside"]["field"] = "temperature_2m_forecast_24h"
+    extra = ["--document", _document_file(tmp_path, None, document), "--source-database", "openmeteo=weather_db"]
+    _, opened, _ = _fetch(tmp_path, *_night_bodies(), extra=extra)
+    # 07:00, the one-hour horizon, 24 hours of look-ahead, and a slot.
+    assert "2026-12-08T08%3A30%3A00Z" in opened.call_args_list[2].args[0].full_url
 
 
 def test_fetch_with_the_document_refuses_a_source_with_no_database_named(tmp_path):
@@ -507,6 +517,43 @@ def test_a_replay_reads_saved_inputs_as_they_stood_at_each_cycle(tmp_path, capsy
     # No --input needed: plans reads outside from what was saved.
     replay.main(["plans", _document_file(tmp_path, plant, document), records])
     assert capsys.readouterr().out.startswith("12:00 recorded:")
+
+
+def _difference_room(stored_series=None):
+    """A Replay whose outside input is a difference with a fallback, and two saved readings."""
+    from tests.test_lookup import NOW
+
+    document = copy.deepcopy(small_room(floor=18.0).document)
+    document["inputs"]["outside"].update({"difference": True, "fallback": 5.0, "max_age": 600})
+    readings = [(NOW - 120, 99.0), (NOW - 60, 100.0)]
+    return replay.Replay(document, {}, stored={"outside": (0, readings, stored_series or {})}), NOW
+
+
+def test_a_difference_input_replays_its_change_now_and_its_fallback_later():
+    one, now = _difference_room()
+    assert one.values_at(now)["outside"] == 1.0
+    assert one.values_at(now + HOUR_SECONDS, now=now)["outside"] == 5.0
+
+
+def test_a_difference_input_too_old_now_takes_its_fallback():
+    one, now = _difference_room()
+    assert one.values_at(now + 3600, now=now + 3600)["outside"] == 5.0
+
+
+def test_a_difference_input_whose_field_is_forecast_must_be_given():
+    one, now = _difference_room({4: [(now_slot, 1.0) for now_slot in (0.0, 1800.0)]})
+    with pytest.raises(SystemExit) as refused:
+        one.values_at(now + HOUR_SECONDS, now=now)
+    assert "--input outside=value" in str(refused.value)
+
+
+def test_an_input_with_nothing_saved_for_a_step_takes_its_fallback():
+    from tests.test_lookup import NOW
+
+    plant = small_room(floor=18.0)  # outside has fallback 5.0
+    one = replay.Replay(plant.document, {}, stored={"outside": (0, [(NOW - 60, 7.0)], {})})
+    assert one.values_at(NOW)["outside"] == 7.0
+    assert one.values_at(NOW + HOUR_SECONDS, now=NOW)["outside"] == 5.0
 
 
 def test_the_same_field_at_the_same_moment_is_the_same_value_live_in_a_plan_and_in_a_replay(monkeypatch):

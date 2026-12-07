@@ -19,8 +19,10 @@ either layout: one stored before 7.1 is read as the control reads it.
 Inputs are read as the control reads them, through ``toinflux.lookup.value_at``, from the
 readings and stored forecasts ``fetch --document`` saves beside the records: each cycle sees
 only the forecasts that existed at its own time. ``--input name=value`` holds an input at a
-value instead, and is the only source for one whose data was not saved. The clock is read as
-the control reads it.
+value instead, and is the only source for one whose data was not saved. An input with no value
+from either takes its ``fallback``, as the control's does. A ``difference`` input reads, as the
+control reads it, the change between its two newest readings at the present step, and its
+``fallback`` at later ones. The clock is read as the control reads it.
 
 How this differs from the running control, so a result is read for what it is:
 
@@ -33,6 +35,9 @@ How this differs from the running control, so a result is read for what it is:
     be a later forecast than the cycle saw. Readings and forecasts are read without an input's
     ``instance``, and published values (a tariff's rates) are not saved: give those with
     ``--input``. A reading's ``max_age`` is the input's own, or any age where it sets none.
+    A ``difference`` input whose field is forecast must be given with ``--input``: the control
+    takes the forecast's change over the source's collection interval, which is in the
+    settings rather than the document.
   * ``estimator`` replays every recorded cycle that read a value, planned or not, from the
     first record's bias, and learns only across a cycle that began when the last prediction
     was due, as the control does. The filtered estimate starts at the first reading, where the
@@ -116,16 +121,17 @@ DEFAULT_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.p
 #: How long the InfluxDB query may take, in seconds.
 QUERY_TIMEOUT = 60
 
-#: The most of InfluxDB's answer fetch keeps, in bytes: a night's records are a few megabytes.
+#: The most of InfluxDB's answer fetch keeps, in bytes, so a range asked for by mistake cannot
+#: exhaust memory.
 MAX_ANSWER_BYTES = 256 * 1024 * 1024
 
 #: How far before the night fetch reads inputs from, so a reading or forecast slot covering its
 #: first cycle is included.
 LOOKBACK_SECONDS = 3 * 3600
 
-#: How far past the night fetch reads forecasts to, so a plan made at its last cycle can reach
-#: its horizon: past any lead time a source collects.
-AHEAD_SECONDS = 48 * 3600
+#: How far past what a plan made at the night's last cycle reads that fetch reads forecasts to:
+#: one slot of the longest a source writes, the half hour.
+AHEAD_SLACK_SECONDS = 1800
 
 
 class Replay(Lookahead):
@@ -169,6 +175,11 @@ class Replay(Lookahead):
         for name, (offset, readings, series) in self.stored.items():
             wanted[name] = moment + offset * 3600.0
             earlier = [point for point in readings if point[0] <= now]
+            if self.inputs[name].get("difference") is True:
+                change = self._difference_at(name, moment, now, earlier, series)
+                if change is not None:
+                    values[name] = change
+                continue
             found = value_at(
                 moment + offset * 3600.0,
                 now,
@@ -182,6 +193,8 @@ class Replay(Lookahead):
         for name, spec in self.inputs.items():
             if is_clock_input(spec):
                 values[name] = clock_reading(spec.get("field"), moment, self.zone)
+            elif name not in values and "fallback" in spec:
+                values[name] = float(spec["fallback"])
         needed = self.reads if needed is None else needed
         missing = sorted(name for name in needed if name not in values and name != self.controlled)
         if missing:
@@ -192,6 +205,36 @@ class Replay(Lookahead):
                 f"each one with --input name=value"
             )
         return values
+
+    def _difference_at(self, name, moment, now, earlier, series):
+        """Return a ``difference`` input's value at a moment, as the control takes it, or None.
+
+        At the present, the change between the two newest readings, where the newest is young
+        enough; later, nothing, so the fallback stands in, as it does live for a field with no
+        forecast.
+
+        Args:
+            name (str): the input
+            moment (float): unix seconds the value is for
+            now (float): unix seconds the cycle being replayed ran at
+            earlier (list): the input's saved readings at or before ``now``, oldest first
+            series (dict): its saved forecasts, lead hours -> slots
+
+        Returns:
+            float or None: the change, or None where there is none to take
+        """
+        if moment > now:
+            if series:
+                sys.exit(
+                    f"input {name!r} is a difference whose field is forecast; the control takes the forecast's "
+                    f"change over the source's collection interval, which the document does not hold: give it "
+                    f"with --input {name}=value"
+                )
+            return None
+        max_age = self.inputs[name].get("max_age")
+        if len(earlier) < 2 or (max_age is not None and moment - earlier[-1][0] > max_age):
+            return None
+        return float(earlier[-1][1]) - float(earlier[-2][1])
 
     def horizon(self, forecasts, now):
         """Return the end of the document's horizon, which a replay plans to in place of forecasts.
@@ -382,7 +425,7 @@ def fetch(args):
     )
     if args.document:
         start = _rfc3339(_unix(args.from_) - LOOKBACK_SECONDS)
-        live_end, ahead_end = args.to, _rfc3339(_unix(args.to) + AHEAD_SECONDS)
+        live_end, ahead_end = args.to, _rfc3339(_unix(args.to) + _reach_seconds(_document(args.document)))
         saved["inputs"] = {"live": {}, "forecast": {}}
         for source, (live, forecast) in sorted(measurements.items()):
             reads = [("live", live, live_end, "readings")]
@@ -406,6 +449,29 @@ def fetch(args):
     with open(args.output, "w", encoding="utf-8") as handle:
         json.dump(saved, handle)
     print(f"saved to {args.output}")
+
+
+def _reach_seconds(document):
+    """Return how far past a cycle a plan made at it reads: its horizon and its longest look-ahead.
+
+    Replayed plans run to ``plan.horizon_hours``, and an input naming a lead reads that much
+    further on, so this, not a fixed figure, is what fetch must save past the night.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        float: seconds
+    """
+    plan = document.get("plan") if isinstance(document.get("plan"), dict) else {}
+    hours = plan.get("horizon_hours")
+    horizon = float(hours) if isinstance(hours, (int, float)) else 0.0
+    leads = [0]
+    for spec in (document.get("inputs") or {}).values():
+        named = FORECAST_FIELD_RE.fullmatch(str(spec.get("field", ""))) if isinstance(spec, dict) else None
+        if named:
+            leads.append(int(named.group("hours")))
+    return (horizon + max(leads)) * 3600.0 + AHEAD_SLACK_SECONDS
 
 
 def _settings(args):
