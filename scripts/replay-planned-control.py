@@ -77,7 +77,6 @@ import json
 import math
 import os
 import random
-import re
 import sys
 import urllib.parse
 import urllib.request
@@ -94,6 +93,7 @@ from toinflux.controls import (  # noqa: E402
 )
 from toinflux.exceptions import ConfigError  # noqa: E402
 from toinflux.general import source_class  # noqa: E402
+from toinflux.influx import FORECAST_FIELD_RE  # noqa: E402
 from toinflux.lookahead import Lookahead  # noqa: E402
 from toinflux.lookup import value_at  # noqa: E402
 from toinflux.planner import drift_of  # noqa: E402
@@ -447,14 +447,17 @@ def _stored_inputs(loaded, document):
             handler = source_class(source)
         except ConfigError:
             continue
-        named = re.fullmatch(r"(.+)_forecast_(\d+)h", field)
-        base, offset = (named.group(1), int(named.group(2))) if named else (handler.FORECAST_OF.get(field, field), 0)
+        named = FORECAST_FIELD_RE.fullmatch(field)
+        if named:
+            base, offset = named.group("field"), int(named.group("hours"))
+        else:
+            base, offset = handler.FORECAST_OF.get(field, field), 0
         readings = [] if named else _columns(saved.get("live", {}).get(source)).get(field, [])
         series = {}
         for column, points in _columns(saved.get("forecast", {}).get(source)).items():
-            lead = re.fullmatch(re.escape(base) + r"_forecast_(\d+)h", column)
-            if lead:
-                series[int(lead.group(1))] = points
+            lead = FORECAST_FIELD_RE.fullmatch(column)
+            if lead and lead.group("field") == base:
+                series[int(lead.group("hours"))] = points
         if readings or series:
             found[name] = (offset, readings, series)
     return found

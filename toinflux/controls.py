@@ -2706,6 +2706,7 @@ def control_warnings(document, settings=None):
     _warn_about_stale_feedback(document, settings, warnings)
     _warn_about_the_model(document, warnings)
     _warn_about_the_plan(document, warnings)
+    _warn_about_look_aheads(document, settings, warnings)
     return warnings
 
 
@@ -2766,6 +2767,43 @@ def _warn_about_the_plan(document, warnings) -> None:
                 f"where the plant cannot hold it outside, the plan acts as hard as it can beforehand to shorten the "
                 f"breach. Write it with a clock input for the hours it matters"
             )
+
+
+def _warn_about_look_aheads(document, settings, warnings) -> None:
+    """Warn where a plan reads an input whose field is a look-ahead.
+
+    **At each step a look-ahead is the value that long after the step.** A field naming a lead,
+    ``dew_point_2m_forecast_8h``, is the forecast eight hours on from whenever it is read: in a
+    PID rule that is the point, acting now on what is coming. In what a plan reads at each step
+    it is rarely what was meant: a floor written as ``dew_forecast_8h + 2`` holds each step to
+    the dew point eight hours later, and the conservatory's held the night to midday's. The
+    field's own quantity is read at each step from the freshest forecast covering it.
+
+    Args:
+        document (dict): the control document
+        settings (dict or None): the parsed settings, for which leads are collected; without
+            them a field is judged by its name's shape
+        warnings (list): appended to with anything worth saying
+    """
+    from toinflux.influx import FORECAST_FIELD_RE
+    from toinflux.lookahead import inputs_read, is_look_ahead
+
+    if not isinstance(document.get("plan"), dict):
+        return
+    inputs = document.get("inputs") or {}
+    for name in sorted(inputs_read(document)):
+        spec = inputs[name]
+        field = spec.get("field") if isinstance(spec, dict) else None
+        if not isinstance(field, str):
+            continue
+        shaped = FORECAST_FIELD_RE.fullmatch(field)
+        if shaped is None or (settings is not None and not is_look_ahead(spec, settings)):
+            continue
+        base, lead = shaped.group("field"), shaped.group("hours")
+        warnings.append(
+            f"inputs.{name}: {field!r} is a look-ahead, so at each plan step it is the forecast {lead} hours after "
+            f"the step, not at it; to plan with the value at each step, read {base!r} instead"
+        )
 
 
 def _reads_any(text, names, wanted):
