@@ -1120,6 +1120,36 @@ class TestTheBiasFingerprint:
         edit(edited)
         assert bias_fingerprint(edited) != bias_fingerprint(document)
 
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            lambda document: document["inputs"].update({"cloud": {"source": "openmeteo", "field": "cloud_cover"}}),
+            lambda document: document["inputs"].pop("dew"),
+            lambda document: document["inputs"]["dew"].update({"field": "dew_point_2m_forecast_8h"}),
+        ],
+        ids=["added", "removed", "edited"],
+    )
+    def test_an_input_the_model_does_not_read_keeps_it(self, edit):
+        """Changing what a limit reads changes what is chased, not what the model gets wrong."""
+        document = self._with_inputs()
+        edited = self._with_inputs()
+        edit(edited)
+        assert bias_fingerprint(edited) == bias_fingerprint(document)
+
+    def test_an_input_the_model_reads_changes_it(self):
+        document = self._with_inputs()
+        edited = self._with_inputs()
+        edited["inputs"]["outside"]["field"] = "apparent_temperature"
+        assert bias_fingerprint(edited) != bias_fingerprint(document)
+
+    def _with_inputs(self):
+        document = self._planned()
+        document["inputs"]["outside"] = {"source": "openmeteo", "field": "temperature_2m"}
+        document["inputs"]["dew"] = {"source": "openmeteo", "field": "dew_point_2m"}
+        document["model"]["inputs"] = {"outside": 0.5}
+        document["plan"]["lower"] = "dew + 2"
+        return document
+
     def test_a_parameter_the_controlled_reading_is_built_from_is_kept(self):
         """A calibration offset on the reading changes what the model was fitted against."""
         document = self._planned(controls="inside + offset")

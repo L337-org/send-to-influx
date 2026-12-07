@@ -765,8 +765,8 @@ to. This is what must not change and why.
   `controller.bias_fingerprint()`: the loop's own fingerprint less the PID section, less the
   plan section, since gains, setpoint, limits, cost, step, horizon and
   `bias_hours` change what is chased or how fast, not what the model gets wrong, and less every
-  parameter but those `controls` names, a device's `power`, and
-  `output.max_level` and `output.cycle_seconds`. Limits are usually written as a parameter (a
+  parameter but those `controls` names, every input but those the model and `controls` read, a
+  device's `power`, and `output.max_level` and `output.cycle_seconds`. Limits are usually written as a parameter (a
   `floor` that `plan.lower` reads), so keeping every parameter made the commonest tuning edit
   discard the bias. Exclusion rather than inclusion, for the reason `Controller.fingerprint`
   gives. Not learned while idle: the

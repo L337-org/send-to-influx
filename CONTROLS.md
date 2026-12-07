@@ -1669,10 +1669,13 @@ moves the estimate; noise mostly does not. It is recorded each cycle as `model_b
   one only nudges a plan that still starts from the measured reading. It is not learned while
   the control is not acting, since the devices may then be in a state it did not choose.
 * **It starts again from zero only where the model or the plant's description changes**: the
-  model's coefficients, the devices, what an input reads, `controls` and any parameter it names,
-  or the ladder. An edit to the gains, `pid.setpoint`, `pid.starting_output`, the plan's limits,
-  cost, step, horizon or `bias_hours`, any other parameter (such as the `floor` a limit reads), a
-  device's `power`, `output.max_level`, `output.cycle_seconds` or anything in `acting` keeps it. The log says when it starts again from zero, and when it is resumed.
+  model's coefficients, the devices, what the model's inputs read, `controls` and any input or
+  parameter it names, or the ladder. An edit to the gains, `pid.setpoint`,
+  `pid.starting_output`, the plan's limits, cost, step, horizon or `bias_hours`, any other
+  parameter (such as the `floor` a limit reads), any other input (such as one only a limit or
+  `acting` reads, added, removed or changed), a device's `power`, `output.max_level`,
+  `output.cycle_seconds` or anything in `acting` keeps it. The log says when it starts again
+  from zero, and when it is resumed.
 
 A `model_bias` that is large, or keeps drifting one way, is the sign to refit with
 `fit_control_model`: the bias corrects a model, it does not replace one.
