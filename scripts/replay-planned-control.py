@@ -16,17 +16,23 @@ what it shows is what the running control would have decided from the same numbe
 The control document is a JSON file: ``get_control``'s answer, or the document by itself, in
 either layout: one stored before 7.1 is read as the control reads it.
 
-Inputs other than the controlled one and the clock are held at fixed values (``--input
-name=value``), so a replay does not reproduce a night whose weather moved much. The clock is
-read as the control reads it.
+Inputs are read as the control reads them, through ``toinflux.lookup.value_at``, from the
+readings and stored forecasts ``fetch --document`` saves beside the records: each cycle sees
+only the forecasts that existed at its own time. ``--input name=value`` holds an input at a
+value instead, and is the only source for one whose data was not saved. The clock is read as
+the control reads it.
 
 How this differs from the running control, so a result is read for what it is:
 
   * ``Lookahead.horizon``, ``_future_bindings`` and ``_step`` are overridden in a subclass, and
-    ``_cycle_seconds``, ``_option`` and ``ladder`` are read, to plan with the fixed inputs and
-    ``plan.horizon_hours`` rather than stored forecasts. A change to any of them breaks this
-    script, not the service; ``tests/test_replay_planned_control.py`` runs every command so it
-    shows in CI.
+    ``_cycle_seconds``, ``_option`` and ``ladder`` are read, to plan over ``plan.horizon_hours``
+    from the saved data. A change to any of them breaks this script, not the service;
+    ``tests/test_replay_planned_control.py`` runs every command so it shows in CI.
+  * A stored forecast slot counts as existing at a cycle where it could have been written by
+    then, which is at most one slot generous, and holds the last value written to it, which may
+    be a later forecast than the cycle saw. Readings and forecasts are read without an input's
+    ``instance``, and published values (a tariff's rates) are not saved: give those with
+    ``--input``. A reading's ``max_age`` is the input's own, or any age where it sets none.
   * ``estimator`` replays every recorded cycle that read a value, planned or not, from the
     first record's bias, and learns only across a cycle that began when the last prediction
     was due, as the control does. The filtered estimate starts at the first reading, where the
@@ -51,10 +57,9 @@ credential at a prompt.
 
   replay-planned-control.py fetch --url http://influx:8086 --database pid_db \\
       --control conservatory_heating --from 2026-12-04T23:00:00Z --to 2026-12-05T07:00:00Z \\
-      --output night.json
-  replay-planned-control.py estimator doc.json night.json --input outside=10.2
-  replay-planned-control.py plans doc.json night.json --input outside=10.2 --input dew=9 \\
-      --input dew_forecast_8h=9 --input cloud_forecast_8h=100 --input car_charging=0 --at 02:01
+      --document doc.json --output night.json
+  replay-planned-control.py estimator doc.json night.json
+  replay-planned-control.py plans doc.json night.json --input car_charging=0 --at 02:01
   replay-planned-control.py simulate doc.json --start 2026-12-04T23:30:00Z --offset -0.8 \\
       --delay 12 --sensor-sd 0.15 --input outside=10.2 ...
 """
@@ -72,6 +77,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -86,7 +92,10 @@ from toinflux.controls import (  # noqa: E402
     section,
     upgrade_layout,
 )
+from toinflux.exceptions import ConfigError  # noqa: E402
+from toinflux.general import source_class  # noqa: E402
 from toinflux.lookahead import Lookahead  # noqa: E402
+from toinflux.lookup import value_at  # noqa: E402
 from toinflux.planner import drift_of  # noqa: E402
 from toinflux.plant_model import BiasEstimate, StateEstimate, bias_bound, bias_hours  # noqa: E402
 from toinflux.schedule import clock_reading  # noqa: E402
@@ -97,38 +106,65 @@ QUERY_TIMEOUT = 60
 #: The most of InfluxDB's answer fetch keeps, in bytes: a night's records are a few megabytes.
 MAX_ANSWER_BYTES = 256 * 1024 * 1024
 
+#: How far before the night fetch reads inputs from, so a reading or forecast slot covering its
+#: first cycle is included.
+LOOKBACK_SECONDS = 3 * 3600
+
+#: How far past the night fetch reads forecasts to, so a plan made at its last cycle can reach
+#: its horizon: past any lead time a source collects.
+AHEAD_SECONDS = 48 * 3600
+
 
 class Replay(Lookahead):
     """A Lookahead that plans with fixed inputs and the document's horizon, not stored forecasts."""
 
-    def __init__(self, document, fixed, limits_only_while_acting=False):
+    def __init__(self, document, fixed, limits_only_while_acting=False, stored=None):
         """Read the document, and keep the values to plan with.
 
         Args:
             document (dict): the control document
             fixed (dict): input name -> the value it holds throughout
             limits_only_while_acting (bool): drop limits on steps where the control may not act
+            stored (dict or None): input name -> (lead hours its field names or 0, readings,
+                lead hours -> forecast slots), from :func:`_stored_inputs`
         """
         super().__init__(document)
         self.fixed = fixed
+        self.stored = stored or {}
         self.limits_only_while_acting = limits_only_while_acting
         if self.model is None:
             sys.exit(f"the document's model cannot be used: {self.model_problem}")
         if self.horizon_seconds is None:
             sys.exit("the document has no plan.horizon_hours, which a replay needs in place of stored forecasts")
 
-    def values_at(self, moment, needed=None):
-        """Return the bindings at a moment: the rule constants, the fixed inputs and the clock.
+    def values_at(self, moment, needed=None, now=None):
+        """Return the bindings at a moment: the rule constants, the saved inputs, the fixed ones and the clock.
 
         Args:
-            moment (float): unix seconds
+            moment (float): unix seconds the values are for
             needed (collections.abc.Iterable or None): the inputs that must have a value; the
                 plan's, where None
+            now (float or None): unix seconds the question is asked at, the cycle being
+                replayed; the moment itself where None
 
         Returns:
             dict: name -> value
         """
+        now = moment if now is None else now
         values = rule_constants(self.document)
+        wanted = {}
+        for name, (offset, readings, series) in self.stored.items():
+            wanted[name] = moment + offset * 3600.0
+            earlier = [point for point in readings if point[0] <= now]
+            found = value_at(
+                moment + offset * 3600.0,
+                now,
+                reading=None if offset or not earlier else earlier[-1],
+                max_age=self.inputs[name].get("max_age"),
+                forecasts=series,
+            )
+            if found.found:
+                values[name] = found.value
         values.update(self.fixed)
         for name, spec in self.inputs.items():
             if is_clock_input(spec):
@@ -136,7 +172,12 @@ class Replay(Lookahead):
         needed = self.reads if needed is None else needed
         missing = sorted(name for name in needed if name not in values and name != self.controlled)
         if missing:
-            sys.exit(f"{missing!r} have no value: give each one with --input name=value")
+            # A look-ahead input needs data for later than the moment, so each says which time.
+            which = ", ".join(f"{name!r} for {_clock(wanted.get(name, moment))}" for name in missing)
+            sys.exit(
+                f"no value from what fetch saved, asked at {_clock(now)}: {which}; save a longer range, or give "
+                f"each one with --input name=value"
+            )
         return values
 
     def horizon(self, forecasts, now):
@@ -152,7 +193,7 @@ class Replay(Lookahead):
         return now + self.horizon_seconds
 
     def _future_bindings(self, start, forecasts, now):
-        return self.values_at(start), {name: "replay" for name in self.fixed}
+        return self.values_at(start, now=now), {name: "replay" for name in self.reads if name != self.controlled}
 
     def _step(self, start, seconds, values, backoff=0.0):
         step = super()._step(start, seconds, values, backoff)
@@ -245,8 +286,17 @@ def _clock(moment):
     return datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).strftime("%H:%M")
 
 
+def _rfc3339(moment):
+    return datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _unix(text):
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+
+def _load(path):
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
 
 
 # In the current layout, as the control reads it: get_control returns a document as stored.
@@ -266,8 +316,7 @@ def _records(path, planned_only):
     Returns:
         list: dict per cycle, field name -> value
     """
-    with open(path, encoding="utf-8") as handle:
-        loaded = json.load(handle)
+    loaded = _load(path)
     rows = []
     for result in loaded.get("results", []):
         for series in result.get("series", []):
@@ -279,18 +328,52 @@ def _records(path, planned_only):
 
 
 def fetch(args):
-    """Save a control's records, as InfluxDB's v1 query API returns them.
+    """Save a control's records, and with ``--document`` its inputs' readings and stored forecasts.
 
     Args:
         args (argparse.Namespace): the parsed command line
     """
     credential = getpass.getpass("InfluxDB credential (user:password): ").strip()
     control = args.control.replace("'", "\\'")
-    query = f"SELECT * FROM control WHERE control='{control}' AND time >= '{args.from_}' AND time <= '{args.to}'"
+    saved = _query(
+        args,
+        credential,
+        f"SELECT * FROM control WHERE control='{control}' AND time >= '{args.from_}' AND time <= '{args.to}'",
+        f"control {args.control!r}",
+    )
+    if args.document:
+        start = _rfc3339(_unix(args.from_) - LOOKBACK_SECONDS)
+        live_end, ahead_end = args.to, _rfc3339(_unix(args.to) + AHEAD_SECONDS)
+        saved["inputs"] = {"live": {}, "forecast": {}}
+        for source, (live, forecast) in sorted(_input_measurements(_document(args.document)).items()):
+            saved["inputs"]["live"][source] = _query(
+                args, credential, _range_query(live, start, live_end), f"{source!r} readings in {live!r}"
+            )
+            if forecast is not None:
+                saved["inputs"]["forecast"][source] = _query(
+                    args, credential, _range_query(forecast, start, ahead_end), f"{source!r} forecasts in {forecast!r}"
+                )
+    with open(args.output, "w", encoding="utf-8") as handle:
+        json.dump(saved, handle)
+    print(f"saved to {args.output}")
+
+
+def _query(args, credential, query, what):
+    """Return InfluxDB's answer to one query, refusing one that is an error.
+
+    Args:
+        args (argparse.Namespace): the parsed command line, for the server and database
+        credential (str): ``user:password``
+        query (str): the InfluxQL
+        what (str): what is being read, for messages
+
+    Returns:
+        dict: the parsed answer
+    """
     url = args.url.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": args.database, "q": query, "epoch": "s"})
     request = urllib.request.Request(url)
     request.add_header("Authorization", "Basic " + base64.b64encode(credential.encode()).decode())
-    attempt = f"querying {args.url!r} database {args.database!r} for control {args.control!r}"
+    attempt = f"querying {args.url!r} database {args.database!r} for {what}"
     try:
         with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:
             raw = response.read(MAX_ANSWER_BYTES + 1)
@@ -309,9 +392,93 @@ def fetch(args):
     errors = [error for error in errors if error]
     if errors:
         sys.exit(f"{attempt} failed: InfluxDB answered {errors[0]!r}")
-    with open(args.output, "w", encoding="utf-8") as handle:
-        handle.write(body)
-    print(f"saved to {args.output}")
+    return answer
+
+
+def _range_query(measurement, start, end):
+    return f"SELECT * FROM \"{measurement}\" WHERE time >= '{start}' AND time <= '{end}'"
+
+
+def _input_measurements(document):
+    """Return, for each source the document's inputs read, its live and forecast measurements.
+
+    Args:
+        document (dict): the control document
+
+    Returns:
+        dict: source -> (live measurement, forecast measurement or None)
+    """
+    found = {}
+    for name, spec in (document.get("inputs") or {}).items():
+        # The controlled input's readings are in the control's own records.
+        if name == document.get("controls") or not isinstance(spec, dict) or is_clock_input(spec):
+            continue
+        if not isinstance(spec.get("source"), str):
+            continue
+        source = spec["source"].lower()
+        try:
+            handler = source_class(source)
+        except ConfigError:
+            continue
+        forecast = handler.FORECAST_HEADER.split(",", 1)[0] if handler.FORECAST_HEADER else None
+        found[source] = (handler.MCP_MEASUREMENT or source, forecast)
+    return found
+
+
+def _stored_inputs(loaded, document):
+    """Return each input's saved readings and forecasts, as :class:`Replay` reads them.
+
+    Args:
+        loaded (dict): the file fetch saved
+        document (dict): the control document
+
+    Returns:
+        dict: input name -> (lead hours its field names or 0, readings oldest first, lead hours ->
+        forecast slots oldest first), for each input with any saved
+    """
+    saved = loaded.get("inputs") or {}
+    controlled = document.get("controls")
+    found = {}
+    for name, spec in (document.get("inputs") or {}).items():
+        if name == controlled or not isinstance(spec, dict) or is_clock_input(spec):
+            continue
+        source, field = str(spec.get("source", "")).lower(), str(spec.get("field", ""))
+        try:
+            handler = source_class(source)
+        except ConfigError:
+            continue
+        named = re.fullmatch(r"(.+)_forecast_(\d+)h", field)
+        base, offset = (named.group(1), int(named.group(2))) if named else (handler.FORECAST_OF.get(field, field), 0)
+        readings = [] if named else _columns(saved.get("live", {}).get(source)).get(field, [])
+        series = {}
+        for column, points in _columns(saved.get("forecast", {}).get(source)).items():
+            lead = re.fullmatch(re.escape(base) + r"_forecast_(\d+)h", column)
+            if lead:
+                series[int(lead.group(1))] = points
+        if readings or series:
+            found[name] = (offset, readings, series)
+    return found
+
+
+def _columns(answer):
+    """Return each field's points in an InfluxDB answer, oldest first, nulls left out.
+
+    Args:
+        answer (dict or None): InfluxDB's v1 query answer
+
+    Returns:
+        dict: field -> list of (unix seconds, value)
+    """
+    columns = {}
+    for result in (answer or {}).get("results", []):
+        for series in result.get("series", []) or []:
+            names = series["columns"]
+            for values in series["values"]:
+                row = dict(zip(names, values))
+                for field, value in row.items():
+                    if field != "time" and isinstance(value, (int, float)) and not isinstance(value, bool):
+                        columns.setdefault(field, []).append((float(row["time"]), float(value)))
+    return {field: sorted(points) for field, points in columns.items()}
 
 
 def estimator(args):
@@ -320,7 +487,8 @@ def estimator(args):
     Args:
         args (argparse.Namespace): the parsed command line
     """
-    replay = Replay(_document(args.document), dict(args.input))
+    document = _document(args.document)
+    replay = Replay(document, dict(args.input), stored=_stored_inputs(_load(args.records), document))
     rows = _records(args.records, planned_only=False)
     base = replay.model
     cycle = replay._cycle_seconds
@@ -358,7 +526,9 @@ def plans(args):
     Args:
         args (argparse.Namespace): the parsed command line
     """
-    replay = Replay(_document(args.document), dict(args.input), args.limits_only_while_acting)
+    document = _document(args.document)
+    stored = _stored_inputs(_load(args.records), document)
+    replay = Replay(document, dict(args.input), args.limits_only_while_acting, stored)
     rows = _records(args.records, planned_only=True)
     unestimated = [row for row in rows if row.get("estimate") is None]
     if unestimated:
@@ -522,6 +692,7 @@ def main(argv=None):
     command.add_argument("--from", dest="from_", required=True, help="RFC 3339")
     command.add_argument("--to", required=True, help="RFC 3339")
     command.add_argument("--output", required=True)
+    command.add_argument("--document", help="the control document: also save its inputs' readings and stored forecasts")
     command.set_defaults(run=fetch)
 
     for name, run in (("estimator", estimator), ("plans", plans), ("simulate", simulate)):

@@ -256,7 +256,10 @@ def test_estimator_asks_only_for_the_inputs_the_model_reads(tmp_path, capsys):
     assert _bias_column(capsys.readouterr().out.strip().splitlines())
     with pytest.raises(SystemExit) as refused:
         replay.main(["plans", path, _records_file(tmp_path, rows), "--input", "outside=5"])
-    assert str(refused.value) == "['price'] have no value: give each one with --input name=value"
+    assert str(refused.value) == (
+        "no value from what fetch saved, asked at 23:00: 'price' for 23:00; save a longer range, or give each one "
+        "with --input name=value"
+    )
 
 
 def test_plans_skips_a_planned_cycle_with_no_estimate_and_says_so(tmp_path, capsys):
@@ -282,13 +285,13 @@ class _Answer(io.BytesIO):
         return False
 
 
-def _fetch(tmp_path, body):
+def _fetch(tmp_path, *bodies, extra=()):
     output = tmp_path / "night.json"
     argv = ["fetch", "--url", "http://influx.invalid:8086", "--database", "db", "--control", "room"]
-    argv += ["--from", "2026-12-06T23:00:00Z", "--to", "2026-12-07T07:00:00Z", "--output", str(output)]
+    argv += ["--from", "2026-12-06T23:00:00Z", "--to", "2026-12-07T07:00:00Z", "--output", str(output), *extra]
     with (
         patch.object(replay.getpass, "getpass", return_value="user:secret"),
-        patch.object(replay.urllib.request, "urlopen", return_value=_Answer(body)) as opened,
+        patch.object(replay.urllib.request, "urlopen", side_effect=[_Answer(body) for body in bodies]) as opened,
     ):
         replay.main(argv)
     return output, opened
@@ -297,7 +300,7 @@ def _fetch(tmp_path, body):
 def test_fetch_saves_the_answer_and_sends_the_credential_in_a_header(tmp_path, capsys):
     body = json.dumps({"results": [{"statement_id": 0, "series": []}]}).encode()
     output, opened = _fetch(tmp_path, body)
-    assert output.read_bytes() == body
+    assert json.loads(output.read_text()) == json.loads(body)
     request = opened.call_args.args[0]
     assert "secret" not in request.full_url
     assert request.get_header("Authorization").startswith("Basic ")
@@ -320,3 +323,99 @@ def test_fetch_refuses_an_answer_that_is_an_error_and_says_what_it_was(tmp_path,
     assert message.startswith("querying 'http://influx.invalid:8086' database 'db' for control 'room'")
     assert said in message
     assert not (tmp_path / "night.json").exists()
+
+
+HOUR_SECONDS = 3600.0
+
+
+def _answer(measurement, rows):
+    columns = sorted({key for row in rows for key in row})
+    values = [[row.get(column) for column in columns] for row in rows]
+    return {"results": [{"statement_id": 0, "series": [{"name": measurement, "columns": columns, "values": values}]}]}
+
+
+def test_fetch_with_the_document_saves_each_sources_readings_and_forecasts(tmp_path):
+    plant = small_room(floor=18.0)
+    control = json.dumps(_answer("control", [{"time": START_SECONDS, "input": 17.0}])).encode()
+    weather = _answer("weather", [{"time": START_SECONDS, "temperature_2m": 4.0}])
+    forecasts = _answer("weather_forecast", [{"time": START_SECONDS, "temperature_2m_forecast_4h": 3.0}])
+    bodies = (control, json.dumps(weather).encode(), json.dumps(forecasts).encode())
+    output, opened = _fetch(tmp_path, *bodies, extra=["--document", _document_file(tmp_path, plant)])
+    saved = json.loads(output.read_text())
+    assert saved["inputs"] == {"live": {"openmeteo": weather}, "forecast": {"openmeteo": forecasts}}
+    asked = [call.args[0].full_url for call in opened.call_args_list]
+    assert "FROM+%22weather%22" in asked[1] and "FROM+%22weather_forecast%22" in asked[2]
+    # From three hours before the night, and forecasts to two days past it.
+    assert "2026-12-06T20%3A00%3A00Z" in asked[1] and "2026-12-09T07%3A00%3A00Z" in asked[2]
+
+
+def _saved_night(tmp_path, rows, stored, readings):
+    """Write records with the readings and forecasts fetch --document saves beside them."""
+    path = Path(_records_file(tmp_path, rows))
+    loaded = json.loads(path.read_text())
+    forecast_rows = {}
+    for lead, points in stored.items():
+        for stamp, value in points:
+            forecast_rows.setdefault(stamp, {"time": stamp})[f"temperature_2m_forecast_{lead}h"] = value
+    loaded["inputs"] = {
+        "live": {"openmeteo": _answer("weather", [{"time": t, "temperature_2m": v} for t, v in readings])},
+        "forecast": {
+            "openmeteo": _answer("weather_forecast", sorted(forecast_rows.values(), key=lambda row: row["time"]))
+        },
+    }
+    path.write_text(json.dumps(loaded))
+    return str(path)
+
+
+def test_a_replay_reads_saved_inputs_as_they_stood_at_each_cycle(tmp_path, capsys):
+    from tests.test_lookup import NOW, _stored
+
+    plant = small_room(floor=18.0)
+    rows = [{"time": NOW, "planned": True, "input": 17.0, "estimate": 17.0, "delivered": 0.0}]
+    # A reading three hours old, past an hour's max_age: the forecast for now stands in.
+    document = copy.deepcopy(plant.document)
+    document["inputs"]["outside"]["max_age"] = 3600
+    records = _saved_night(tmp_path, rows, _stored(), [(NOW - 3 * HOUR_SECONDS, 7.0)])
+    found = replay._stored_inputs(json.loads(Path(records).read_text()), document)
+    one = replay.Replay(document, {}, stored=found)
+    assert one.values_at(NOW)["outside"] == 4000.0
+    # Asked at 06:00 for noon, only the 8-hour lead had written that slot.
+    assert one.values_at(NOW, now=NOW - 6 * HOUR_SECONDS)["outside"] == 8000.0
+    # A young enough reading is used as it is.
+    fresh = replay.Replay(document, {}, stored={**found, "outside": (0, [(NOW - 60, 7.0)], found["outside"][2])})
+    assert fresh.values_at(NOW)["outside"] == 7.0
+    # No --input needed: plans reads outside from what was saved.
+    replay.main(["plans", _document_file(tmp_path, plant, document), records])
+    assert capsys.readouterr().out.startswith("12:00 recorded:")
+
+
+def test_the_same_field_at_the_same_moment_is_the_same_value_live_in_a_plan_and_in_a_replay(monkeypatch):
+    import contextlib
+
+    from tests.test_lookup import NOW, _stored
+    from toinflux import control_process
+    from toinflux.lookahead import Lookahead
+    from toinflux.lookup import value_at
+
+    plant = small_room(floor=18.0)
+    series = _stored()
+    planning = Lookahead(plant.document)
+    replaying = replay.Replay(plant.document, {}, stored={"outside": (0, [], series)})
+    for hours in (0.0, 1.0, 4.0, 4.5, 6.0, 8.5, 20.0):
+        moment = NOW + hours * HOUR_SECONDS
+        expected = value_at(moment, NOW, forecasts=series).value
+        planned, _ = planning._future_bindings(moment, {"outside": (0, series)}, NOW)
+        assert planned["outside"] == expected, hours
+        assert replaying.values_at(moment, now=NOW)["outside"] == expected, hours
+
+    # Live, for now: a reading too old to act on gives way to the same forecast.
+    @contextlib.contextmanager
+    def handler(*args, **kwargs):
+        yield None
+
+    monkeypatch.setattr(control_process, "source_handler", handler)
+    monkeypatch.setattr(control_process, "input_forecasts", lambda *args, **kwargs: (0, series))
+    stale = type("Reading", (), {"timestamp": NOW - 7200, "value": 1.0})()
+    spec = plant.document["inputs"]["outside"]
+    live = control_process._forecast_for_now("outside", spec, {}, None, None, NOW, stale, 600)
+    assert live.value == value_at(NOW, NOW, forecasts=series).value
