@@ -309,20 +309,24 @@ def field_kind(meta, influx_type=None):
 def _decode_code(value, codes):
     """Return the label for a coded value, or None.
 
-    Only a genuine integer decodes - an int, or an integer-valued float (the
-    collector writes every numeric field as a float, so a lock state arrives as
-    1.0). A non-integer float (1.5) or a bool is never truncated to a code; it
-    gets a null label rather than a wrong one.
+    Only a genuine integer decodes against a numeric map - an int, or an
+    integer-valued float (the collector writes every numeric field as a float, so a
+    lock state arrives as 1.0). A non-integer float (1.5) or a bool is never
+    truncated to a code; it gets a null label rather than a wrong one. A string
+    decodes only as itself, for a field written as a text code such as the zappi's
+    ``pst``, so an undocumented code gets a null label and keeps its value.
 
     Args:
         value (object): the raw field value
-        codes (dict or None): the field's ``{int: str}`` code map
+        codes (dict or None): the field's ``{int: str}`` or ``{str: str}`` code map
 
     Returns:
         str or None: the decoded label, or None when there is no code for it
     """
     if isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        return codes.get(value)
     if isinstance(value, int):
         return codes.get(value)
     if isinstance(value, float) and value.is_integer():

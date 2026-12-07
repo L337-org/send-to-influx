@@ -38,6 +38,60 @@ _VOL_DESCRIPTION = (
 # declared: an invented one would decode a state to a confident, wrong label.
 _STA_DESCRIPTION = "Raw MyEnergi status code; MyEnergi documents no value table, so it is passed through undecoded."
 
+# The zappi's plug status codes, as the community documents them: MyEnergi publishes none.
+# They appear to be the IEC 61851 control-pilot states, the letter the state and the digit
+# whether the charger is offering power. Seen on a live zappi: A, B1, C2 and B2.
+PST_CODES = {
+    "A": "car disconnected",
+    "B1": "car connected",
+    "B2": "waiting for the car",
+    "C1": "car ready to charge",
+    "C2": "charging",
+    "F": "fault",
+}
+
+#: The values of ``plug_state``, the number written beside ``pst`` so a control's rules can read
+#: it: rules read only numbers. Ordered so ``> 0`` is "a car is plugged in" and ``== 2`` is
+#: "charging", with fault and an unknown code both below zero, the safe side for a rule that
+#: starts something only when a car is there.
+PLUG_STATE_CODES = {
+    -2: "unknown code",
+    -1: "fault",
+    0: "no car",
+    1: "car connected, not charging",
+    2: "charging",
+}
+
+# By the code's letter alone, so a digit not yet seen still maps by its state.
+_PLUG_STATE_OF_LETTER = {"A": 0, "B": 1, "C": 2, "D": 2, "E": -1, "F": -1}
+
+_PST_DESCRIPTION = (
+    "Plug status as the zappi reports it, passed through exactly as it arrived; the meanings are the "
+    "community's, as MyEnergi publishes none. plug_state is the same as a number a control's rule can read."
+)
+_PLUG_STATE_DESCRIPTION = (
+    "The plug status pst as a number, written whenever pst is collected: above 0 a car is plugged in, 2 it is "
+    "charging. "
+    "A pst code with no known meaning is -2, not left unwritten, so a stale plugged-in value cannot outlive it."
+)
+
+
+def plug_state(pst):
+    """Return the ``plug_state`` number for a ``pst`` code.
+
+    Never raises: a code with no known meaning is a value, -2, because leaving it unwritten
+    would leave the previous state readable until it aged out.
+
+    Args:
+        pst (object): the plug status code as the zappi reported it, such as "B1"
+
+    Returns:
+        float: one of :data:`PLUG_STATE_CODES`' keys, as the collector writes every number
+    """
+    letter = pst.strip()[:1].upper() if isinstance(pst, str) else ""
+    return float(_PLUG_STATE_OF_LETTER.get(letter, -2))
+
+
 # The four day/hour energy fields, which are per-hour buckets rather than daily totals.
 _HOURLY_DESCRIPTION = "Energy {} during the current hour; resets on the hour, so read its last value, not a mean."
 
@@ -672,6 +726,8 @@ class Zappi(MyEnergi):
             "description": "Energy delivered so far in the current charging session; resets when it ends.",
         },
         "sta": {"kind": "state", "description": _STA_DESCRIPTION},
+        "pst": {"kind": "state", "codes": PST_CODES, "description": _PST_DESCRIPTION},
+        "plug_state": {"kind": "state", "codes": PLUG_STATE_CODES, "description": _PLUG_STATE_DESCRIPTION},
         # These four are per-hour buckets from the day/hour endpoint, not day totals: the
         # collector asks for the current hour, so each one grows through the hour and drops
         # back at the top of the next. A mean across a day is therefore meaningless, and the
@@ -713,6 +769,9 @@ class Zappi(MyEnergi):
         """
         # Get the data for the Zappi from the MyEnergi API
         zappi_data = self._parse_device_data("zappi", "zappi_url")
+        # Derived wherever pst is collected, so listing "pst" in fields is all it takes.
+        if "pst" in zappi_data:
+            zappi_data["plug_state"] = plug_state(zappi_data["pst"])
 
         # Get the day/hour data for the Zappi. The MyEnergi day/hour API is keyed by UTC,
         # so the day/hour must be computed in UTC too - using local time would pick the

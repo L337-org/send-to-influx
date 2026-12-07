@@ -234,6 +234,29 @@ took over: a young enough reading, or the `fallback` where no forecast covers no
 Where no forecast covers now either, the cycle fails, or takes the `fallback` if there is one.
 A plan's future steps choose the same way (see "Where each future step's inputs come from").
 
+Reading whether a car is plugged in
+-----------------------------------
+
+A rule reads only numbers and booleans, so it cannot read the zappi's plug status `pst`, which
+is a text code. It reads `plug_state` instead, the same status as a number, which the zappi
+collector writes whenever `pst` is collected (see [UNITS.md](UNITS.md#myenergi-zappi-zappi)):
+
+```yaml
+inputs:
+  plugged:
+    source: zappi
+    field: plug_state
+    max_age: 900
+acting:
+  period:
+    also_when: "plugged > 0"   # a car is plugged in, charging or not
+```
+
+`plugged > 0` is "a car is plugged in" and `plugged == 2` "charging". `che` cannot tell a car
+plugged in and waiting for a charging slot from no car, because it moves only while the car
+draws power. A fault is -1 and a code nobody has documented is -2, so `> 0` treats both as no
+car; `plugged < 0` catches either.
+
 Reading Octopus's smart-charging dispatches
 -------------------------------------------
 
