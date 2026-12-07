@@ -8,7 +8,8 @@ what it shows is what the running control would have decided from the same numbe
   fetch      Save a control's records from InfluxDB's ``control`` measurement to a file.
   estimator  Replay the bias and state estimate over recorded cycles, beside what was recorded.
   plans      Replay the plan recorded cycles made, from their recorded estimate, bias and
-             backoff, and print each one's choice and the shortfall and cost behind it.
+             backoff, and print each one's choice, intended reading, shortfall and cost beside
+             the ones recorded.
   simulate   Run a night closed-loop against a simulated room that differs from the model by a
              constant offset, responds late, and reads with noise.
 
@@ -325,11 +326,13 @@ def plans(args):
             continue
         model = dataclasses.replace(replay.model, constant=replay.model.constant + (row.get("model_bias") or 0))
         plan = replay.plan(row["estimate"], now, model, row.get("backoff") or 0.0, states)
-        shortfall = sum(step.excursion for step in plan.steps)
+        lead = None if plan.shortfall_at is None else plan.shortfall_at - plan.steps[0].step.start
         print(
-            f"{_clock(now)} recorded: level {row.get('delivered') or 0:g} setpoint {row.get('setpoint') or 0:6.2f}"
-            f" | replayed: rung {plan.steps[0].option.rung} target {_round(plan.target)}"
-            f" shortfall {shortfall:.3f} cost {plan.cost:.0f}"
+            f"{_clock(now)} recorded: level {row.get('delivered') or 0:g} intends {_number(row.get('setpoint'))}"
+            f" shortfall {_number(row.get('shortfall'), 3)} in {_minutes(row.get('shortfall_in'))}"
+            f" cost {_number(row.get('plan_cost'), 0)}"
+            f" | replayed: rung {plan.steps[0].option.rung} intends {plan.next_reading:.2f}"
+            f" shortfall {plan.excursion:.3f} in {_minutes(lead)} cost {plan.cost:.0f}"
             f"  (estimate {row['estimate']:.2f} bias {row.get('model_bias') or 0:+.2f})"
         )
         if wanted:
@@ -386,11 +389,11 @@ def simulate(args):
             applied.append(outputs)
             late = applied[-1 - args.delay] if len(applied) > args.delay else replay.outputs(None)
             truth = room.step(truth, late, inputs, 60)
-        history.append((now, reading, estimate, bias.value if bias is not None else 0.0, rung, plan.target))
+        history.append((now, reading, estimate, bias.value if bias is not None else 0.0, rung, plan.next_reading))
         if args.trace:
             print(
                 f"{_clock(now)} reading {reading:6.2f} estimate {estimate:6.2f} bias {history[-1][3]:+5.2f}"
-                f" rung {rung} target {_round(plan.target)}"
+                f" rung {rung} intends {plan.next_reading:.2f}"
             )
     readings = [entry[1] for entry in history]
     rungs = [entry[4] or 0.0 for entry in history]
@@ -405,8 +408,13 @@ def simulate(args):
     )
 
 
-def _round(value):
-    return value if value is None else round(value, 2)
+# A record older than a field, or a plan expecting no miss, has no value: shown as '-'.
+def _number(value, places=2):
+    return "-" if value is None else f"{value:.{places}f}"
+
+
+def _minutes(seconds):
+    return "-" if seconds is None else f"{seconds / 60:.0f}m"
 
 
 def _pair(text):
