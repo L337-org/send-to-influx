@@ -151,7 +151,7 @@ class Replay(Lookahead):
         """
         return now + self.horizon_seconds
 
-    def _future_bindings(self, start, forecasts):
+    def _future_bindings(self, start, forecasts, now):
         return self.values_at(start), {name: "replay" for name in self.fixed}
 
     def _step(self, start, seconds, values, backoff=0.0):

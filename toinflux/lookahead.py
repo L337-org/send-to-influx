@@ -51,6 +51,7 @@ from toinflux.gating import Gate, commands_for
 from toinflux.general import render_external
 from toinflux.influx import forecast_field_name, forecast_field_parts
 from toinflux.inputs import history_points, source_handler
+from toinflux.lookup import FORECAST, MISSING, PUBLISHED_LEAD, Value, value_at
 from toinflux.plant_model import PlantModel, rule_reads
 from toinflux.planner import (
     Commitment,
@@ -61,7 +62,6 @@ from toinflux.planner import (
     forecast_change,
     forecast_reach,
     forecast_spacing,
-    forecast_value,
     make_plan,
 )
 from toinflux.rules import RuleEvaluationError, RuleSyntaxError, parse_rule
@@ -99,10 +99,6 @@ FROM_CLOCK = "clock"
 FROM_FORECAST = "forecast"
 FROM_PUBLISHED = "published"
 
-#: The lead-time key a source's published values are kept under among an input's series. They
-#: are not forecasts and have no lead time; zero sorts first, so a published value is taken
-#: before any forecast, and its offset from the step is none.
-PUBLISHED_LEAD = 0
 
 #: How far past now a published series is read. Each source bounds what it stores; this only
 #: has to reach past that, and stays well inside MAX_FORECAST_POINTS at half-hour slots.
@@ -361,7 +357,7 @@ class Lookahead:
             if start < boundary:
                 values, origin = self._present_bindings(bindings, start), present
             else:
-                values, origin = self._future_bindings(start, forecasts)
+                values, origin = self._future_bindings(start, forecasts, now)
             steps.append(self._step(start, seconds, values, backoff))
             sources.append(origin)
             used.append({name: values[name] for name in origin if name in values})
@@ -489,12 +485,18 @@ class Lookahead:
                 values[name] = clock_reading(spec.get("field"), start, self.zone)
         return values
 
-    def _future_bindings(self, start, forecasts):
+    def _future_bindings(self, start, forecasts, now):
         """Return the bindings a future step is planned with, and where each input's came from.
+
+        **Each input's value from :func:`toinflux.lookup.value_at`**: the freshest forecast
+        covering the step's start, or for an input whose field names a lead, covering that long
+        after it. ``temperature_2m_forecast_4h`` is a look-ahead, the value four hours on: what
+        the same input reads live when the step arrives.
 
         Args:
             start (float): unix seconds the step begins
             forecasts (dict): from :func:`stored_forecasts`
+            now (float): unix seconds the plan is made at
 
         Returns:
             tuple: (name -> value, input name -> where it came from)
@@ -511,11 +513,16 @@ class Lookahead:
             elif name in forecasts:
                 offset, series, *span = forecasts[name]
                 moment = start + offset * 3600.0
-                found = forecast_value(series, moment) if not span else forecast_change(series, moment, span[0])
-                if found is None:
-                    raise PlanningError(f"input {name!r} has no stored forecast for {_rfc3339(start)}")
-                values[name] = float(found[0])
-                origin[name] = FROM_PUBLISHED if found[1] == PUBLISHED_LEAD else f"{FROM_FORECAST} {found[1]}h"
+                if span:
+                    change = forecast_change(series, moment, span[0])
+                    found = Value(MISSING) if change is None else Value(FORECAST, float(change[0]), lead=change[1])
+                else:
+                    found = value_at(moment, now, forecasts=series)
+                if not found.found:
+                    reach = "" if found.reaches is None else f"; its forecasts reach {_rfc3339(found.reaches)}"
+                    raise PlanningError(f"input {name!r} has no stored forecast for {_rfc3339(moment)}{reach}")
+                values[name] = float(found.value)
+                origin[name] = FROM_PUBLISHED if found.lead == PUBLISHED_LEAD else f"{FROM_FORECAST} {found.lead}h"
             elif "fallback" in spec:
                 values[name], origin[name] = float(spec["fallback"]), FROM_FALLBACK
             else:
