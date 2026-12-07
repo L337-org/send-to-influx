@@ -335,6 +335,7 @@ zappi:
     - "grd"
     - "che"
     - "sta"
+    - "pst"
     - "wifiLink"
     - "ethernetLink"
     - "newAppAvailable"

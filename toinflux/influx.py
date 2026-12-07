@@ -353,7 +353,8 @@ class DataHandler:
     #   "unit"        display unit, e.g. "W", "kWh", "°C". Omitted where a field
     #                 genuinely has none (a flag, a text label, a status code).
     #   "codes"       {int: str} meanings for a numeric-coded field, so a state
-    #                 reads back as its label rather than a bare number.
+    #                 reads back as its label rather than a bare number; {str: str}
+    #                 for a field written as a text code, such as the zappi's pst.
     #   "kind"        how the value may be aggregated - one of mcp_read's
     #                 FIELD_KINDS ("gauge"/"interval"/"counter"/"state"). The one
     #                 that is not derivable from the value: nothing else

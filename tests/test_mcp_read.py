@@ -308,6 +308,27 @@ class TestAnnotateRows:
         result = annotate_rows(schema, "Lock_stateValue", ["time", "Lock_stateValue"], [[10, True]])
         assert result["points"][0]["label"] is None
 
+    def test_a_text_code_decodes_and_an_undocumented_one_keeps_its_value(self):
+        from toinflux.myenergi import Zappi
+
+        schema = make_schema(allowed_fields={"pst"}, field_metadata=Zappi.MCP_FIELD_METADATA)
+        result = annotate_rows(schema, "pst", ["time", "pst"], [[10, "B1"], [20, "C2"], [30, "X9"]])
+        assert [point["label"] for point in result["points"]] == ["car connected", "charging", None]
+        assert result["points"][2]["value"] == "X9"
+        assert result["codes"]["B2"] == "waiting for the car"
+
+    def test_the_plug_state_number_decodes_including_below_zero(self):
+        from toinflux.myenergi import Zappi
+
+        schema = make_schema(allowed_fields={"plug_state"}, field_metadata=Zappi.MCP_FIELD_METADATA)
+        result = annotate_rows(schema, "plug_state", ["time", "plug_state"], [[10, 1.0], [20, -2.0]])
+        assert [point["label"] for point in result["points"]] == ["car connected, not charging", "unknown code"]
+
+    def test_text_never_decodes_against_a_numeric_map(self):
+        schema = make_schema(field_metadata={"stateValue": {"codes": {1: "locked"}}})
+        result = annotate_rows(schema, "Lock_stateValue", ["time", "Lock_stateValue"], [[10, "1"]])
+        assert result["points"][0]["label"] is None
+
     def test_aggregated_column_name_handled(self):
         # Aggregated queries name the value column after the function (e.g. "mean").
         result = annotate_rows(make_schema(), "gen", ["time", "mean"], [[100, 120.0]])

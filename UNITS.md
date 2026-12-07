@@ -78,6 +78,8 @@ in an untagged series.
 | `grd` | W | Power from/to the grid |
 | `che` | kWh | Energy transferred so far this session |
 | `sta` | numeric status code | Not a physical unit |
+| `pst` | text code | Plug status, passed through exactly as it arrived; see the codes below |
+| `plug_state` | numeric code | `pst` as a number, written whenever `pst` is collected, so a control's rule can read it; see the codes below |
 | `wifiLink`, `ethernetLink` | N/A | Diagnostic/status fields, not documented as physical units |
 | `newAppAvailable`, `newBootloaderAvailable` | boolean (0/1) | Update-available flags |
 | `Charge`, `Import`, `Export`, `Genera` | kWh | Energy for the **current hour**, not a daily total - always collected regardless of `fields`; see below |
@@ -87,6 +89,41 @@ Those four are computed by this project from the day/hour endpoint's raw values 
 named for the day. Each accumulates through the hour and drops back at the top of the next, so read
 the last value within an hour rather than a mean across several - a mean spans a reset and means
 nothing. An hour the API has no entry for reads as 0, meaning nothing has been recorded in it yet.
+
+`pst` is the only field that says a car is plugged in: `che` moves only while the car draws power,
+so a car plugged in and waiting for a charging slot looks the same as no car. MyEnergi publishes no
+meanings for its codes; these are the community's. A code not in the table is still written as it
+arrived.
+
+`pst` codes:
+
+| Value | Meaning |
+|---|---|
+| `A` | car disconnected |
+| `B1` | car connected |
+| `B2` | waiting for the car |
+| `C1` | car ready to charge |
+| `C2` | charging |
+| `F` | fault |
+
+`plug_state` codes, from the letter of `pst` and, for `C` and `D`, its digit: `A` 0, `B` 1, `C2` or
+`D2` 2, any other `C` or `D` 1, `E` or `F` -1, any other -2. The codes appear to be the IEC 61851
+control-pilot states, the letter the state and the digit whether the charger is offering power, so
+`C1` is a car ready to charge with nothing delivered, and a digit not in the table maps by its
+letter's state without power:
+
+| Value | Meaning |
+|---|---|
+| -2 | unknown code |
+| -1 | fault |
+| 0 | no car |
+| 1 | car connected, not charging |
+| 2 | charging |
+
+`plug_state > 0` reads "a car is plugged in" and `plug_state == 2` "charging"; a fault and an
+unknown code are both below zero, so `> 0` treats them as no car. An unknown code is written as -2
+rather than left out, because a control reads the newest value within its `max_age`, and leaving it
+out would keep the previous state in force until then.
 
 Releases before 6.0 got this wrong in two ways: they described these fields as daily totals, and
 where the current hour had no entry the value silently became the day so far - so at 13:00 on a day

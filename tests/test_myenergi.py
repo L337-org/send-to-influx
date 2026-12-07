@@ -4,7 +4,7 @@ import datetime
 from unittest.mock import MagicMock, patch
 import pytest
 import requests
-from toinflux.myenergi import MyEnergi, Zappi, Eddi, Harvi, enumerate_devices
+from toinflux.myenergi import PLUG_STATE_CODES, MyEnergi, Zappi, Eddi, Harvi, enumerate_devices, plug_state
 from toinflux.exceptions import ConfigError, SourceConnectionError
 
 
@@ -918,3 +918,78 @@ class TestMultiDevice:
         with patch.object(Zappi, "get_data_from_myenergi", side_effect=fake_get):
             handler.dayhour_results("2026", "01", "01", 0)
         assert any("222" in url for url in seen), seen
+
+
+class TestThePlugState:
+    """``plug_state`` is what a control's rule reads in place of the zappi's text ``pst``."""
+
+    @pytest.mark.parametrize(
+        "pst, expected",
+        [
+            ("A", 0.0),
+            ("B1", 1.0),
+            ("B2", 1.0),
+            # Charging only where the charger is offering power, the digit 2.
+            ("C1", 1.0),
+            ("C2", 2.0),
+            ("D1", 1.0),
+            ("D2", 2.0),
+            ("D", 1.0),
+            ("E", -1.0),
+            ("F", -1.0),
+            # A digit not in the table still maps by its letter.
+            ("B3", 1.0),
+            ("C3", 1.0),
+            (" c2 ", 2.0),
+            # Anything else is the unknown code, never a guess and never left out.
+            ("X1", -2.0),
+            ("", -2.0),
+            (None, -2.0),
+            (2, -2.0),
+        ],
+    )
+    def test_each_code_maps_by_its_letter(self, pst, expected):
+        assert plug_state(pst) == expected
+        assert int(expected) in PLUG_STATE_CODES
+
+    def test_a_rule_reads_a_car_plugged_in_and_treats_fault_and_unknown_as_none(self):
+        from toinflux.rules import parse_rule
+
+        rule = parse_rule("plugged > 0", {"plugged"})
+        said = {pst: rule.evaluate({"plugged": plug_state(pst)}) for pst in ("A", "B1", "B2", "C1", "C2", "F", "X1")}
+        assert said == {"A": False, "B1": True, "B2": True, "C1": True, "C2": True, "F": False, "X1": False}
+
+    def test_a_rule_reads_charging_only_while_the_charger_offers_power(self):
+        from toinflux.rules import parse_rule
+
+        rule = parse_rule("plugged == 2", {"plugged"})
+        said = {pst: rule.evaluate({"plugged": plug_state(pst)}) for pst in ("B2", "C1", "C2", "D2")}
+        assert said == {"B2": False, "C1": False, "C2": True, "D2": True}
+
+    def _parsed(self, settings, device):
+        with patch("toinflux.influx.load_settings", return_value=settings):
+            zappi = Zappi(source="zappi")
+            with (
+                patch.object(Zappi, "get_data_from_myenergi", return_value={"zappi": [device]}),
+                patch.object(Zappi, "dayhour_results", return_value={}),
+            ):
+                return zappi.parse_zappi_data()
+
+    def test_it_is_written_beside_pst_which_is_kept_as_it_arrived(self, sample_settings):
+        settings = {**sample_settings, "zappi": {**sample_settings["zappi"], "fields": ["frq", "pst"]}}
+        result = self._parsed(settings, {"sno": "12345", "frq": 50, "pst": "Q7"})
+        assert result["pst"] == "Q7"
+        assert result["plug_state"] == -2.0
+
+    def test_it_is_not_written_where_pst_is_not_collected(self, sample_settings):
+        settings = {**sample_settings, "zappi": {**sample_settings["zappi"], "fields": ["frq"]}}
+        result = self._parsed(settings, {"sno": "12345", "frq": 50, "pst": "B1"})
+        assert "pst" not in result and "plug_state" not in result
+
+    def test_the_example_settings_collect_pst(self):
+        import pathlib
+
+        import yaml
+
+        example = pathlib.Path(__file__).resolve().parent.parent / "example_settings.yaml"
+        assert "pst" in yaml.safe_load(example.read_text(encoding="utf-8"))["zappi"]["fields"]

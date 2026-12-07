@@ -122,8 +122,26 @@ def _unit_cells(lines):
     return out
 
 
+def _code_key(cell):
+    """Return a code table's first cell as the key the metadata uses, or None for a header.
+
+    A whole number, negative included, is a numeric code; a backticked token is a text code,
+    such as the zappi's ``pst``. Anything else, such as the ``Value`` header, is not a code.
+
+    Args:
+        cell: the row's first cell, stripped
+
+    Returns:
+        int, str or None: the code, or None where the row is not one
+    """
+    if re.fullmatch(r"-?\d+", cell):
+        return int(cell)
+    backticked = re.fullmatch(r"`([^`]+)`", cell)
+    return backticked.group(1) if backticked else None
+
+
 def _code_table(lines, field):
-    """Parse the code table documenting one field's numeric values.
+    """Parse the code table documenting one field's values.
 
     Found by the line introducing it - the one naming the field in backticks alongside
     the word "codes" - and read as the *first* table after it. Anchored on that line
@@ -156,8 +174,9 @@ def _code_table(lines, field):
                 break
             continue
         cells = next(_rows([line]), None)
-        if cells and len(cells) > 1 and cells[0].isdigit():
-            codes[int(cells[0])] = cells[1]
+        key = _code_key(cells[0]) if cells and len(cells) > 1 else None
+        if key is not None:
+            codes[key] = cells[1]
     return codes
 
 

@@ -6,6 +6,19 @@ optional with a safe default.
 
 ## 7.1 to 7.2
 
+### The zappi's plug status is explained, and a control's rule can read it
+
+**Who this affects:** anyone with a zappi. Nothing needs doing for anything to keep working.
+
+`example_settings.yaml` now collects the zappi's `pst`, the only field that says a car is
+plugged in. Wherever `pst` is collected, a numeric `plug_state` is written beside it, so a
+control's rule can test `plug_state > 0`. Over MCP and in UNITS.md, both say what each code means.
+
+**What happens if you do nothing:** an installation whose zappi `fields` list leaves out `pst`
+collects neither field.
+
+**What to do:** to collect them, add `"pst"` to the zappi's `fields` in your settings.
+
 ### A plan's bias estimate is re-learned once, then kept across edits to inputs the model does not read
 
 **Who this affects:** anyone with a control that has a `plan` and an input its model does not

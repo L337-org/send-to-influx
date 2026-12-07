@@ -150,7 +150,7 @@ class ReadSchema:
     discovered from InfluxDB (the injection allowlist); ``field_metadata`` maps a
     field key - or a ``_``-delimited suffix, which matches the device-prefixed keys
     Nuki wrote before 5.3 (see :func:`metadata_for`) - to a dict of annotations, **every key optional**:
-    ``unit`` (str), ``codes`` (``{int: str}``), ``kind`` (one of
+    ``unit`` (str), ``codes`` (``{int: str}``, or ``{str: str}`` for a text code), ``kind`` (one of
     :data:`FIELD_KINDS`) and ``description`` (str). A key is absent rather than
     empty where a source has nothing to say, so read it with ``.get()`` - a flag
     has no unit, and most fields need no description at all.
@@ -309,20 +309,24 @@ def field_kind(meta, influx_type=None):
 def _decode_code(value, codes):
     """Return the label for a coded value, or None.
 
-    Only a genuine integer decodes - an int, or an integer-valued float (the
-    collector writes every numeric field as a float, so a lock state arrives as
-    1.0). A non-integer float (1.5) or a bool is never truncated to a code; it
-    gets a null label rather than a wrong one.
+    Only a genuine integer decodes against a numeric map - an int, or an
+    integer-valued float (the collector writes every numeric field as a float, so a
+    lock state arrives as 1.0). A non-integer float (1.5) or a bool is never
+    truncated to a code; it gets a null label rather than a wrong one. A string
+    decodes only as itself, for a field written as a text code such as the zappi's
+    ``pst``, so an undocumented code gets a null label and keeps its value.
 
     Args:
         value (object): the raw field value
-        codes (dict or None): the field's ``{int: str}`` code map
+        codes (dict or None): the field's ``{int: str}`` or ``{str: str}`` code map
 
     Returns:
         str or None: the decoded label, or None when there is no code for it
     """
     if isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        return codes.get(value)
     if isinstance(value, int):
         return codes.get(value)
     if isinstance(value, float) and value.is_integer():
@@ -333,8 +337,8 @@ def _decode_code(value, codes):
 def annotate_rows(schema, field, columns, values):
     """Shape a query's (columns, values) into a domain-aware result dict.
 
-    Adds the field's unit (if known) and, for coded fields (Nuki state), a
-    decoded label alongside each raw numeric value - an undocumented code is
+    Adds the field's unit (if known) and, for coded fields (a Nuki state, the zappi's
+    plug status), a decoded label alongside each raw value - an undocumented code is
     passed through with a null label rather than dropped, matching the collector's
     raw-passthrough rule.
 
