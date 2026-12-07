@@ -345,6 +345,10 @@ suite runs them shorter to stay quick. To run the long ones locally:
 CLOSED_LOOP_HOURS=6 .venv/bin/pytest tests/test_closed_loop.py -n auto
 ```
 
+To explain a real night rather than a simulated one, `scripts/replay-planned-control.py` replays a
+planned control's estimator and plans from its recorded cycles, and runs what-if nights against a
+room that differs from the model. Its docstring lists how it differs from the running control.
+
 ### Slack notifications
 
 A failed run is otherwise one red entry in a list nobody opens, so a failure started by a
