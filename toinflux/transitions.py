@@ -471,8 +471,8 @@ class TransitionLog:
         far the model is off this plant, which mostly holds from one night to the next, and a
         stale one only nudges a plan that still starts from the measured reading and still keeps
         its limits. It is kept through any idle gap, so it must survive a restart in one too.
-        The fingerprint is the guard that matters: a different model, devices, inputs or
-        reading make it about another plant.
+        The fingerprint is the guard that matters: a different model, devices, inputs the model
+        reads or reading make it about another plant.
 
         Args:
             fingerprint (str): what the current document's model and plant hash to
