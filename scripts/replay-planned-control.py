@@ -91,11 +91,13 @@ class Replay(Lookahead):
         if self.horizon_seconds is None:
             sys.exit("the document has no plan.horizon_hours, which a replay needs in place of stored forecasts")
 
-    def values_at(self, moment):
+    def values_at(self, moment, needed=None):
         """Return the bindings at a moment: the rule constants, the fixed inputs and the clock.
 
         Args:
             moment (float): unix seconds
+            needed (collections.abc.Iterable or None): the inputs that must have a value; the
+                plan's, where None
 
         Returns:
             dict: name -> value
@@ -105,9 +107,10 @@ class Replay(Lookahead):
         for name, spec in self.inputs.items():
             if is_clock_input(spec):
                 values[name] = clock_reading(spec.get("field"), moment, self.zone)
-        missing = sorted(name for name in self.reads if name not in values and name != self.controlled)
+        needed = self.reads if needed is None else needed
+        missing = sorted(name for name in needed if name not in values and name != self.controlled)
         if missing:
-            sys.exit(f"the plan reads {missing!r}: give each a value with --input name=value")
+            sys.exit(f"{missing!r} have no value: give each one with --input name=value")
         return values
 
     def horizon(self, forecasts, now):
@@ -277,6 +280,7 @@ def estimator(args):
     replay = Replay(_document(args.document), dict(args.input))
     rows = _records(args.records)
     base = replay.model
+    replay.values_at(rows[0]["time"], base.inputs)  # refuse missing inputs before printing anything
     bias, state = replay.estimators()
     if state is not None:
         gain, _ = state.settled(base, replay._cycle_seconds)
@@ -299,7 +303,7 @@ def estimator(args):
         if i + 1 < len(rows):
             seconds = rows[i + 1]["time"] - now
             outputs = replay.outputs(replay.rung_of_level(row.get("delivered") or 0))
-            inputs = {name: replay.values_at(now)[name] for name in base.inputs}
+            inputs = {name: replay.values_at(now, base.inputs)[name] for name in base.inputs}
             prior = (bias.applied_to(base).step(estimate, outputs, inputs, seconds), seconds)
 
 
