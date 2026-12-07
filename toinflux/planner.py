@@ -966,10 +966,9 @@ class _CostToGo:
     piecewise constant. ``slope`` is nonzero only where the horizon's end is given a value
     (:func:`_terminal`), and is the same whatever is chosen.
 
-    Each piece is ``(low, high, cost, within, ahead)``: the readings it covers, the constant
-    part of the cost, the part of that cost spent within the horizon, and where the plan from
-    there ends the horizon, as ``gain * reading + ahead``. A reading in no piece cannot keep
-    the limits.
+    Each piece is ``(low, high, cost, ahead)``: the readings it covers, the constant part of
+    the cost, and where the plan from there ends the horizon, as ``gain * reading + ahead``. A
+    reading in no piece cannot keep the limits.
 
     Attributes:
         pieces (list): the pieces, sorted and disjoint
@@ -1034,7 +1033,7 @@ class _CostToGo:
         piece = self._piece(reading)
         if piece is None:
             return None
-        return piece[2] + self.slope * reading, -self.drift * (self.gain * reading + piece[4])
+        return piece[2] + self.slope * reading, -self.drift * (self.gain * reading + piece[3])
 
     def back(self, slope, offset, cost, low, high):
         """Return these pieces as the readings a dwell earlier that reach them within a range.
@@ -1050,19 +1049,18 @@ class _CostToGo:
             list: sorted disjoint pieces
         """
         pieces = []
-        for start, end, total, within, ahead in self.pieces:
+        for start, end, total, ahead in self.pieces:
             start, end = max(start, low), min(end, high)
             if start > end:
                 continue
             total += cost + self.slope * offset
-            within += cost
             ahead += self.gain * offset
             if slope == 0.0:
                 # A dwell long beside the plant's time constant forgets where it began.
                 if start - _ROUNDING <= offset <= end + _ROUNDING:
-                    return [(-math.inf, math.inf, total, within, ahead)]
+                    return [(-math.inf, math.inf, total, ahead)]
                 continue
-            pieces.append(((start - offset) / slope, (end - offset) / slope, total, within, ahead))
+            pieces.append(((start - offset) / slope, (end - offset) / slope, total, ahead))
         return pieces if slope > 0 else pieces[::-1]
 
 
@@ -1085,7 +1083,7 @@ def _ahead_of(piece, other, drift):
     """
     if not _same(piece[2], other[2]):
         return piece[2] < other[2]
-    return drift * piece[4] > drift * other[4] + _ROUNDING
+    return drift * piece[3] > drift * other[3] + _ROUNDING
 
 
 def _better_key(key, other):
@@ -1127,7 +1125,7 @@ def _lowest(lists, drift):
         while joined < len(pieces) and pieces[joined][0][0] <= left:
             piece, index = pieces[joined]
             cost = round(piece[2] / COST_TOLERANCE)
-            ahead = round(-drift * piece[4] / _ROUNDING)
+            ahead = round(-drift * piece[3] / _ROUNDING)
             heapq.heappush(heap, (cost, ahead, index, piece))
             joined += 1
         while heap and heap[0][3][1] < right:
@@ -1286,7 +1284,7 @@ def _terminal(model, steps, drift):
                 if option.power > 0 and lift > 0:
                     prices.append(last.price * option.power / lift)
             unit = min(prices, default=0.0)
-    return _CostToGo([(-math.inf, math.inf, 0.0, 0.0, 0.0)], -drift * unit, 1.0, drift)
+    return _CostToGo([(-math.inf, math.inf, 0.0, 0.0)], -drift * unit, 1.0, drift)
 
 
 class _Commitments:
@@ -1413,7 +1411,7 @@ def _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock):
     blocks = _blocks(steps)
     end = _terminal(model, steps, drift)
     if end is None or end.slope == 0.0:
-        end = _CostToGo([(-math.inf, math.inf, 0.0, 0.0, 0.0)], 0.0, 1.0, drift)
+        end = _CostToGo([(-math.inf, math.inf, 0.0, 0.0)], 0.0, 1.0, drift)
     later, within = {len(steps): end}, {}
     states = commitments.reachable(steps, blocks)
     carried = _carried(model, steps, blocks, end)

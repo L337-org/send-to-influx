@@ -1104,7 +1104,7 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `planning_share` | where `planned` is true: how much of its time allowance planning took, 1 being all of it |
 | `rule_setpoint` | where `planned` is true: what the `pid.setpoint` rule gave, which the PID would aim for were there no plan. Left out where `planned` is false, since `setpoint` is then the rule's |
 | `shortfall` | where `planned` is true: how far outside its limits, moved in by `backoff`, the plan expects the reading to go over its whole horizon, in the reading's units times hours; 0 where it expects to keep them |
-| `shortfall_at` | where `shortfall` is above 0: when the plan first expects the reading outside its limits, as unix seconds |
+| `shortfall_in` | where `shortfall` is above 0: how long from the cycle until the plan first expects the reading outside its limits, in seconds |
 | `plan_cost` | where `planned` is true: what the plan expects to spend over its whole horizon, in whatever units `cost` prices |
 
 **`delivered` is what was commanded, as a level.** For switched devices it is the rungs used,
@@ -1627,8 +1627,8 @@ the plan thinks. It is not a limit: a room coasting towards a floor of 7 from 11
 a little under 11, then a little under that, as the plan expects it to fall.
 
 **Beside it, what the plan expects over its whole horizon.** `shortfall` is how far outside its
-limits it expects the reading to go, in reading-hours, and `shortfall_at` when that first
-happens; `plan_cost` is what it expects to spend. A plan that expects a shortfall spends to make
+limits it expects the reading to go, in reading-hours, and `shortfall_in` how long until that
+first happens; `plan_cost` is what it expects to spend. A plan that expects a shortfall spends to make
 it as small as it can, wherever in the horizon it falls, so a control heating a room that is
 already warm, or running at full power for a miss hours away, shows it here. The log says when a
 plan starts expecting a shortfall, and when it stops.
@@ -1876,9 +1876,9 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
 * **`rule_setpoint`**, beside `setpoint` on a planned cycle, is what the `pid.setpoint` rule would
   set. Graphed together they show where the plan's intended reading departs from what the PID
   would aim for; whether the plan helped is in the two points below.
-* **`shortfall`**, **`shortfall_at`** and **`plan_cost`** say what the plan expected over its
+* **`shortfall`**, **`shortfall_in`** and **`plan_cost`** say what the plan expected over its
   horizon each cycle: a cycle that heats a room already within its limits usually has a
-  `shortfall` above 0, and `shortfall_at` says how far ahead the miss it is spending against lies.
+  `shortfall` above 0, and `shortfall_in` says how far ahead the miss it is spending against lies.
 * **`control_plan`** holds the plan, one point per step on a boundary at the time it is for: the expected
   `reading`, the `lower` and `upper` limits, the `price`, the `rung` and its `power`, whether the
   control may act, and each input it read ahead as `input_<name>` with where it came from in

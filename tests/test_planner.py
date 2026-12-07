@@ -343,8 +343,9 @@ class TestAgainstEveryPossiblePlan:
 
 
 class TestWhatThePlanExpects:
-    """What a plan says about itself, which a planned cycle records: the reading it intends by
-    the end of its first step, how far outside its limits it expects to go, and from when."""
+    """What a plan says about its limits, which a planned cycle records: how far outside them it
+    expects to go, and from when. The reading it intends, recorded as the setpoint, is held by
+    the control process's tests."""
 
     def test_a_plan_that_keeps_its_limits_expects_no_shortfall(self):
         plan = make_plan(heater(), 20.0, steps(8, 10.0, lower=5.0))
@@ -371,13 +372,6 @@ class TestWhatThePlanExpects:
         plan = make_plan(heater(), 20.0, horizon)
         assert plan.excursion > 0.0
         assert plan.shortfall_at == horizon[3].start + horizon[3].seconds
-
-    def test_the_intended_reading_is_the_plan_s_own_prediction_for_its_first_step(self):
-        """Not a limit, nor where the plan would be content to drift: what it expects from what it
-        runs, so the next reading can be compared with it."""
-        plan = make_plan(heater(), 15.0, steps(8, 10.0, lower=5.0))
-        assert plan.next_reading == plan.steps[0].reading
-        assert plan.next_reading != 5.0
 
 
 class TestOptionsThatDependOnTheReading:
@@ -955,12 +949,12 @@ class TestTheCostStillToCome:
     shows only as a plan made on the grid instead, which small cases cannot tell apart."""
 
     def test_where_two_options_cost_the_same_the_one_ending_further_the_devices_way_is_kept(self):
-        cheap_cold = [(-1.0, 1.0, 5.0, 5.0, 2.0)]
-        cheap_warm = [(-1.0, 1.0, 5.0, 5.0, 3.0)]
+        cheap_cold = [(-1.0, 1.0, 5.0, 2.0)]
+        cheap_warm = [(-1.0, 1.0, 5.0, 3.0)]
         assert planner._lowest([cheap_cold, cheap_warm], 1) == cheap_warm
         assert planner._lowest([cheap_warm, cheap_cold], 1) == cheap_warm
         assert planner._lowest([cheap_cold, cheap_warm], -1) == cheap_cold
-        dearer_warm = [(-1.0, 1.0, 6.0, 6.0, 9.0)]
+        dearer_warm = [(-1.0, 1.0, 6.0, 9.0)]
         assert planner._lowest([cheap_cold, dearer_warm], 1) == cheap_cold
 
     def test_a_mix_is_not_counted_as_keeping_a_limit_it_crosses_part_way_through_a_cycle(self):
@@ -969,7 +963,7 @@ class TestTheCostStillToCome:
         on = Option(rung=1.0, outputs={"unit": 1.0}, power=1.0)
         half = Option(rung=0.5, outputs={"unit": 0.5}, power=0.5, dwells=((0.5, off.outputs), (0.5, on.outputs)))
         step = Step(0.0, 300.0, {}, 18.0, None, 1.0, (off, half, on))
-        after = planner._CostToGo([(-math.inf, math.inf, 0.0, 0.0, 0.0)], 0.0, 1.0, 1)
+        after = planner._CostToGo([(-math.inf, math.inf, 0.0, 0.0)], 0.0, 1.0, 1)
         pieces = planner._option_back(model, after, [step], half, (0.0, 40.0))
         lowest = min(piece[0] for piece in pieces)
         # The lower rung's half must end at or above 18, which takes starting at 18 e^(1.2/24).

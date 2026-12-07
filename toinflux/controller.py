@@ -490,8 +490,8 @@ class Controller:
             tuple: Dwell, filling one cycle window
 
         Raises:
-            RuleEvaluationError: where the reading, the cap, the level or the target is not a
-                finite number. The controller is left untouched
+            RuleEvaluationError: where the reading, the cap, the level or the intended reading is
+                not a finite number. The controller is left untouched
             ConfigError: where the cycle window or the cap is unusable
         """
         level = finite(level, "the planned level")

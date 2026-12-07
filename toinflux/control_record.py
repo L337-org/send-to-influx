@@ -267,11 +267,13 @@ class ControlRecord(DataHandler):
             "them. Above 0, the plan is spending to make the miss as small as it can, which may be hours "
             "ahead. Written only where planned is true.",
         },
-        "shortfall_at": {
+        "shortfall_in": {
+            "unit": "s",
             "kind": "gauge",
-            "description": "When the plan first expects input outside its limits, as unix seconds: the end of the "
-            "first plan step whose predicted reading lies outside them. Written only where planned is true "
-            "and shortfall is above 0.",
+            "description": "How long from this cycle until the plan first expects input outside its limits: to "
+            "the end of the first plan step whose predicted reading lies outside them. Small means the miss "
+            "is close; hours means the plan is spending now against a miss far ahead. Written only where "
+            "planned is true and shortfall is above 0.",
         },
         "plan_cost": {
             "kind": "gauge",

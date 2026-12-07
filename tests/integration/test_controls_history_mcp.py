@@ -31,7 +31,7 @@ pytestmark = pytest.mark.integration
 TUNING_FIELDS = ["input", "setpoint", "demand", "p", "i", "d", "delivered", "state"]
 
 #: What a cycle a plan decided writes in place of the PID's terms.
-PLAN_FIELDS = ["planned", "model_bias", "planning_share", "rule_setpoint"]
+PLAN_FIELDS = ["planned", "model_bias", "planning_share", "rule_setpoint", "shortfall", "plan_cost"]
 
 
 @pytest.fixture

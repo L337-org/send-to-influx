@@ -763,11 +763,11 @@ class ControlProcess:
             device: self.controller.min_transition_for(device) - (self.transitions.elapsed(device) or 0.0)
             for device in switched_frozen
         }
-        target, plan_fields, outlook, level = self._plan(
+        intended, plan_fields, outlook, level = self._plan(
             bindings, moment, frozen=switched_frozen, states=before, remaining=remaining
         )
         if level is not None:
-            demand = self.controller.follow(bindings, level, target, frozen=switched_frozen, states=before)
+            demand = self.controller.follow(bindings, level, intended, frozen=switched_frozen, states=before)
         else:
             demand = self.controller.step(bindings, dt, frozen=switched_frozen, states=before)
         if self.controller.started_now:
@@ -1057,7 +1057,7 @@ class ControlProcess:
         of this cycle**: its predicted reading at the end of its first step, which is a cycle
         long. It means the same every cycle, so the next cycle's ``input`` can be read against
         it. Beside it go what the plan expects over its whole horizon: ``shortfall``, the
-        reading-hours outside its limits, ``shortfall_at``, when that first happens, and
+        reading-hours outside its limits, ``shortfall_in``, how long until that first happens, and
         ``plan_cost``.
 
         Args:
@@ -1163,7 +1163,7 @@ class ControlProcess:
         fields["shortfall"] = plan.excursion
         fields["plan_cost"] = plan.cost
         if plan.shortfall_at is not None:
-            fields["shortfall_at"] = float(plan.shortfall_at)
+            fields["shortfall_in"] = float(plan.shortfall_at - plan.steps[0].step.start)
         self._note_shortfall(plan)
 
     def _note_shortfall(self, plan) -> None:
@@ -1179,8 +1179,8 @@ class ControlProcess:
         expected = plan.shortfall_at is not None
         if expected and not self._shortfall_expected:
             logging.info(
-                "Control %r expects its reading outside its limits from %s, %.3g reading-hours over its plan, "
-                "and plans for that at a cost of %.3g",
+                "Control %r expects its reading outside its limits from %s, %.4g reading-hours over its plan, "
+                "and plans for that at a cost of %.6g",
                 self.name,
                 datetime.datetime.fromtimestamp(plan.shortfall_at, datetime.timezone.utc).isoformat(timespec="minutes"),
                 plan.excursion,

@@ -794,8 +794,9 @@ to. This is what must not change and why.
   planning took), and `rule_setpoint`, what the PID would aim for. A rule that cannot be evaluated leaves
   `rule_setpoint` out and is said once, rather than failing a cycle the plan decides.
 - **The setpoint recorded on a planned cycle is the reading the plan intends by the end of the
-  cycle** (`Plan.next_reading`), with `shortfall` (`Plan.excursion`), `shortfall_at`
-  (`Plan.shortfall_at`) and `plan_cost` beside it, and a log line when an expected shortfall
+  cycle** (`Plan.next_reading`), with `shortfall` (`Plan.excursion`), `shortfall_in`
+  (from `Plan.shortfall_at`, as a lead because InfluxQL cannot subtract `time`) and `plan_cost`
+  beside it, and a log line when an expected shortfall
   starts or stops (`ControlProcess._note_shortfall()`). Safe now because nothing chases it: 7.0
   recorded the same figure and let the PID hold the reading there (above). **Rejected: the plan's
   target** (7.1), the reading furthest the way of the drift that gave up nothing. It meant a

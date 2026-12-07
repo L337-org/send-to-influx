@@ -350,7 +350,7 @@ for tuning.
 | `backoff` | - | Where `planned` is true: how far the plan moves its limits in, in `input`'s units; a band narrower than twice it meets in the middle |
 | `planning_share` | - | Where `planned` is true: the share of its time allowance planning took, 0 to 1 |
 | `shortfall` | - | Where `planned` is true: how far outside its limits, moved in by `backoff`, the plan expects `input` to go over its horizon, in `input`'s units times hours |
-| `shortfall_at` | s | Where `shortfall` is above 0: when the plan first expects `input` outside its limits, unix seconds |
+| `shortfall_in` | s | Where `shortfall` is above 0: how long from the cycle until the plan first expects `input` outside its limits |
 | `plan_cost` | - | Where `planned` is true: what the plan expects to spend over its horizon, in the units `plan.cost` prices, or power x hours without one |
 
 Each cycle also writes one point per device to the `control_device` measurement, tagged `control`,

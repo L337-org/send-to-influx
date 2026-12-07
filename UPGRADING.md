@@ -16,7 +16,7 @@ prediction from `estimate` and the level it commands, as `predicted` was in 7.0.
 the plan's target, which meant the lowest the plan was content to let the reading go on some
 cycles and where it intended to hold it on others, so it could not be read against `input`.
 New fields on planned cycles say what the plan expects over its horizon: `shortfall`, how far
-outside its limits in reading-hours, `shortfall_at`, from when, and `plan_cost`. The log says
+outside its limits in reading-hours, `shortfall_in`, how long until then, and `plan_cost`. The log says
 when a plan starts or stops expecting a shortfall.
 
 **What happens if you do nothing:** a panel on `setpoint` for a planned control shows the plan's

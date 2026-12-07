@@ -2207,7 +2207,7 @@ class TestACycleWithAPlan:
         assert bridge.energised() == {"far": True, "near": True}
         assert 16.0 < float(fields["setpoint"]) <= 18.0 + 1e-6
         assert float(fields["shortfall"]) > 0.0
-        assert int(float(fields["shortfall_at"])) == int(NIGHT.timestamp()) + 60
+        assert float(fields["shortfall_in"]) == pytest.approx(60.0)
         assert float(fields["plan_cost"]) > 0.0
         assert not {"predicted", "prediction_error", "p", "i", "d", "kp", "ki", "kd"} & set(fields)
         assert float(fields["model_bias"]) == 0.0
@@ -2260,7 +2260,7 @@ class TestACycleWithAPlan:
         assert fields["planned"] == "true"
         assert 20.0 < float(fields["setpoint"]) < inside
         assert float(fields["shortfall"]) == 0.0
-        assert "shortfall_at" not in fields
+        assert "shortfall_in" not in fields
         assert float(fields["plan_cost"]) == 0.0
         assert bridge.energised() == {"far": False, "near": False}
 
