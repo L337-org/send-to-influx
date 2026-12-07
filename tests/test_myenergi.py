@@ -929,13 +929,17 @@ class TestThePlugState:
             ("A", 0.0),
             ("B1", 1.0),
             ("B2", 1.0),
-            ("C1", 2.0),
+            # Charging only where the charger is offering power, the digit 2.
+            ("C1", 1.0),
             ("C2", 2.0),
-            ("D", 2.0),
+            ("D1", 1.0),
+            ("D2", 2.0),
+            ("D", 1.0),
             ("E", -1.0),
             ("F", -1.0),
             # A digit not in the table still maps by its letter.
             ("B3", 1.0),
+            ("C3", 1.0),
             (" c2 ", 2.0),
             # Anything else is the unknown code, never a guess and never left out.
             ("X1", -2.0),
@@ -952,8 +956,15 @@ class TestThePlugState:
         from toinflux.rules import parse_rule
 
         rule = parse_rule("plugged > 0", {"plugged"})
-        said = {pst: rule.evaluate({"plugged": plug_state(pst)}) for pst in ("A", "B1", "B2", "C2", "F", "X1")}
-        assert said == {"A": False, "B1": True, "B2": True, "C2": True, "F": False, "X1": False}
+        said = {pst: rule.evaluate({"plugged": plug_state(pst)}) for pst in ("A", "B1", "B2", "C1", "C2", "F", "X1")}
+        assert said == {"A": False, "B1": True, "B2": True, "C1": True, "C2": True, "F": False, "X1": False}
+
+    def test_a_rule_reads_charging_only_while_the_charger_offers_power(self):
+        from toinflux.rules import parse_rule
+
+        rule = parse_rule("plugged == 2", {"plugged"})
+        said = {pst: rule.evaluate({"plugged": plug_state(pst)}) for pst in ("B2", "C1", "C2", "D2")}
+        assert said == {"B2": False, "C1": False, "C2": True, "D2": True}
 
     def _parsed(self, settings, device):
         with patch("toinflux.influx.load_settings", return_value=settings):

@@ -106,8 +106,11 @@ arrived.
 | `C2` | charging |
 | `F` | fault |
 
-`plug_state` codes, from the letter of `pst` alone (`A` 0, `B` 1, `C` or `D` 2, `E` or `F` -1, any
-other -2), so a digit not in the table still maps by its letter:
+`plug_state` codes, from the letter of `pst` and, for `C` and `D`, its digit: `A` 0, `B` 1, `C2` or
+`D2` 2, any other `C` or `D` 1, `E` or `F` -1, any other -2. The codes appear to be the IEC 61851
+control-pilot states, the letter the state and the digit whether the charger is offering power, so
+`C1` is a car ready to charge with nothing delivered, and a digit not in the table maps by its
+letter's state without power:
 
 | Value | Meaning |
 |---|---|

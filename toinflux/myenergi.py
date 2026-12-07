@@ -62,8 +62,11 @@ PLUG_STATE_CODES = {
     2: "charging",
 }
 
-# By the code's letter alone, so a digit not in the table still maps by its state.
-_PLUG_STATE_OF_LETTER = {"A": 0, "B": 1, "C": 2, "D": 2, "E": -1, "F": -1}
+# By the code's letter, so a digit not in the table still maps by its state. C and D are the
+# states in which a car asks for power, but only their digit 2, the charger offering it, is
+# charging: C1 is a car ready with nothing delivered, so it is connected rather than charging.
+_PLUG_STATE_OF_LETTER = {"A": 0, "B": 1, "C": 1, "D": 1, "E": -1, "F": -1}
+_CHARGING_LETTERS = frozenset({"C", "D"})
 
 _PST_DESCRIPTION = (
     "Plug status as the zappi reports it, passed through exactly as it arrived; the meanings are the "
@@ -88,7 +91,10 @@ def plug_state(pst):
     Returns:
         float: one of :data:`PLUG_STATE_CODES`' keys, as the collector writes every number
     """
-    letter = pst.strip()[:1].upper() if isinstance(pst, str) else ""
+    code = pst.strip().upper() if isinstance(pst, str) else ""
+    letter, digit = code[:1], code[1:]
+    if letter in _CHARGING_LETTERS and digit == "2":
+        return 2.0
     return float(_PLUG_STATE_OF_LETTER.get(letter, -2))
 
 
