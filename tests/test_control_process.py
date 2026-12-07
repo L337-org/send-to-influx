@@ -3153,3 +3153,120 @@ class TestADocumentInThe7_0Layout:
         assert climb[0] < climb[-1], "the first run did not have to climb, so this proves nothing"
         assert "resumed the loop" in caplog.text
         assert resumed[0] == pytest.approx(climb[-1], abs=1), "the moved document started from nothing"
+
+
+class TestAValueForNow:
+    """A cycle takes each input's value for now through the same lookup a plan's step uses:
+    the reading where it is young enough, otherwise the freshest stored forecast covering now,
+    and for a field naming a lead, the freshest forecast covering that long from now.
+
+    The forecasts are the real OpenMeteo declarations with only InfluxDB's answers stubbed, and
+    are built the way the collector stores them (``tests/test_lookup.py``).
+    """
+
+    # OpenMeteo forecasts the fields it collects, which are only temperature_2m unless listed.
+    SECTION = {
+        "latitude": 1,
+        "longitude": 1,
+        "fields": ["temperature_2m", "dew_point_2m"],
+        "forecast_hours": [4, 8, 24],
+    }
+
+    @pytest.fixture
+    def reading(self, installation, monkeypatch):
+        """Return a function gathering with the reading and stored forecasts given."""
+        import contextlib
+        from types import SimpleNamespace
+
+        from tests.test_lookahead import real_handler
+        from tests.test_lookup import NOW, _stored
+        from toinflux import lookahead
+        from toinflux.openmeteo import OpenMeteo
+
+        stored = _stored()
+        asked = []
+
+        @contextlib.contextmanager
+        def handler(source, enabled, settings_file=None, instance=None):
+            yield real_handler(OpenMeteo, self.SECTION)
+
+        def history(session, settings, handler, field, start, end, limit, ahead=False):
+            asked.append(field)
+            lead = int(field.rsplit("_", 1)[1][:-1])
+            return stored[lead]
+
+        monkeypatch.setattr("toinflux.control_process.source_handler", handler)
+        monkeypatch.setattr(lookahead, "history_points", history)
+        monkeypatch.setattr("toinflux.control_process.input_max_age", lambda spec, settings: spec.get("max_age", 600))
+
+        def gathered(field, age, max_age=600, fallback=None):
+            document = conservatory()
+            spec = {"source": "openmeteo", "field": field, "max_age": max_age}
+            if fallback is not None:
+                spec["fallback"] = fallback
+            document["inputs"]["dew"] = spec
+
+            def read(session, settings, spec, **kwargs):
+                if spec["field"] == "conservatory_temperature":
+                    return SimpleNamespace(value=16.0, timestamp=NOW, age=0.0, live=False)
+                return SimpleNamespace(value=9.5, timestamp=NOW - age, age=age, live=False)
+
+            monkeypatch.setattr("toinflux.control_process.read_input", read)
+            settings = {**installation.settings, "openmeteo": self.SECTION}
+            forecast, fallbacks = {}, {}
+            bindings = gather(
+                document,
+                settings,
+                None,
+                settings_file=installation.settings_file,
+                now=NOW,
+                fallbacks=fallbacks,
+                forecast=forecast,
+            )
+            return bindings["dew"], forecast, fallbacks, asked
+
+        return gathered
+
+    def test_a_young_reading_is_used_and_no_forecast_is_read(self, reading):
+        value, forecast, _, asked = reading("dew_point_2m", age=60)
+        assert value == 9.5 and forecast == {} and asked == []
+
+    def test_a_reading_past_its_max_age_gives_way_to_the_forecast_for_now(self, reading):
+        value, forecast, fallbacks, _ = reading("dew_point_2m", age=3600, fallback=0)
+        # The 4-hour lead's forecast for noon, which tests/test_lookup.py's values name.
+        assert value == 4000.0 and fallbacks == {}
+        assert forecast["dew"].lead == 4
+
+    def test_a_look_ahead_field_is_the_freshest_forecast_that_long_from_now(self, reading):
+        value, forecast, _, _ = reading("dew_point_2m_forecast_8h", age=0, max_age=10800)
+        assert value == 8008.0 and forecast == {}
+
+    def test_with_no_forecast_covering_now_a_stale_reading_still_fails_the_cycle_saying_so(self, reading, monkeypatch):
+        from toinflux import lookahead
+
+        monkeypatch.setattr(lookahead, "history_points", lambda *args, **kwargs: [])
+        with pytest.raises(RuleEvaluationError, match="past the 600s .* and no stored forecast covers now"):
+            reading("dew_point_2m", age=3600)
+
+
+def test_a_forecast_standing_in_for_a_stale_reading_is_reported_once_and_its_end_once(state_directory, caplog):
+    from toinflux.lookup import FORECAST, Value
+
+    control = ControlProcess.__new__(ControlProcess)
+    control.name = "room"
+    control.document = {"inputs": {"dew": {"source": "openmeteo", "field": "dew_point_2m"}}}
+    from toinflux.general import RepeatingProblem
+
+    control._problems = RepeatingProblem()
+    caplog.set_level(logging.DEBUG)
+    found = Value(FORECAST, 9.0, lead=4)
+    control._report_forecasts({"dew": found})
+    control._report_forecasts({"dew": found})
+    control._report_forecasts({})
+    control._report_forecasts({})
+    said = [record for record in caplog.records if record.levelno >= logging.INFO]
+    assert [record.getMessage() for record in said] == [
+        "Control 'room' is using the 4h forecast for now for input 'dew', because its reading of 'dew_point_2m' is "
+        "older than its max_age",
+        "Control 'room' has a reading young enough for input 'dew' again (after 2 failure(s))",
+    ]
