@@ -1030,8 +1030,8 @@ class ControlProcess:
         if stored is None:
             if self.transitions.bias:
                 logging.info(
-                    "Control %r did not resume its model's bias estimate, because its model, devices, inputs, "
-                    "controls or ladder have changed since it was learned, so it starts from zero",
+                    "Control %r did not resume its model's bias estimate, because its model, devices, the inputs "
+                    "the model reads, controls or ladder have changed since it was learned, so it starts from zero",
                     self.name,
                 )
             return

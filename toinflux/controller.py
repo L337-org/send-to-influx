@@ -191,10 +191,13 @@ def bias_fingerprint(document):
     - the parameters, except any the controlled reading is built from: editing the floor a
       limit reads keeps the bias as editing the limit itself does. A parameter is kept where
       its name merely appears in ``controls``, which errs towards keeping it;
-    - a device's ``power``, and ``output.max_level`` and ``output.cycle_seconds``.
+    - a device's ``power``, and ``output.max_level`` and ``output.cycle_seconds``;
+    - every input except those the model reads and those the controlled reading is built from:
+      an input read only by a limit, the gate or a cap changes what is chased or when, not
+      what the model gets wrong, so adding, removing or editing one keeps the bias.
 
-    The model, the devices and their ladder, what each input reads and the controlled reading
-    are all still in it.
+    The model, the devices and their ladder, what the model's inputs read and the controlled
+    reading are all still in it.
 
     Args:
         document (dict): the control document, in the current layout
@@ -203,10 +206,15 @@ def bias_fingerprint(document):
         str: a short digest, stable across processes and Python versions
     """
     material = {key: value for key, value in _loop_material(document).items() if key not in ("plan", "pid")}
+    read = set(_NAME.findall(str(document.get(CONTROLLED_KEY) or "")))
     parameters = material.get("parameters")
     if isinstance(parameters, dict):
-        read = set(_NAME.findall(str(document.get(CONTROLLED_KEY) or "")))
         material["parameters"] = {name: value for name, value in parameters.items() if name in read}
+    inputs = material.get("inputs")
+    if isinstance(inputs, dict):
+        model = document.get("model") if isinstance(document.get("model"), dict) else {}
+        terms = model.get("inputs") if isinstance(model.get("inputs"), dict) else {}
+        material["inputs"] = {name: spec for name, spec in inputs.items() if name in read or name in terms}
     for section, setting in _BIAS_IRRELEVANT_AT:
         entries = material.get(section)
         if isinstance(entries, dict):

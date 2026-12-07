@@ -6,6 +6,22 @@ optional with a safe default.
 
 ## 7.1 to 7.2
 
+### A plan's bias estimate is re-learned once, then kept across edits to inputs the model does not read
+
+**Who this affects:** anyone with a control that has a `plan` and an input its model does not
+read, such as one only `plan.lower` or `acting` reads. Nothing needs doing.
+
+A plan's bias estimate now starts again from zero only when the model, its devices, the inputs
+the model reads, `controls` or the ladder change. Adding, removing or editing an input only a
+limit, the gate or a cap reads keeps it, where 7.1 started it again. What the estimate is matched
+against changed shape to do this, so an estimate stored by 7.1 does not match.
+
+**What happens if you do nothing:** on the first start after the upgrade, such a control logs
+that it did not resume its model's bias estimate, and re-learns it over its next hours of acting,
+as at the upgrade to 7.1. Its plan keeps its limits meanwhile.
+
+**What to do:** nothing.
+
 ### A stale reading gives way to the forecast for now, and a look-ahead in a plan is warned about
 
 **Who this affects:** anyone with a control input on a field the installation forecasts, such as
