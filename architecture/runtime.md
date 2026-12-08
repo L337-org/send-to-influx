@@ -822,13 +822,25 @@ to. This is what must not change and why.
   It records `model_bias`, `estimate` and `backoff`, `planning_share` (the share of its allowance
   planning took), and `rule_setpoint`, what the PID would aim for. A rule that cannot be evaluated leaves
   `rule_setpoint` out and is said once, rather than failing a cycle the plan decides.
-- **The setpoint recorded on a planned cycle is the reading the plan intends by the end of the
-  cycle** (`Plan.next_reading`), with `shortfall` (`Plan.excursion`), `shortfall_in`
+- **The setpoint recorded on a planned cycle is the reading cheapest to hold**
+  (`planner.cheapest_hold()`, on the first step before it is narrowed to what can be left in
+  place or what a frozen device allows), so it is a target as `pid.setpoint` is. Each open option
+  settles the reading at `-drive / model_self`; the lower convex hull of (settles at, power) is the
+  least power holding each reading between the lowest and highest, and price times that plus the
+  penalty is the cost, read on `GRID_POINTS` readings plus the hull's corners and the limits since
+  the penalty is arbitrary, then as many again either side of the cheapest so a kink between them
+  is not missed by a grid step. Limits kept first, then cost, then nearest `input`. `model_self` zero
+  has no settling point, so the setpoint falls back to `predicted`. **Rejected: the reading with
+  the least penalty alone**, which ignores what holding it draws, and **a band of readings within
+  a margin of the least cost**, which is two numbers where the PID has one.
+- **`predicted` is the reading the plan intends by the end of the cycle** (`Plan.next_reading`),
+  as in 7.0. With it go `shortfall`
+  (`Plan.excursion`), `shortfall_in`
   (from `Plan.shortfall_at`, as a lead because InfluxQL cannot subtract `time`), `plan_cost` and,
   with a penalty, `plan_penalty` (`Plan.penalty`) beside it, and a log line when an expected shortfall
-  starts or stops (`ControlProcess._note_shortfall()`). Safe now because nothing chases it: 7.0
-  recorded the same figure and let the PID hold the reading there (above). **Rejected: the plan's
-  target** (7.1), the reading furthest the way of the drift that gave up nothing. It meant a
+  starts or stops (`ControlProcess._note_shortfall()`). Nothing chases either figure: the plan
+  commands a level, and the setpoint is recorded, not followed. **Rejected: 7.1's target**, the
+  reading furthest the way of the drift that gave up nothing. It meant a
   permission on cycles that expected to keep the limits and the plan's own reading on those that
   did not, so it could not be read against `input`, and nothing said which. Its limits are not
   added to the control point: `control_plan` already holds them per step. Only

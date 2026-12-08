@@ -58,6 +58,7 @@ from toinflux.planner import (
     Option,
     PlanningError,
     Step,
+    cheapest_hold,
     draw,
     forecast_change,
     forecast_reach,
@@ -128,6 +129,8 @@ class Outlook:
         horizon (float): unix seconds the horizon ends at
         step_seconds (float): the plan's step length; the steps that start on a whole multiple
             of it since the epoch are the ones every cycle's plan shares
+        setpoint (float or None): the reading cheapest to hold over the first step, from
+            :func:`~toinflux.planner.cheapest_hold`; None where the model does not settle
     """
 
     plan: object
@@ -135,6 +138,7 @@ class Outlook:
     values: tuple
     horizon: float
     step_seconds: float = 0.0
+    setpoint: object = None
 
 
 def _rfc3339(moment):
@@ -370,6 +374,11 @@ class Lookahead:
             steps[index] = dataclasses.replace(
                 steps[index], lower=following.lower, upper=following.upper, limits=following.limits
             )
+        planning_model = self.model if model is None else model
+        # From the first step as the control may run it from now on, so before the steps are
+        # narrowed to what can be left in place or what a device inside its minimum allows: what is
+        # cheapest to hold does not change because a heater must stay on for two more minutes.
+        setpoint = cheapest_hold(planning_model, steps[0], reading)
         # The step that chooses for a stretch the devices are left in chooses only what can be left
         # in place: a mix of two stages that switch something is time-shared within each cycle,
         # so after the last one the devices sit at one stage or the other, never the mix.
@@ -390,7 +399,7 @@ class Lookahead:
                 steps[0] = dataclasses.replace(steps[0], options=reachable)
         kwargs = {} if clock is None else {"clock": clock}
         plan = make_plan(
-            self.model if model is None else model,
+            planning_model,
             reading,
             steps,
             deadline=deadline,
@@ -398,7 +407,12 @@ class Lookahead:
             **kwargs,
         )
         return Outlook(
-            plan=plan, sources=tuple(sources), values=tuple(used), horizon=end, step_seconds=self.step_seconds
+            plan=plan,
+            sources=tuple(sources),
+            values=tuple(used),
+            horizon=end,
+            step_seconds=self.step_seconds,
+            setpoint=setpoint,
         )
 
     def _commitment(self, states, remaining):

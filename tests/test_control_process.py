@@ -2191,25 +2191,28 @@ def _plan_points(influx):
 
 
 class TestACycleWithAPlan:
-    def test_where_the_plan_heats_its_level_is_commanded_and_its_intended_reading_recorded(
+    def test_where_the_plan_heats_its_level_is_commanded_and_its_target_and_intended_reading_recorded(
         self, planning, influx, bridge
     ):
         """16 degrees against a floor of 18: the plan heats, and its first step's level is what
         the devices are commanded to, from the first cycle. The setpoint recorded is the reading
-        it intends by the end of the cycle, where its heating takes the room, above 16 and no
-        further than 18. The room starts below its floor, so the plan expects a shortfall from
-        its first step, and spends to make it as small as it can. The PID was not stepped, so
-        none of its terms is written, and it waits at the plan's level to take over."""
+        cheapest to hold, which for a heater with no penalty is its floor moved in by the
+        backoff; predicted is the reading it intends by the end of the cycle, where its heating
+        takes the room, above 16 and no further than 18. The room starts below its floor, so the
+        plan expects a shortfall from its first step, and spends to make it as small as it can.
+        The PID was not stepped, so none of its terms is written, and it waits at the plan's level
+        to take over."""
         planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         fields = _fields(_recorded_points(influx)[0])
         assert fields["planned"] == "true"
         assert float(fields["demand"]) == 1500.0
         assert bridge.energised() == {"far": True, "near": True}
-        assert 16.0 < float(fields["setpoint"]) <= 18.0 + 1e-6
+        assert float(fields["setpoint"]) == pytest.approx(18.0 + float(fields["backoff"]))
+        assert 16.0 < float(fields["predicted"]) <= 18.0 + 1e-6
         assert float(fields["shortfall"]) > 0.0
         assert float(fields["shortfall_in"]) == pytest.approx(60.0)
         assert float(fields["plan_cost"]) > 0.0
-        assert not {"predicted", "prediction_error", "p", "i", "d", "kp", "ki", "kd"} & set(fields)
+        assert not {"prediction_error", "p", "i", "d", "kp", "ki", "kd"} & set(fields)
         assert float(fields["model_bias"]) == 0.0
         assert 0.0 <= float(fields["planning_share"]) < 1.0
         assert (planning.controller.started_from, planning.controller.starting_integral) == ("plan", 1500.0)
@@ -2240,9 +2243,9 @@ class TestACycleWithAPlan:
     ):
         """A room that settles at 20 with nothing on, against a floor of 10: the plan runs
         nothing all night, so nothing runs, however high a pid.starting_output would have started
-        the PID. The setpoint recorded is where the room is expected to drift by the end of the
-        cycle, between where it is and where it settles, not the floor: the floor is a limit, and
-        the plan expects to keep it, at no cost."""
+        the PID. The setpoint recorded is where the room settles, the cheapest reading to hold and
+        the lowest it can hold, not the floor below it; predicted is where the room is expected to
+        drift by the end of the cycle, between where it is and where it settles."""
         document = _planning(lower="10")
         document["model"]["constant"] = 20.0
         document["pid"]["starting_output"] = "1500"
@@ -2258,7 +2261,8 @@ class TestACycleWithAPlan:
             process.close()
         fields = _fields(_recorded_points(influx)[0])
         assert fields["planned"] == "true"
-        assert 20.0 < float(fields["setpoint"]) < inside
+        assert float(fields["setpoint"]) == pytest.approx(20.0)
+        assert 20.0 < float(fields["predicted"]) < inside
         assert float(fields["shortfall"]) == 0.0
         assert "shortfall_in" not in fields
         assert float(fields["plan_cost"]) == 0.0
@@ -2312,12 +2316,19 @@ class TestACycleWithAPlan:
             process.close()
         assert _fields(_recorded_points(influx)[0])["planned"] == "false"
 
-    def test_the_rule_s_setpoint_is_recorded_beside_the_plan_s(self, planning, influx):
+    def test_the_rule_s_setpoint_is_recorded_beside_the_plan_s(self, state_directory, influx):
         """So the two can be compared: setpoint is the plan's, rule_setpoint what pid.setpoint gave."""
-        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(_planning(lower="15"))
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
         fields = _fields(_recorded_points(influx)[0])
         assert float(fields["rule_setpoint"]) == 18.0
-        assert float(fields["setpoint"]) != 18.0
+        assert float(fields["setpoint"]) == pytest.approx(15.0 + float(fields["backoff"]))
 
     def test_a_setpoint_rule_that_is_not_finite_is_left_out(self, state_directory, influx, caplog):
         document = _planning()

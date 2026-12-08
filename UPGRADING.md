@@ -58,25 +58,28 @@ where the value hours ahead is the point, as in a PID rule starting a pump befor
 `scripts/replay-planned-control.py fetch --document` now saves the inputs a document reads, so a
 night can be replayed through the same choice as the control made.
 
-### A planned cycle's `setpoint` is the reading the plan intends, and the plan says what it expects
+### A planned cycle's `setpoint` is the reading cheapest to hold, `predicted` is back, and the plan says what it expects
 
 **Who this affects:** anyone with a control that has a `plan`, and a Grafana panel or stored
 query on its `setpoint`. Nothing needs doing for a control to keep working.
 
-On a planned cycle, `setpoint` is now the reading the plan intends by the end of the cycle: its
-prediction from `estimate` and the level it commands, as `predicted` was in 7.0. In 7.1 it was
-the plan's target, which meant the lowest the plan was content to let the reading go on some
-cycles and where it intended to hold it on others, so it could not be read against `input`.
-New fields on planned cycles say what the plan expects over its horizon: `shortfall`, how far
-outside its limits in reading-hours, `shortfall_in`, how long until then, and `plan_cost`. The log says
-when a plan starts or stops expecting a shortfall.
+On a planned cycle, `setpoint` is now the reading cheapest to hold: the plan's `penalty` on it
+plus its `cost` price times the least power that holds it, keeping the plan's limits first. It is
+the plan's target, as `pid.setpoint` is the PID's, and the same kind of figure every cycle. In 7.1
+it was the lowest the plan was content to let the reading go on some cycles and where it intended
+to hold it on others, so nothing said which. `predicted`, removed in 7.1, is written again on
+planned cycles: the reading the plan intends by the end of the cycle, as in 7.0, which the next
+cycle's `input` can be read against. New fields on planned cycles say what the plan expects over
+its horizon: `shortfall`, how far outside its limits in reading-hours, `shortfall_in`, how long
+until then, and `plan_cost`. The log says when a plan starts or stops expecting a shortfall.
 
-**What happens if you do nothing:** a panel on `setpoint` for a planned control shows the plan's
-expected reading from the upgrade on, close to `input` rather than near a limit.
+**What happens if you do nothing:** a panel on `setpoint` for a planned control shows the
+cheapest reading to hold from the upgrade on: for a heater against a floor with no penalty, the
+floor plus `backoff`.
 
-**What to do:** read a planned control's limits from `control_plan`'s `lower` and `upper`, which
-are unchanged, and add `shortfall` to a panel to see when the plan is spending to protect a
-limit.
+**What to do:** add `predicted` to a panel beside `input` to see how well the plan's
+expectation held, and `shortfall` to see when the plan is spending to protect a limit. A planned
+control's limits are still in `control_plan`'s `lower` and `upper`.
 
 ## 7.0 to 7.1
 
@@ -152,9 +155,10 @@ What a planned control records changes:
   around zero; a consistent miss shows in `model_bias` instead.
 * `control_plan` is still written on the plan's step boundaries only, though the plan's first
   steps are now a cycle each.
-* `predicted` is no longer written. The plan's expected path is still in `control_plan`'s
-  `reading`. `setpoint` is not a replacement for it: in 7.0 the two were the same figure, the
-  reading the plan expected a cycle ahead, and from 7.1 `setpoint` is the plan's target instead.
+* `predicted` is no longer written (it is again from 7.2). The plan's expected path is still in
+  `control_plan`'s `reading`. `setpoint` is not a replacement for it: in 7.0 the two were the
+  same figure, the reading the plan expected a cycle ahead, and from 7.1 `setpoint` is the plan's
+  target instead.
 
 **What happens if you do nothing:** a planned control draws less wherever its plan ran nothing,
 and keeps its limits where its model is somewhat off. A Grafana panel or stored query on

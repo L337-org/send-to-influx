@@ -748,7 +748,7 @@ def plans(args):
         # Only for a plan with a penalty, so a replay of one without reads as it always has.
         penalised = any(step.step.penalty is not None for step in plan.steps)
         print(
-            f"{_clock(now)} recorded: level {row.get('delivered') or 0:g} intends {_number(row.get('setpoint'))}"
+            f"{_clock(now)} recorded: level {row.get('delivered') or 0:g} intends {_number(row.get('predicted'))}"
             f" shortfall {_number(row.get('shortfall'), 3)} in {_minutes(row.get('shortfall_in'))}"
             f" cost {_number(row.get('plan_cost'), 0)}"
             + (f" penalty {_number(row.get('plan_penalty'), 0)}" if penalised else "")

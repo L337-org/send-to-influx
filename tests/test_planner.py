@@ -558,6 +558,90 @@ class TestAPenaltyOnTheReading:
             make_plan(heater(), 6.0, penalised(steps(4, 1.0), lambda reading: math.nan))
 
 
+def hold(model, reading=4.0, lower=None, upper=None, price=1.0, penalty=None, options=(OFF, ON), inputs=None, **kw):
+    """Return the reading cheapest to hold over one quarter-hour step with these terms."""
+    step = steps(1, price, lower=lower, upper=upper, inputs=inputs, options=options)[0]
+    step = dataclasses.replace(step, penalty=penalty, **kw)
+    return planner.cheapest_hold(model, step, reading)
+
+
+class TestTheReadingCheapestToHold:
+    """``cheapest_hold``, the setpoint a planned cycle records: the reading that costs least to
+    hold, as the PID's setpoint is the reading it holds. The heater settles at 0 off and 8 on, the
+    cooler at 25 off and 2.5 on."""
+
+    def test_a_heater_s_is_its_floor_without_a_penalty(self):
+        """Every degree held costs power, so the least that keeps the floor: exactly, wherever
+        the floor falls between the readings tried."""
+        assert hold(heater(), lower=5.0) == pytest.approx(5.0)
+        assert hold(heater(), lower=5.0123) == 5.0123
+
+    def test_a_floor_below_where_the_room_settles_unheated_leaves_it_there(self):
+        """Below 0 cannot be held, so the cheapest reading is where the room goes with nothing on."""
+        assert hold(heater(), lower=-3.0) == pytest.approx(0.0)
+
+    def test_a_penalty_s_kink_between_the_readings_first_tried_is_found(self):
+        """A penalty from 6.0123 down, worth heating against: the first readings tried are a
+        fifteenth of a degree apart, and the setpoint is the kink to well within that."""
+        assert hold(heater(), penalty=below(6.0123, 1.0)) == pytest.approx(6.0123, abs=1e-3)
+
+    def test_a_cooler_s_is_its_ceiling(self):
+        assert hold(cooler(), upper=8.0) == pytest.approx(8.0)
+
+    def test_a_penalty_worth_more_than_heating_takes_it_above_the_floor(self):
+        """In a band of 5 to 7 with a penalty below 6: each degree held costs an eighth of the
+        price an hour, so a penalty of more than that per degree is worth heating against, and
+        one of less is not."""
+        assert hold(heater(), lower=5.0, upper=7.0, penalty=below(6.0, 0.2)) == pytest.approx(6.0)
+        assert hold(heater(), lower=5.0, upper=7.0, penalty=below(6.0, 0.1)) == pytest.approx(5.0)
+
+    def test_the_least_power_holding_a_reading_comes_from_the_cheapest_mix_of_options(self):
+        """A half-output option drawing 0.2 holds 4 for far less than half the heater's 1: up
+        to 4 each degree costs 0.05 an hour, beyond it 0.2. A penalty of 0.1 per degree below 6 is
+        worth heating against to 4 and no further. Read off a straight line from off to on, at
+        0.125 a degree, it would not be worth heating against at all."""
+        low = Option(rung=0.5, outputs={"unit": 0.5}, power=0.2)
+        assert hold(heater(), options=(OFF, low, ON), penalty=below(6.0, 0.1)) == pytest.approx(4.0)
+
+    def test_a_floor_no_option_holds_is_missed_by_as_little_as_it_can_be(self):
+        assert hold(heater(), lower=10.0) == pytest.approx(8.0)
+        assert hold(cooler(), upper=1.0) == pytest.approx(2.5)
+
+    def test_of_readings_that_cost_the_same_the_one_nearest_the_reading_now_wins(self):
+        """Free power and no penalty: everything within the band ties."""
+        assert hold(heater(), reading=3.0, lower=2.0, upper=7.0, price=0.0) == pytest.approx(3.0)
+        assert hold(heater(), reading=30.0, lower=2.0, upper=7.0, price=0.0) == pytest.approx(7.0)
+
+    def test_power_better_used_than_not_holds_the_highest_reading_the_limits_allow(self):
+        assert hold(heater(), price=-1.0) == pytest.approx(8.0)
+        assert hold(heater(), price=-1.0, upper=6.0) == pytest.approx(6.0)
+
+    def test_the_inputs_move_where_the_room_settles(self):
+        """Losing heat toward the outside, at 5: unheated it settles at 5, so that is the
+        cheapest it can hold whatever lower floor it has."""
+        model = PlantModel(constant=0.0, self_rate=-0.25, devices={"unit": 2.0}, inputs={"outside": 0.25})
+        assert hold(model, lower=-10.0, inputs={"outside": 5.0}) == pytest.approx(5.0)
+
+    def test_only_what_is_open_from_the_reading_now_counts(self):
+        """With the heater closed off from here, nothing above 0 can be held."""
+        assert hold(heater(), lower=5.0, allowed=lambda reading, option: option is OFF) == pytest.approx(0.0)
+
+    def test_a_cost_that_reads_the_reading_is_priced_at_each(self):
+        """Heating dear below 5 and free above: the cheapest reading to hold within 2 to 7 is 5 or
+        above, and of those the nearest to 4 is 5."""
+        pricing = lambda reading: 10.0 if reading < 5.0 else 0.0  # noqa: E731
+        assert hold(heater(), lower=2.0, upper=7.0, pricing=pricing) == pytest.approx(5.0)
+
+    def test_a_plant_that_does_not_settle_has_none(self):
+        """With no pull toward anything, every reading is held by the same power."""
+        model = PlantModel(constant=0.0, self_rate=0.0, devices={"unit": 2.0}, inputs={})
+        assert hold(model, lower=5.0) is None
+
+    def test_a_penalty_that_is_not_a_number_is_refused(self):
+        with pytest.raises(PlanningError, match="not a finite number"):
+            hold(heater(), penalty=lambda reading: math.nan)
+
+
 class TestStepsThatHoldTheLastChoice:
     """Where the control may not act and leaves its devices as they are, the last step it acts
     in chooses for the whole stretch after it, knowing it will be held."""

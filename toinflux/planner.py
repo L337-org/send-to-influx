@@ -802,6 +802,117 @@ def drift_of(model):
     return int(signs.pop()) if len(signs) == 1 else 0
 
 
+def _hull(points):
+    """Return the lower convex hull of ``(reading, power)`` points, left to right.
+
+    Args:
+        points (list): ``(reading, power)`` pairs
+
+    Returns:
+        list: the hull's vertices, by reading; one where every point has the same reading
+    """
+    hull = []
+    for point in sorted(points):
+        if hull and point[0] - hull[-1][0] <= 1e-12 * max(1.0, abs(point[0])):
+            # Same reading: only the cheaper holds it, and sorting put that first.
+            continue
+        while len(hull) >= 2:
+            (x1, y1), (x2, y2) = hull[-2], hull[-1]
+            if (x2 - x1) * (point[1] - y1) - (point[0] - x1) * (y2 - y1) > 0:
+                break
+            hull.pop()
+        hull.append(point)
+    return hull
+
+
+def _power_to_hold(hull, reading):
+    """Return the least power that holds a reading, from the hull of what each option holds.
+
+    Args:
+        hull (list): from :func:`_hull`
+        reading (float): a reading within its span
+
+    Returns:
+        float: the power
+    """
+    if len(hull) == 1:
+        return hull[0][1]
+    position = min(max(bisect.bisect_left([x for x, _ in hull], reading), 1), len(hull) - 1)
+    (x1, y1), (x2, y2) = hull[position - 1], hull[position]
+    return y1 + (y2 - y1) * (reading - x1) / (x2 - x1)
+
+
+def cheapest_hold(model, step, reading):
+    """Return the reading that is cheapest to hold over a step, keeping its limits first.
+
+    **What holding a reading costs** is the step's penalty on it plus its price times the least
+    power that holds it. Each option, run for long enough, settles the reading at
+    ``-drive / model_self``, and a share of time between options settles it in between at the
+    shares' power, so the least power to hold a reading is the lower convex hull of what the
+    options settle at and draw. Only readings between the lowest and highest of those can be
+    held. Among them, those keeping the step's limits come first; where none does, the one
+    nearest them. Of readings that cost the same, the one nearest the reading now wins, so a
+    flat penalty and no price leaves the target where the reading is.
+
+    The penalty is arbitrary, so it is read on :data:`GRID_POINTS` readings across the span as
+    well as at the hull's corners and the limits, then as many again between the readings either
+    side of the cheapest; the cheapest of all those is returned.
+
+    Args:
+        model (PlantModel): the plant, as planned with
+        step (Step): the step: its inputs, limits, price, penalty and the options open from
+            ``reading``
+        reading (float): the reading now
+
+    Returns:
+        float or None: the reading; None where ``model_self`` is zero, since a plant that
+        does not settle holds every reading the same way and none is cheapest
+
+    Raises:
+        PlanningError: where the price or penalty is not a finite number, or no option is open
+    """
+    if model.self_rate == 0.0:
+        return None
+    points = []
+    for option in step.open_from(reading):
+        try:
+            drive = model.rate(0.0, option.outputs, step.inputs)
+        except KeyError as exc:
+            raise PlanningError(f"the model has a term for {exc.args[0]!r}, which the step gives no value") from exc
+        points.append((-drive / model.self_rate, option.power))
+    hull = _hull(points)
+    low, high = hull[0][0], hull[-1][0]
+    candidates = {x for x, _ in hull}
+    candidates.update(low + (high - low) * index / (GRID_POINTS - 1) for index in range(GRID_POINTS))
+    candidates.update(limit for limit in (step.lower, step.upper) if limit is not None and low <= limit <= high)
+    hours = SECONDS_PER_HOUR / step.seconds
+
+    def key(candidate):
+        outside = 0.0
+        if step.lower is not None:
+            outside += max(0.0, step.lower - candidate)
+        if step.upper is not None:
+            outside += max(0.0, candidate - step.upper)
+        cost = step.price_at(candidate) * _power_to_hold(hull, candidate)
+        cost += step.penalty_over(candidate) * hours
+        return outside, cost
+
+    def best(candidates):
+        keyed = [(key(candidate), candidate) for candidate in candidates]
+        least_outside = min(outside for (outside, _), _ in keyed)
+        kept = [(cost, x) for (outside, cost), x in keyed if outside <= least_outside + EXCURSION_TOLERANCE]
+        least_cost = min(cost for cost, _ in kept)
+        tolerance = 1e-9 * max(1.0, abs(least_cost))
+        return min((x for cost, x in kept if cost <= least_cost + tolerance), key=lambda x: abs(x - reading))
+
+    found = best(candidates)
+    # Once more, finer, between the readings either side of the best: a kink in the penalty falls
+    # between the first readings tried, and the setpoint would otherwise stop up to one short of it.
+    spacing = (high - low) / (GRID_POINTS - 1)
+    finer = {min(max(found + spacing * (2 * index / (GRID_POINTS - 1) - 1), low), high) for index in range(GRID_POINTS)}
+    return best(finer | {found})
+
+
 def _bounds(model, reading, steps):
     """Return the readings reachable at each step boundary, after checking the steps can be planned.
 

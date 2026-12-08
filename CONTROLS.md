@@ -1127,7 +1127,8 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | Field | What it is |
 |---|---|
 | `input` | the `controls` rule as evaluated this cycle |
-| `setpoint` | where `planned` is true, the reading the plan intends by the end of the cycle - see [How a plan drives the devices](#how-a-plan-drives-the-devices); otherwise the `pid.setpoint` rule as evaluated |
+| `setpoint` | where `planned` is true, the reading cheapest to hold - see [How a plan drives the devices](#how-a-plan-drives-the-devices); otherwise the `pid.setpoint` rule as evaluated |
+| `predicted` | where `planned` is true, the reading the plan intends by the end of the cycle |
 | `demand` | the level asked of the ladder: where `planned` is true, the plan's first step's; otherwise what the PID asked for, `p + i + d`, limited to the ladder and any `max_level` |
 | `p`, `i`, `d` | each term's share of `demand`. `i` is the integral, in levels. Only where the PID decided: absent where `planned` is true |
 | `kp`, `ki`, `kd` | the gains in effect for the cycle; absent where `planned` is true, since none is |
@@ -1688,12 +1689,23 @@ step.
 let the reading sag over its last steps for the next plan to pay for - except where the plan is
 worked out approximately, as one with a `penalty` always is (see the accepted limitations below).
 
-**The setpoint recorded on a planned cycle is the reading the plan intends by the end of the
-cycle**: its own prediction, from where it takes the reading to be (`estimate`) and the level it
-commands. It means the same thing every cycle, so the next cycle's `input` can be read straight
-against it: a room whose `input` keeps landing below the last `setpoint` is cooling faster than
-the plan thinks. It is not a limit: a room coasting towards a floor of 7 from 11 has a setpoint
-a little under 11, then a little under that, as the plan expects it to fall.
+**The setpoint recorded on a planned cycle is the reading cheapest to hold now**: the target the
+plan works toward, as `pid.setpoint` is the PID's. Holding a reading costs the `penalty` on it plus
+the `cost` price times the least power that holds it, worked out from the model, its bias and this
+cycle's inputs. Only readings the devices can hold count: from where the room settles with nothing
+on to where it settles flat out. Of those, the ones inside the limits (moved in by `backoff`) come
+first; of readings that cost the same, the nearest to `input`. So a heater with a floor and no
+penalty has its floor plus `backoff` as its setpoint, or where the room settles unheated when that
+is above the floor; with a penalty it is where the penalty and the cost of heating balance. Where
+the model's `self` is zero the room settles nowhere, no reading is cheapest to hold, and the
+setpoint is `predicted` instead.
+
+**`predicted` is the reading the plan intends by the end of the cycle**: its own prediction, from
+where it takes the reading to be (`estimate`) and the level it commands. It means the same thing
+every cycle, so the next cycle's `input` can be read straight against it: a room whose `input`
+keeps landing below the last `predicted` is cooling faster than the plan thinks. A room coasting
+towards a floor of 7 from 11 has a `predicted` a little under 11, then a little under that, as the
+plan expects it to fall, while its setpoint stays near 7.
 
 **Beside it, what the plan expects over its whole horizon.** `shortfall` is how far outside its
 limits it expects the reading to go, in reading-hours, and `shortfall_in` how long until that
@@ -1948,8 +1960,8 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
   `get_control_state` says why. **`planning_share`** creeping towards 1 says it soon will not:
   a shorter `horizon_hours` or a longer `step_minutes` plans faster.
 * **`rule_setpoint`**, beside `setpoint` on a planned cycle, is what the `pid.setpoint` rule would
-  set. Graphed together they show where the plan's intended reading departs from what the PID
-  would aim for; whether the plan helped is in the two points below.
+  set. Graphed together they show where the plan's target departs from what the PID would aim
+  for; whether the plan helped is in the two points below.
 * **`shortfall`**, **`shortfall_in`**, **`plan_cost`** and **`plan_penalty`** say what the plan expected over its
   horizon each cycle: a cycle that heats a room already within its limits usually has a
   `shortfall` above 0, and `shortfall_in` says how far ahead the miss it is spending against lies.
@@ -1994,8 +2006,8 @@ database directly:
 3. **`save_control`**, offered with `controls.mcp_write` - write the model, or a changed
    ladder or limits. The control
    restarts on the new document; nothing is applied without it.
-4. **`query_history`** - on the `controls` source for `planned`, `setpoint`, `rule_setpoint` and
-   `prediction_error`, and on `controls_plan` for what the plan then intended.
+4. **`query_history`** - on the `controls` source for `planned`, `setpoint`, `predicted`,
+   `rule_setpoint` and `prediction_error`, and on `controls_plan` for what the plan then intended.
 
 What is checked, and when
 -------------------------
