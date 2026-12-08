@@ -58,14 +58,15 @@ where the value hours ahead is the point, as in a PID rule starting a pump befor
 `scripts/replay-planned-control.py fetch --document` now saves the inputs a document reads, so a
 night can be replayed through the same choice as the control made.
 
-### A planned cycle's `setpoint` is the reading cheapest to hold, `predicted` is back, and the plan says what it expects
+### A planned cycle's `setpoint` is where the plan wants the reading, `predicted` is back, and the plan says what it expects
 
 **Who this affects:** anyone with a control that has a `plan`, and a Grafana panel or stored
 query on its `setpoint`. Nothing needs doing for a control to keep working.
 
-On a planned cycle, `setpoint` is now the reading cheapest to hold: the plan's `penalty` on it
-plus its `cost` price times the least power that holds it, keeping the plan's limits first. It is
-the plan's target, as `pid.setpoint` is the PID's, and the same kind of figure every cycle. In 7.1
+On a planned cycle, `setpoint` is now where the plan wants the reading, whether or not it can get
+there: the reading that would cost least to hold, its `penalty` plus its `cost` price times the
+power that would hold it, keeping the plan's limits first. It is the plan's target, as
+`pid.setpoint` is the PID's, and the same kind of figure every cycle. In 7.1
 it was the lowest the plan was content to let the reading go on some cycles and where it intended
 to hold it on others, so nothing said which. `predicted`, removed in 7.1, is written again on
 planned cycles: the reading the plan intends by the end of the cycle, as in 7.0, which the next
@@ -73,9 +74,9 @@ cycle's `input` can be read against. New fields on planned cycles say what the p
 its horizon: `shortfall`, how far outside its limits in reading-hours, `shortfall_in`, how long
 until then, and `plan_cost`. The log says when a plan starts or stops expecting a shortfall.
 
-**What happens if you do nothing:** a panel on `setpoint` for a planned control shows the
-cheapest reading to hold from the upgrade on: for a heater against a floor with no penalty, the
-floor plus `backoff`.
+**What happens if you do nothing:** a panel on `setpoint` for a planned control shows where the
+plan wants the reading from the upgrade on: for a heater against a floor with no penalty, the
+floor plus `backoff`, reachable or not.
 
 **What to do:** add `predicted` to a panel beside `input` to see how well the plan's
 expectation held, and `shortfall` to see when the plan is spending to protect a limit. A planned

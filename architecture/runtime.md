@@ -822,21 +822,25 @@ to. This is what must not change and why.
   It records `model_bias`, `estimate` and `backoff`, `planning_share` (the share of its allowance
   planning took), and `rule_setpoint`, what the PID would aim for. A rule that cannot be evaluated leaves
   `rule_setpoint` out and is said once, rather than failing a cycle the plan decides.
-- **The setpoint recorded on a planned cycle is the reading cheapest to hold**
-  (`planner.cheapest_hold()`, on the first step before it is narrowed to what can be left in
-  place or what a frozen device allows), so it is a target as `pid.setpoint` is, and there is one
-  every planned cycle. Each option open at a reading settles it at `-drive / model_self`; the lower
-  convex hull of (settles at, power) over those is the least power holding it, and price times
-  that plus the penalty is the cost, read on `GRID_POINTS` readings plus where each option settles,
-  the limits and `input`, then as many again either side of the cheapest so a kink in the penalty
-  is not missed by a grid step. Limits kept first, then cost, then nearest `input`. A reading whose
-  rules fail is passed over, as the plan never aims there; only where every holdable one fails does
-  planning fail. With `model_self` zero the hull is over drive and every reading holds at drive
-  zero, searched across the plan's reach (`_envelope`). Where nothing holds, the target is the
-  limit the reading drifts toward, or `input` inside the limits. **Rejected: recording no setpoint
-  then**, since a missing point reads as unchanged; **`predicted` in its place**, two meanings in
-  one field; **the reading with the least penalty alone**, which ignores what holding it draws;
-  and **a band of readings within a margin of the least cost**, two numbers where the PID has one.
+- **The setpoint recorded on a planned cycle is where the plan wants the reading, whatever it can
+  do now** (`planner.cheapest_hold()`), as `pid.setpoint` is. Built from the first step's terms
+  with every rung (`Lookahead._rungs(cycle=True)`, `allowed` None), so no gate, cap, holding step
+  or frozen device moves it: a gate keeping the heater off made the readings it shut out look free.
+  Each rung settles the reading at `-drive / model_self`; the cost of a reading is price times the
+  lower convex hull of (settles at, power) there plus the penalty. Past the hull (`_beyond()`) the
+  end segment is carried on where it asks for more power and the end's power holds where it would
+  ask for less, and price times power is never below its value at the edge, so a negative price
+  stops there. With `model_self` zero the hull is over drive, read at drive zero, the same for
+  every reading. Limits first, then cost, then nearest `input`. Searched on `GRID_POINTS` over the
+  reading, limits and settling points, widened fourfold while the best is at the edge
+  (`HOLD_WIDENINGS`), then refined twice around it. Still at the edge means no cheapest reading:
+  `Target.unbounded`, said once by `ControlProcess._note_unbounded()`. A reading whose rules fail
+  is passed over; planning fails only where none can be costed. **Rejected:** only readings the
+  devices can hold (an unreachable floor recorded as full power's reach, and the plan's reach
+  bounding a plant that does not settle); recording no setpoint where there was no answer, which
+  reads as unchanged; `predicted` in its place, two meanings in one field; the least penalty alone,
+  which ignores what holding draws; a band within a margin of the least cost, two numbers where the
+  PID has one.
 - **`predicted` is the reading the plan intends by the end of the cycle** (`Plan.next_reading`),
   as in 7.0. With it go `shortfall`
   (`Plan.excursion`), `shortfall_in`

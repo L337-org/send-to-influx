@@ -30,6 +30,7 @@ from toinflux.lookahead import (
 )
 from toinflux.octopus import Octopus
 from toinflux.openmeteo import OpenMeteo
+from toinflux import planner as planner_module
 from toinflux.planner import PlanningError
 from toinflux.staging import bracket, cap_ladder
 
@@ -1174,9 +1175,9 @@ class TestTheReadingCheapestToHold:
         backoff."""
         seen = []
 
-        def recording(model, steps, reading):
-            seen.append((model, steps[0]))
-            return 1.0
+        def recording(model, step, reading):
+            seen.append((model, step))
+            return planner_module.Target(reading=1.0)
 
         monkeypatch.setattr(lookahead, "cheapest_hold", recording)
         plain = Lookahead(heating()).model
@@ -1186,3 +1187,34 @@ class TestTheReadingCheapestToHold:
         ((model, step),) = seen
         assert model is corrected
         assert step.lower == pytest.approx(step.limits[0] + 0.25)
+
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"acting": {"when": "inside < 5"}},
+            {"output_max_level": "if(inside > 5, 0, 2)"},
+            {"output_max_level": "1"},
+        ],
+        ids=["a gate on the reading", "a cap on the reading", "a fixed cap"],
+    )
+    def test_what_the_control_may_do_now_does_not_move_it(self, monkeypatch, changes):
+        """Where the control wants the reading, not where it may take it: every rung on the ladder,
+        with nothing closed off by a gate or cap, so a heater the gate keeps off does not make the
+        readings it cannot reach look free to hold."""
+        seen = []
+
+        def recording(model, step, reading):
+            seen.append(step)
+            return planner_module.Target(reading=1.0)
+
+        monkeypatch.setattr(lookahead, "cheapest_hold", recording)
+        document = heating()
+        if "acting" in changes:
+            document["acting"] = changes["acting"]
+        else:
+            document["output"]["max_level"] = changes["output_max_level"]
+        planning = Lookahead(document)
+        planning.outlook(6.0, {**BINDINGS, "inside": 6.0}, NOW, outside_forecast())
+        (step,) = seen
+        assert step.allowed is None
+        assert step.options == planning._rungs(cycle=True)

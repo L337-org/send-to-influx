@@ -1158,7 +1158,7 @@ class ControlProcess:
         against what :meth:`_expect_next` worked out after the last window, and it moves the
         bias estimate, so the plan made now is made with the model corrected by it.
 
-        **The setpoint recorded for a planned cycle is the reading cheapest to hold now**
+        **The setpoint recorded for a planned cycle is where the plan wants the reading**
         (:func:`~toinflux.planner.cheapest_hold`): the target the plan works toward, as
         ``pid.setpoint`` is the PID's. **``predicted`` is the reading the plan intends by the end
         of this cycle**: its predicted reading at the end of its first step, which is a cycle
@@ -1259,7 +1259,33 @@ class ControlProcess:
             fields["rule_setpoint"] = rule
         self._report_plan(now, reaches=outlook.horizon)
         fields["predicted"] = outlook.plan.next_reading
+        self._note_unbounded(outlook)
         return outlook.setpoint, fields, outlook, level
+
+    def _note_unbounded(self, outlook) -> None:
+        """Say once, while it lasts, that the plan's cost falls without end, so its setpoint is not a cheapest reading.
+
+        Only a penalty or price that keeps rewarding a reading further and further out, with no
+        limit on that side, does this; the setpoint is then where the search stopped.
+
+        Args:
+            outlook (Outlook): this cycle's outlook
+        """
+        if outlook.setpoint_unbounded:
+            self._problems.report(
+                "setpoint_unbounded",
+                logging.WARNING,
+                "Control %r has no cheapest reading to aim for: its plan's cost keeps falling as the reading moves "
+                "away, with no limit on that side, so its setpoint %.6g is only where the search stopped. Add the "
+                "limit, or a plan.penalty that rises beyond it",
+                self.name,
+                outlook.setpoint,
+                identity="unbounded",
+            )
+        else:
+            self._problems.cleared(
+                "setpoint_unbounded", "Control %r has a cheapest reading to aim for again", self.name
+            )
 
     def _record_plan(self, fields, plan) -> None:
         """Add what the plan expects over its horizon to the cycle's fields, and log a change in it.

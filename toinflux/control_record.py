@@ -163,10 +163,11 @@ class ControlRecord(DataHandler):
             "kind": "gauge",
             "description": "The setpoint this cycle, in the same units as input. Where planned is false, the "
             "pid.setpoint rule as evaluated, which the PID works to bring input to. Where planned is true, the "
-            "reading cheapest to hold now, keeping the plan's limits as backoff moved them: the plan.penalty on "
-            "it plus the plan.cost price times the least power that holds it, from the model with its bias. "
-            "The target the plan works toward, as the rule is the PID's; predicted is where it expects to be "
-            "by the end of the cycle.",
+            "reading the plan wants, whether or not it can get there: the one that would cost least to hold, "
+            "plan.penalty plus the plan.cost price times the power that would hold it, from the model with its "
+            "bias, keeping the plan's limits as backoff moved them first. Its target, as the rule is the PID's; "
+            "shortfall says when it cannot get there, and predicted where it expects to be by the end of the "
+            "cycle.",
         },
         "predicted": {
             "kind": "gauge",

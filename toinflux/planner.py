@@ -825,49 +825,80 @@ def _hull(points):
     return hull
 
 
-def _on_hull(hull, place):
-    """Return the hull's power at a place, or None where the place lies outside it.
+def _beyond(hull, place):
+    """Return the least power at a place on a hull, carried on past its ends.
+
+    Within the hull, the hull. Past an end the devices cannot reach, so the power is what more
+    of the same would take: the end segment's slope carried on, where that asks for more power
+    than the end. Where carrying it on would ask for less, the end is the least the devices draw,
+    and less than that is not to be had, so the end's power holds.
 
     Args:
         hull (list): from :func:`_hull`
         place (float): the place
 
     Returns:
-        float or None: the power
+        tuple: (power, the nearest place on the hull, its power)
     """
-    tolerance = 1e-9 * max(1.0, abs(place))
-    if not hull[0][0] - tolerance <= place <= hull[-1][0] + tolerance:
-        return None
     if len(hull) == 1:
-        return hull[0][1]
-    place = min(max(place, hull[0][0]), hull[-1][0])
-    position = min(max(bisect.bisect_left([x for x, _ in hull], place), 1), len(hull) - 1)
-    (x1, y1), (x2, y2) = hull[position - 1], hull[position]
-    return y1 + (y2 - y1) * (place - x1) / (x2 - x1)
+        return hull[0][1], hull[0][0], hull[0][1]
+    if place <= hull[0][0]:
+        (x1, y1), (x2, y2) = hull[0], hull[1]
+        end = (x1, y1)
+    elif place >= hull[-1][0]:
+        (x1, y1), (x2, y2) = hull[-2], hull[-1]
+        end = (x2, y2)
+    else:
+        position = min(max(bisect.bisect_left([x for x, _ in hull], place), 1), len(hull) - 1)
+        (x1, y1), (x2, y2) = hull[position - 1], hull[position]
+        power = y1 + (y2 - y1) * (place - x1) / (x2 - x1)
+        return power, place, power
+    carried = y1 + (y2 - y1) * (place - x1) / (x2 - x1)
+    return max(carried, end[1]), end[0], end[1]
 
 
-def _clipped(reading, step):
-    """Return a reading moved inside a step's limits, or left where it is inside them already.
+def _outside(reading, step):
+    """Return how far a reading lies outside a step's limits.
 
     Args:
         reading (float): the reading
         step (Step): the step
 
     Returns:
-        float: the reading
+        float: the distance, zero inside them
     """
+    distance = 0.0
     if step.lower is not None:
-        reading = max(reading, step.lower)
+        distance += max(0.0, step.lower - reading)
     if step.upper is not None:
-        reading = min(reading, step.upper)
-    return reading
+        distance += max(0.0, reading - step.upper)
+    return distance
+
+
+#: How many times the setpoint's search may widen, each time fourfold, before it stops and says
+#: the cost is still falling at its edge.
+HOLD_WIDENINGS = 12
+
+
+@dataclass(frozen=True)
+class Target:
+    """The reading the control aims for, from :func:`cheapest_hold`.
+
+    Attributes:
+        reading (float): the reading
+        unbounded (bool): True where the cost was still falling at the edge of the widest search,
+            so there is no cheapest reading and ``reading`` is only where the search stopped
+    """
+
+    reading: float
+    unbounded: bool = False
 
 
 class _Holding:
-    """What holding each reading over a step costs, for :func:`cheapest_hold`.
+    """What holding each reading over a step would cost, for :func:`cheapest_hold`.
 
-    ``failures`` collects the PlanningErrors met costing readings that could be held, so that
-    where none could be, the last says why.
+    ``failures`` collects the PlanningErrors met costing readings, so that where none could be
+    costed the last says why.
     """
 
     def __init__(self, model, step, reading):
@@ -883,84 +914,39 @@ class _Holding:
         """
         self.step, self.reading = step, reading
         self.settles = model.self_rate != 0.0
-        self.drives = {}
+        self.places = {}
         for option in step.options:
             try:
                 drive = model.rate(0.0, option.outputs, step.inputs)
             except KeyError as exc:
                 raise PlanningError(f"the model has a term for {exc.args[0]!r}, which the step gives no value") from exc
             # Where it settles the reading, or for a plant that does not settle, its drive.
-            self.drives[id(option)] = (-drive / model.self_rate if self.settles else drive), drive
-        self.hulls = {}
+            self.places[id(option)] = -drive / model.self_rate if self.settles else drive
+        self.hull = _hull([(self.places[id(option)], option.power) for option in step.options])
         self.failures = []
 
-    def place(self, option):
-        """Return where an option sits on the hull's axis.
-
-        Args:
-            option (Option): one of the step's options
-
-        Returns:
-            float: where it settles the reading, or for a plant that does not settle, its drive
-        """
-        return self.drives[id(option)][0]
-
-    def open_at(self, reading):
-        """Return the options open at a reading.
-
-        Args:
-            reading (float): the reading
-
-        Returns:
-            tuple: Options
-
-        Raises:
-            PlanningError: where the gate or cap cannot be evaluated there
-        """
-        if self.step.allowed is None:
-            return self.step.options
-        return tuple(option for option in self.step.options if self.step.allowed(reading, option))
-
-    def power(self, reading):
-        """Return the least power that holds a reading.
-
-        Args:
-            reading (float): the reading
-
-        Returns:
-            float or None: the power; None where nothing open there holds it
-
-        Raises:
-            PlanningError: where the gate or cap cannot be evaluated there
-        """
-        options = self.open_at(reading)
-        if not options:
-            return None
-        found = tuple(id(option) for option in options)
-        if found not in self.hulls:
-            self.hulls[found] = _hull([(self.place(option), option.power) for option in options])
-        return _on_hull(self.hulls[found], reading if self.settles else 0.0)
-
     def key(self, reading):
-        """Return how far outside the limits a reading is, and what holding it costs an hour.
+        """Return how far outside the limits a reading is, and what holding it would cost an hour.
+
+        The price is never cheaper beyond what the devices can hold than at its edge, so a price
+        below zero does not send the target off past them.
 
         Args:
             reading (float): the reading
 
         Returns:
-            tuple or None: (distance outside the limits, cost per hour); None where it cannot be
-            held, or costing it failed, which is noted in ``failures``
+            tuple or None: (distance outside the limits, cost per hour); None where costing it
+            failed, which is noted in ``failures``
         """
         step = self.step
         try:
-            power = self.power(reading)
-            if power is None:
-                return None
-            cost = step.price_at(reading) * power + step.penalty_over(reading) * SECONDS_PER_HOUR / step.seconds
+            power, _, edge = _beyond(self.hull, reading if self.settles else 0.0)
+            price = step.price_at(reading)
+            cost = max(price * power, price * edge) + step.penalty_over(reading) * SECONDS_PER_HOUR / step.seconds
         except PlanningError as exc:
             self.failures.append(exc)
             return None
-        return _clipped_by(reading, step), cost
+        return _outside(reading, step), cost
 
     def best(self, candidates):
         """Return the candidate keeping the limits best, then cheapest, then nearest the reading now.
@@ -969,7 +955,7 @@ class _Holding:
             candidates (collections.abc.Iterable): readings
 
         Returns:
-            float or None: the reading; None where none can be held and costed
+            float or None: the reading; None where none could be costed
         """
         keyed = [(found, candidate) for candidate in candidates if (found := self.key(candidate)) is not None]
         if not keyed:
@@ -981,104 +967,88 @@ class _Holding:
         return min((x for cost, x in kept if cost <= least_cost + tolerance), key=lambda x: abs(x - self.reading))
 
 
-def _clipped_by(reading, step):
-    """Return how far a reading lies outside a step's limits.
+def _spread(low, high, points=GRID_POINTS):
+    """Return readings spread evenly over a range, both ends included.
 
     Args:
-        reading (float): the reading
-        step (Step): the step
+        low (float): the lowest
+        high (float): the highest
+        points (int): how many
 
     Returns:
-        float: the distance, zero inside them
+        list: the readings, lowest first
     """
-    return abs(reading - _clipped(reading, step))
+    return [low + (high - low) * index / (points - 1) for index in range(points)]
 
 
-def cheapest_hold(model, steps, reading):
-    """Return the reading that is cheapest to hold over the first step, keeping its limits first.
+def cheapest_hold(model, step, reading):
+    """Return the reading the control aims for: the one cheapest to hold, keeping the limits first.
+
+    **The target, as ``pid.setpoint`` is the PID's: where the control would like the reading to
+    be, whether or not the devices can take it there now.** That the plan cannot get there is
+    what its ``shortfall`` says, and where it will get is its predicted reading.
 
     **What holding a reading costs** is the step's penalty on it plus its price times the least
     power that holds it there. The model is linear in the devices' outputs, so a share of time
     between options drives the reading at the shares' drive for the shares' power, and the least
-    power at any drive is the lower convex hull of each option's ``(drive, power)``. Only the
-    options open at a reading can hold it, so where the gate or cap reads the reading the hull
-    is of those. For a plant that settles (``model_self`` not zero), holding a reading takes the
-    drive that settles it there; for one that does not, it takes no drive at all, so every
-    reading costs the same to hold and the penalty and limits alone choose.
+    power at any drive is the lower convex hull of each option's ``(drive, power)``. For a plant
+    that settles (``model_self`` not zero), holding a reading takes the drive that settles it
+    there; for one that does not, it takes no drive at all, so every reading costs the same and
+    the limits and penalty alone choose. **Every option counts**, whatever a gate or cap allows
+    now: the target is where the control wants the reading, not where it may take it, and a gate
+    that kept a heater off would otherwise make the readings it cannot reach look free. **Past
+    what the devices can hold**, a reading costs
+    what more of the same would: the hull's end carried on where that asks for more power, and
+    the end's own power where it would ask for less, since the devices draw no less than that.
+    Nor does a reading past them cost less than the edge they reach, so a price below zero holds
+    the target at that edge rather than sending it off past it.
 
-    Among the readings that can be held, those keeping the step's limits come first, then the
-    cheapest, then the one nearest the reading now. A reading where the price, penalty, gate
-    or cap cannot be evaluated is not one the plan aims for, so it is passed over.
+    Of all readings, those keeping the step's limits come first, then the cheapest, then the one
+    nearest the reading now. A reading whose price or penalty cannot be evaluated is passed over,
+    as the plan never aims for it.
 
-    **Where no reading can be held**, the reading cannot be stopped from drifting, and the
-    target is what the control is holding out for: for a plant that does not settle, the limit
-    it is drifting toward, or the reading now where there is no limit that way; otherwise the
-    reading now, moved inside the limits.
-
-    The penalty is arbitrary, so it is read on :data:`GRID_POINTS` readings across the span
-    the options settle over, or for a plant that does not settle the span the plan can reach,
-    as well as where each option settles, the limits and the reading now; then as many again
-    between the readings either side of the cheapest.
+    The penalty is arbitrary, so it is read on :data:`GRID_POINTS` readings across a span
+    holding the reading now, the limits and where each option settles, and the span is widened
+    fourfold while the cheapest lies at its edge, up to :data:`HOLD_WIDENINGS` times; then twice
+    more, as many readings again between those either side of the cheapest. A cost still falling at the edge of
+    the widest span has no cheapest reading, which the Target says.
 
     Args:
         model (PlantModel): the plant, as planned with
-        steps (list): the plan's Steps; the first gives the inputs, limits, price, penalty and
-            options, and the rest how far a plant that does not settle can go
+        step (Step): the first step: its inputs, limits, price and penalty, and every option the
+            ladder has
         reading (float): the reading now
 
     Returns:
-        float: the reading
+        Target: the reading, and whether the search found a cheapest one
 
     Raises:
-        PlanningError: where the model has a term no step gives a value, or some reading could
-            be held but none could be costed, saying why the last one could not
+        PlanningError: where the model has a term the step gives no value, or no reading could be
+            costed, saying why the last could not
     """
-    step = steps[0]
     holding = _Holding(model, step, reading)
     fixed = {reading} | {limit for limit in (step.lower, step.upper) if limit is not None}
     if holding.settles:
-        places = [holding.place(option) for option in step.options]
-        low, high = min(places), max(places)
-        fixed.update(places)
-    else:
-        reach = _envelope(model, reading, steps)
-        low = min(min(edge for edge, _ in reach), *fixed)
-        high = max(max(edge for _, edge in reach), *fixed)
-    found = holding.best(fixed | {low + (high - low) * index / (GRID_POINTS - 1) for index in range(GRID_POINTS)})
-    if found is None:
-        if holding.failures:
+        fixed.update(holding.places.values())
+    low, high = min(fixed), max(fixed)
+    span = (high - low) or max(1.0, abs(reading))
+    for _ in range(HOLD_WIDENINGS + 1):
+        grid = _spread(low - span, high + span)
+        found = holding.best(fixed | set(grid))
+        if found is None:
             failure = holding.failures[-1]
-            raise PlanningError(f"no reading it can hold can be costed: {failure}") from failure
-        return _drifting_toward(holding)
-    # Once more, finer, between the readings either side of the best: a kink in the penalty falls
-    # between the first readings tried, and the setpoint would otherwise stop up to one short of it.
-    spacing = (high - low) / (GRID_POINTS - 1)
-    return holding.best(
-        {found + spacing * (2 * index / (GRID_POINTS - 1) - 1) for index in range(GRID_POINTS)} | {found}
-    )
-
-
-def _drifting_toward(holding):
-    """Return the target where no reading can be held, as :func:`cheapest_hold` describes it.
-
-    Args:
-        holding (_Holding): the step's costs of holding
-
-    Returns:
-        float: the target
-    """
-    step, reading = holding.step, holding.reading
-    if not holding.settles:
-        try:
-            options = holding.open_at(reading)
-        except PlanningError:
-            options = step.options
-        signs = {math.copysign(1.0, holding.drives[id(option)][1]) for option in options}
-        if signs == {1.0}:
-            return reading if step.upper is None else step.upper
-        if signs == {-1.0}:
-            return reading if step.lower is None else step.lower
-    return _clipped(reading, step)
+            raise PlanningError(f"no reading the control could aim for can be costed: {failure}") from failure
+        at_edge = found <= grid[0] or found >= grid[-1]
+        if not at_edge:
+            break
+        span *= 4
+    # Finer, between the readings either side of the best, twice: a kink in the penalty falls
+    # between the readings tried, and the setpoint would otherwise stop up to one short of it.
+    spacing = (grid[-1] - grid[0]) / (GRID_POINTS - 1)
+    for _ in range(2):
+        found = holding.best(set(_spread(found - spacing, found + spacing)) | {found})
+        spacing *= 2 / (GRID_POINTS - 1)
+    return Target(reading=found, unbounded=at_edge)
 
 
 def _bounds(model, reading, steps):

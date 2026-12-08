@@ -379,7 +379,7 @@ for tuning.
 
 | Field | Unit | Notes |
 |---|---|---|
-| `input`, `setpoint` | - | In whatever units the control's `controls` and `pid.setpoint` rules produce; `setpoint` is the reading cheapest to hold where `planned` is true |
+| `input`, `setpoint` | - | In whatever units the control's `controls` and `pid.setpoint` rules produce; `setpoint` is where the plan wants the reading where `planned` is true |
 | `predicted` | - | A control with a plan, on a planned cycle: the reading the plan intends by the end of the cycle, in `input`'s units |
 | `rule_setpoint` | - | A control with a plan, on a planned cycle: what the `pid.setpoint` rule gave, in `input`'s units |
 | `demand`, `delivered` | - | On the control's own level scale, the `level` of its stages; `demand` is the plan's first step's where `planned` is true |

@@ -48,8 +48,8 @@ class StepTerms:
 
     Attributes:
         input (float): the evaluated input rule
-        setpoint (float): the setpoint in force: on a planned cycle the reading cheapest to
-            hold; otherwise the evaluated setpoint rule
+        setpoint (float): the setpoint in force: on a planned cycle where the plan wants
+            the reading; otherwise the evaluated setpoint rule
         demand (float): the level asked of the ladder: the plan's first step on a planned cycle,
             otherwise what the PID asked for
         p (float or None): the proportional term's contribution to the demand
@@ -489,7 +489,7 @@ class Controller:
         Args:
             bindings (dict): name -> value for every input and parameter the rules read
             level (float): the level the plan's first step runs
-            setpoint (float): the plan's setpoint, the reading cheapest to hold, recorded as
+            setpoint (float): the plan's setpoint, where it wants the reading, recorded as
                 the setpoint
             frozen (frozenset): devices whose ``min_transition_seconds`` has not elapsed
             states (dict or None): device name to the state it is currently in

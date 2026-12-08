@@ -1127,7 +1127,7 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | Field | What it is |
 |---|---|
 | `input` | the `controls` rule as evaluated this cycle |
-| `setpoint` | where `planned` is true, the reading cheapest to hold - see [How a plan drives the devices](#how-a-plan-drives-the-devices); otherwise the `pid.setpoint` rule as evaluated |
+| `setpoint` | where `planned` is true, where the plan wants the reading - see [How a plan drives the devices](#how-a-plan-drives-the-devices); otherwise the `pid.setpoint` rule as evaluated |
 | `predicted` | where `planned` is true, the reading the plan intends by the end of the cycle |
 | `demand` | the level asked of the ladder: where `planned` is true, the plan's first step's; otherwise what the PID asked for, `p + i + d`, limited to the ladder and any `max_level` |
 | `p`, `i`, `d` | each term's share of `demand`. `i` is the integral, in levels. Only where the PID decided: absent where `planned` is true |
@@ -1689,20 +1689,25 @@ step.
 let the reading sag over its last steps for the next plan to pay for - except where the plan is
 worked out approximately, as one with a `penalty` always is (see the accepted limitations below).
 
-**The setpoint recorded on a planned cycle is the reading cheapest to hold now**: the target the
-plan works toward, as `pid.setpoint` is the PID's. Holding a reading costs the `penalty` on it plus
-the `cost` price times the least power that holds it, worked out from the model, its bias and this
-cycle's inputs. Only readings the devices can hold count: from where the room settles with nothing
-on to where it settles flat out, and only by what may run there, so a `when` or `max_level` that
-reads the reading narrows it. Of those, the ones inside the limits (moved in by `backoff`) come
-first; of readings that cost the same, the nearest to `input`. So a heater with a floor and no
-penalty has its floor plus `backoff` as its setpoint, or where the room settles unheated when that
-is above the floor; with a penalty it is where the penalty and the cost of heating balance. A
-reading where the `cost` or `penalty` cannot be worked out is passed over, as the plan passes it.
-Where the model's `self` is zero the room settles nowhere, holding any reading takes the same, and
-the limits and penalty alone choose, nearest `input` among equals. Where nothing can hold the
-reading at all, the setpoint is what the control is holding out for: the limit the reading is
-drifting toward, or `input` moved inside the limits.
+**The setpoint recorded on a planned cycle is where the plan wants the reading**, as
+`pid.setpoint` is where the PID wants it: whether or not the devices can take it there now. That
+they cannot is what `shortfall` says, and where the reading will get to is `predicted`. The
+setpoint is the reading that would cost least to hold: the `penalty` on it plus the `cost` price
+times the least power that would hold it there, from the model, its bias and this cycle's inputs.
+Readings inside the limits (moved in by `backoff`) come first; of readings that cost the same, the
+nearest to `input`. A reading past full power costs what more of the same heating would; one
+below where the room settles with nothing on costs no more than nothing on. A gate or
+`max_level` does not move it, nor a device held by its minimum: they limit what the control may
+do now, not where it wants to be.
+
+So a heater with a floor and no penalty has its floor plus `backoff` as its setpoint, out of reach
+or not; with a penalty, it is where the penalty and the cost of heating balance. With nothing to
+choose between readings, as below where the room settles unheated, it is `input`. Where the model's
+`self` is zero the room settles nowhere, every reading costs the same to hold, and the limits and
+penalty alone choose. A reading where the `cost` or `penalty` cannot be worked out is passed over,
+as the plan passes it. A `penalty` or negative price that rewards the reading further and further
+out with no limit on that side has no cheapest reading: the setpoint is then where the search
+stopped, and the log says so once, naming the fix.
 
 **`predicted` is the reading the plan intends by the end of the cycle**: its own prediction, from
 where it takes the reading to be (`estimate`) and the level it commands. It means the same thing
