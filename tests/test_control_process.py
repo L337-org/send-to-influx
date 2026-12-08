@@ -2238,7 +2238,7 @@ class TestACycleWithAPlan:
         assert caplog.text.count(ended) == 1
 
     @pytest.mark.parametrize("inside", [24.0, 22.0])
-    def test_where_the_plan_runs_nothing_the_setpoint_is_where_the_room_drifts_and_nothing_runs(
+    def test_where_the_plan_runs_nothing_the_setpoint_is_where_the_room_settles_and_nothing_runs(
         self, state_directory, influx, bridge, inside
     ):
         """A room that settles at 20 with nothing on, against a floor of 10: the plan runs
@@ -2267,6 +2267,34 @@ class TestACycleWithAPlan:
         assert "shortfall_in" not in fields
         assert float(fields["plan_cost"]) == 0.0
         assert bridge.energised() == {"far": False, "near": False}
+
+    def test_a_cost_that_falls_for_ever_is_said_once_and_its_end_said_too(self, state_directory, influx, caplog):
+        """A penalty rewarding every degree warmer by more than heating costs, with no ceiling:
+        there is no cheapest reading to aim for. The cycle still runs and records where the search
+        stopped; the warning names the fix and comes once while it lasts, and its end is said when
+        there is a cheapest reading again."""
+        document = _planning()
+        document["plan"]["penalty"] = "-100 * inside"
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            with caplog.at_level(logging.INFO):
+                for cycle in range(2):
+                    assert process.cycle(dt=60, moment=NIGHT + datetime.timedelta(minutes=cycle), sleep=_never_sleep)
+                warnings = [r.getMessage() for r in caplog.records if "no cheapest reading" in r.getMessage()]
+                assert len(warnings) == 1
+                assert "Add the limit, or a plan.penalty that rises beyond it" in warnings[0]
+                assert all(
+                    r.levelno == logging.WARNING for r in caplog.records if "no cheapest reading" in r.getMessage()
+                )
+                process._note_unbounded(unittest.mock.Mock(setpoint_unbounded=False))
+                assert "has a cheapest reading to aim for again" in caplog.text
+        finally:
+            process.guard.close()
+            process.close()
+        fields = _fields(_recorded_points(influx)[0])
+        assert fields["planned"] == "true" and float(fields["setpoint"]) > 1e6
 
     def test_a_plan_with_a_penalty_heats_to_avoid_it_and_records_what_it_expects(self, state_directory, influx, bridge):
         """No limit, only a penalty of 1000 an hour per degree below 18, which outweighs heating at

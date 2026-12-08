@@ -831,8 +831,9 @@ to. This is what must not change and why.
   end segment is carried on where it asks for more power and the end's power holds where it would
   ask for less, and price times power is never below its value at the edge, so a negative price
   stops there. With `model_self` zero the hull is over drive, read at drive zero, the same for
-  every reading. Limits first, then cost, then nearest `input`. Searched on `GRID_POINTS` over the
-  reading, limits and settling points, widened fourfold while the best is at the edge
+  every reading. Limits first, then cost, then nearest `estimate` (the reading the plan starts
+  from). Searched on `GRID_POINTS` over the reading, limits and settling points, widened fourfold
+  while the best is at the edge
   (`HOLD_WIDENINGS`), then refined twice around it. Still at the edge means no cheapest reading:
   `Target.unbounded`, said once by `ControlProcess._note_unbounded()`. A reading whose rules fail
   is passed over; planning fails only where none can be costed. **Rejected:** only readings the

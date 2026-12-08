@@ -1151,7 +1151,8 @@ class TestThePlanOffersOnlyWhatTheDevicesCanDo:
 
 class TestTheReadingCheapestToHold:
     """The outlook's setpoint, which a planned cycle records: worked out by
-    :func:`~toinflux.planner.cheapest_hold` from the first step as the control may run it."""
+    :func:`~toinflux.planner.cheapest_hold` from the first step's terms with every rung on the
+    ladder, whatever the control may run now."""
 
     def outlook(self, frozen=frozenset(), states=None, reading=6.0, **kwargs):
         planning = Lookahead(heating())
