@@ -822,39 +822,16 @@ to. This is what must not change and why.
   It records `model_bias`, `estimate` and `backoff`, `planning_share` (the share of its allowance
   planning took), and `rule_setpoint`, what the PID would aim for. A rule that cannot be evaluated leaves
   `rule_setpoint` out and is said once, rather than failing a cycle the plan decides.
-- **The setpoint recorded on a planned cycle is where the plan wants the reading, whatever it can
-  do now** (`planner.cheapest_hold()`), as `pid.setpoint` is. Built from the first step's terms
-  with every rung (`Lookahead._rungs(cycle=True)`, `allowed` None), so no gate, cap, holding step
-  or frozen device moves it: a gate keeping the heater off made the readings it shut out look free.
-  Each rung settles the reading at `-drive / model_self`; the cost of a reading is price times the
-  lower convex hull of (settles at, power) there plus the penalty. Past the hull (`_beyond()`) the
-  end segment is carried on where it asks for more power and the end's power holds where it would
-  ask for less, and price times power is never below its value at the edge, so a negative price
-  stops there. With `model_self` zero the hull is over drive, read at drive zero, the same for
-  every reading. Limits first, then cost, then nearest `estimate` (the reading the plan starts
-  from). Searched on `GRID_POINTS` over the reading, limits and settling points, widened fourfold
-  while the best is at the edge
-  (`HOLD_WIDENINGS`), then refined twice around it. Still at the edge means no cheapest reading:
-  `Target.unbounded`, said once by `ControlProcess._note_unbounded()`. A reading whose rules fail
-  is passed over; planning fails only where none can be costed. **Rejected:** only readings the
-  devices can hold (an unreachable floor recorded as full power's reach, and the plan's reach
-  bounding a plant that does not settle); recording no setpoint where there was no answer, which
-  reads as unchanged; `predicted` in its place, two meanings in one field; the least penalty alone,
-  which ignores what holding draws; a band within a margin of the least cost, two numbers where the
-  PID has one.
-- **`predicted` is the reading the plan intends by the end of the cycle** (`Plan.next_reading`),
-  as in 7.0. With it go `shortfall`
-  (`Plan.excursion`), `shortfall_in`
-  (from `Plan.shortfall_at`, as a lead because InfluxQL cannot subtract `time`), `plan_cost` and,
-  with a penalty, `plan_penalty` (`Plan.penalty`) beside it, and a log line when an expected shortfall
-  starts or stops (`ControlProcess._note_shortfall()`). Nothing chases either figure: the plan
-  commands a level, and the setpoint is recorded, not followed. **Rejected: 7.1's target**, the
-  reading furthest the way of the drift that gave up nothing. It meant a
-  permission on cycles that expected to keep the limits and the plan's own reading on those that
-  did not, so it could not be read against `input`, and nothing said which. Its limits are not
-  added to the control point: `control_plan` already holds them per step. Only
-  `pid.starting_output` reads `setpoint`; `output.max_level` may not read it at all, since a cap
-  that moved with the setpoint would be no cap.
+- **A planned cycle's setpoint is where the plan wants the reading, whatever it can do now**
+  (`planner.cheapest_hold()`), as `pid.setpoint` is: the reading cheapest to hold, limits first,
+  costed with every rung so no gate, cap or held device moves it. `shortfall` says it is out of
+  reach; `predicted` (`Plan.next_reading`) is where the reading will get to. Neither is chased:
+  the plan commands a level. **Rejected:** only readings the devices can hold, which recorded an
+  unreachable floor as full power's reach; no setpoint where there is no answer, which reads as
+  unchanged; `predicted` in its place, two meanings in one field; 7.1's target, a permission on
+  some cycles and a prediction on others. With them go `shortfall`, `shortfall_in` (a lead, since
+  InfluxQL cannot subtract `time`), `plan_cost`, `plan_penalty` and a log line when a shortfall
+  starts or stops. Only `pid.starting_output` reads `setpoint`; `output.max_level` may not.
 - **Before a stretch the devices are left unchanged through, the plan's rung for it is
   commanded.** `Lookahead.level_to_leave()` gives the level of the rung the step before the first
   holding one chose, where that is the present step, or where the next cycle will not act

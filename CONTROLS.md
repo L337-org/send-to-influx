@@ -1695,20 +1695,18 @@ they cannot is what `shortfall` says, and where the reading will get to is `pred
 setpoint is the reading that would cost least to hold: the `penalty` on it plus the `cost` price
 times the least power that would hold it there, from the model, its bias and this cycle's inputs.
 Readings inside the limits (moved in by `backoff`) come first; of readings that cost the same, the
-nearest to `estimate`, where the plan takes the reading to be. A reading past full power costs
-what more of the same heating would; one below where the room settles with nothing on costs no
-more than nothing on. A gate or `max_level` does not move it, nor a device held by its minimum:
-they limit what the control may do now, not where it wants to be.
+nearest to `estimate`, where the plan takes the reading to be. Readings out of the devices' reach
+are costed as if they could reach them. A gate or `max_level` does not move it, nor a device held
+by its minimum: they limit what the control may do now, not where it wants to be.
 
 So a heater with a floor and no penalty has its floor plus `backoff` as its setpoint, out of reach
 or not, or where the room settles unheated when that is higher; with a penalty, it is where the
 penalty and the cost of heating balance. With nothing to choose between readings, as below where
-the room settles unheated, it is `estimate`. Where the model's
-`self` is zero the room settles nowhere, every reading costs the same to hold, and the limits and
-penalty alone choose. A reading where the `cost` or `penalty` cannot be worked out is passed over,
-as the plan passes it. A `penalty` or negative price that rewards the reading further and further
-out with no limit on that side has no cheapest reading: the setpoint is then where the search
-stopped, and the log says so once, naming the fix.
+the room settles unheated, it is `estimate`. Where the model's `self` is zero the room settles
+nowhere, every reading costs the same to hold, and the limits and penalty alone choose. A
+`penalty` or negative price that rewards the reading further and further out with no limit on
+that side has no cheapest reading: the setpoint is then where the search stopped, and the log
+says so once, naming the fix.
 
 **`predicted` is the reading the plan intends by the end of the cycle**: its own prediction, from
 where it takes the reading to be (`estimate`) and the level it commands. It means the same thing
