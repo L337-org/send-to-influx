@@ -566,7 +566,9 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   the planning allowance.
 - **The grid remains for what is not piecewise constant** (`_grid_plan()`): a reading the limits
   cannot be kept from, a cost that reads the reading, and a penalty. It scores the horizon's end
-  at zero, so it has no `_terminal()` and its last steps can sag.
+  at zero, so it has no `_terminal()` and its last steps can sag. Each option's effect on each
+  step is worked out once as `slope * reading + offset` (`_Affine`), since stepping the model for
+  every grid reading made an eight-hour plan several times slower for the same answer.
 - **The options are whatever the caller offers**; the planner knows no ladder.
 - **A step's options and price may depend on the reading at its start** (`Step.allowed`,
   `Step.pricing`), for a gate, cap or cost that reads the controlled reading. The exact limit

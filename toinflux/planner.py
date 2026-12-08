@@ -754,6 +754,7 @@ def _grid_plan(model, reading, steps, bounds, points, deadline, clock):
     blocks = _blocks(steps)
     keepable = _keepable(model, steps, bounds)
     grids = [_Grid(low, high, points) for low, high in bounds]
+    affine = _Affine(model)
     # Backward, a block at a time: each grid reading's best outcome from there to the end. The
     # last boundary has nothing after it, so its scores stay zero; the boundaries inside a block
     # are never chosen at, so their grids stay unscored.
@@ -764,12 +765,12 @@ def _grid_plan(model, reading, steps, bounds, points, deadline, clock):
             )
         here = grids[first]
         for position in range(here.count):
-            best = _choose(model, here.reading(position), steps[first : last + 1], grids[last + 1], keepable[last + 1])
+            best = _choose(affine, here.reading(position), steps[first : last + 1], grids[last + 1], keepable[last + 1])
             here.excursion[position], here.cost[position] = best.excursion, best.cost
     # Forward: from the actual reading, stepping the model exactly.
     planned, current = [], reading
     for first, last in blocks:
-        best = _choose(model, current, steps[first : last + 1], grids[last + 1], keepable[last + 1])
+        best = _choose(affine, current, steps[first : last + 1], grids[last + 1], keepable[last + 1])
         for offset, step in enumerate(steps[first : last + 1]):
             planned.append(
                 PlannedStep(
@@ -862,11 +863,52 @@ class _Choice:
         return self.ends[-1]
 
 
-def _score(model, start, block, after, option):
+class _Affine:
+    """Each option's dwells over each step as ``slope * reading + offset``, worked out once.
+
+    The grid scores every option from every grid reading, so stepping the model afresh each
+    time repeated the same arithmetic tens of thousands of times a plan. The model is affine in
+    the reading, so this is the same prediction, to rounding, as :func:`_advance`.
+    """
+
+    def __init__(self, model):
+        """Hold the plant, and nothing worked out yet.
+
+        Args:
+            model (PlantModel): the plant
+        """
+        self.model = model
+        # Keyed by identity: an Option holds a dict, so it cannot be hashed, and the steps and
+        # options are the caller's own objects, alive for the whole plan.
+        self._maps = {}
+
+    def advance(self, reading, step, option):
+        """Return the reading at the end of each of an option's dwells over a step.
+
+        Args:
+            reading (float): the reading at the step's start
+            step (Step): the step
+            option (Option): the option
+
+        Returns:
+            list: the readings, the last being the step's end
+        """
+        key = (id(step), id(option))
+        maps = self._maps.get(key)
+        if maps is None:
+            maps = self._maps[key] = _maps(self.model, step, option)
+        readings = []
+        for slope, offset in maps:
+            reading = slope * reading + offset
+            readings.append(reading)
+        return readings
+
+
+def _score(affine, start, block, after, option):
     """Return one option from a reading over a block, scoring what follows from a grid.
 
     Args:
-        model (PlantModel): the plant
+        affine (_Affine): the plant, as each option moves the reading over each step
         start (float): the reading at the block's start
         block (list): the block's Steps: one that chooses, and any that hold its choice
         after (_Grid): the scores of the boundary at the block's end
@@ -881,7 +923,7 @@ def _score(model, start, block, after, option):
     reading, ends, excursions, costs, penalties, inside = start, [], [], [], [], True
     for step in block:
         price = step.price_at(reading)
-        readings = _advance(model, reading, step, option)
+        readings = affine.advance(reading, step, option)
         reading = readings[-1]
         if not math.isfinite(reading):
             raise PlanningError("the model predicts a reading that is not a finite number within the horizon")
@@ -919,7 +961,7 @@ def _keeps(choice, block, keepable):
     return _contains(keepable, choice.end)
 
 
-def _choose(model, start, block, after, keepable):
+def _choose(affine, start, block, after, keepable):
     """Return the best option from a reading over a block.
 
     **Where some option keeps the limits from here on, the cheapest of those**, decided by
@@ -929,7 +971,7 @@ def _choose(model, start, block, after, keepable):
     show, then the least cost.
 
     Args:
-        model (PlantModel): the plant
+        affine (_Affine): the plant, as each option moves the reading over each step
         start (float): the reading at the block's start
         block (list): the block's Steps
         after (_Grid): the scores of the boundary at the block's end
@@ -938,7 +980,7 @@ def _choose(model, start, block, after, keepable):
     Returns:
         _Choice: the best option
     """
-    scored = [_score(model, start, block, after, option) for option in block[0].open_from(start)]
+    scored = [_score(affine, start, block, after, option) for option in block[0].open_from(start)]
     keeping = [choice for choice in scored if _keeps(choice, block, keepable)]
     if keeping:
         best = min(keeping, key=lambda each: each.cost)
