@@ -58,6 +58,7 @@ from toinflux.planner import (
     Option,
     PlanningError,
     Step,
+    cheapest_hold,
     draw,
     forecast_change,
     forecast_reach,
@@ -128,6 +129,10 @@ class Outlook:
         horizon (float): unix seconds the horizon ends at
         step_seconds (float): the plan's step length; the steps that start on a whole multiple
             of it since the epoch are the ones every cycle's plan shares
+        setpoint (float): where the control wants the reading, from
+            :func:`~toinflux.planner.cheapest_hold`
+        setpoint_unbounded (bool): True where the cost was still falling at the edge of the
+            setpoint's widest search, so ``setpoint`` is where it stopped rather than the cheapest
     """
 
     plan: object
@@ -135,6 +140,8 @@ class Outlook:
     values: tuple
     horizon: float
     step_seconds: float = 0.0
+    setpoint: float = math.nan
+    setpoint_unbounded: bool = False
 
 
 def _rfc3339(moment):
@@ -370,6 +377,14 @@ class Lookahead:
             steps[index] = dataclasses.replace(
                 steps[index], lower=following.lower, upper=following.upper, limits=following.limits
             )
+        planning_model = self.model if model is None else model
+        # **Where the control wants the reading, whatever it may do now**: the first step's terms
+        # with every rung on the ladder, so not narrowed by a gate or cap, by what can be left in
+        # place, or by a device inside its minimum. A heater the gate keeps off above 5 does not
+        # make holding 6 free, and one that must stay on two more minutes does not move the target.
+        target = cheapest_hold(
+            planning_model, dataclasses.replace(steps[0], options=self._rungs(cycle=True), allowed=None), reading
+        )
         # The step that chooses for a stretch the devices are left in chooses only what can be left
         # in place: a mix of two stages that switch something is time-shared within each cycle,
         # so after the last one the devices sit at one stage or the other, never the mix.
@@ -390,7 +405,7 @@ class Lookahead:
                 steps[0] = dataclasses.replace(steps[0], options=reachable)
         kwargs = {} if clock is None else {"clock": clock}
         plan = make_plan(
-            self.model if model is None else model,
+            planning_model,
             reading,
             steps,
             deadline=deadline,
@@ -398,7 +413,13 @@ class Lookahead:
             **kwargs,
         )
         return Outlook(
-            plan=plan, sources=tuple(sources), values=tuple(used), horizon=end, step_seconds=self.step_seconds
+            plan=plan,
+            sources=tuple(sources),
+            values=tuple(used),
+            horizon=end,
+            step_seconds=self.step_seconds,
+            setpoint=target.reading,
+            setpoint_unbounded=target.unbounded,
         )
 
     def _commitment(self, states, remaining):

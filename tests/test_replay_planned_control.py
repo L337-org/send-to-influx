@@ -165,21 +165,22 @@ def test_plans_shows_what_was_recorded_beside_what_the_replay_decides(tmp_path, 
             "estimate": 17.0,
             "delivered": 1.0,
             "model_bias": 0.0,
-            "setpoint": 17.4,
+            "predicted": 17.4,
             "shortfall": 0.25,
             "shortfall_in": 300.0,
             "plan_cost": 2.5,
         }
         for i in range(3)
     ]
-    # A record from before 7.2, which wrote none of the plan's expectations.
+    # A record from before 7.2, which wrote none of the plan's expectations: its setpoint was 7.1's
+    # target, not the reading the plan intended, so it is not shown as one.
     rows.append({"time": START_SECONDS + 180, "planned": True, "input": 17.0, "estimate": 17.0, "setpoint": 18.0})
     replay.main(["plans", _document_file(tmp_path, plant), _records_file(tmp_path, rows), "--input", "outside=5"])
     lines = capsys.readouterr().out.strip().splitlines()
     assert len(lines) == 4
     assert lines[0].startswith("23:00 recorded: level 1 intends 17.40 shortfall 0.250 in 5m cost 2 | replayed: rung ")
     assert re.search(r"\| replayed: rung \S+ intends \d+\.\d\d shortfall \d+\.\d{3} in (\d+m|-) cost \d+", lines[0])
-    assert "recorded: level 0 intends 18.00 shortfall - in - cost - |" in lines[3]
+    assert "recorded: level 0 intends - shortfall - in - cost - |" in lines[3]
 
 
 def test_plans_shows_the_penalty_only_for_a_plan_that_has_one(tmp_path, capsys):

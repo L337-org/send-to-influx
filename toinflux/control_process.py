@@ -868,11 +868,11 @@ class ControlProcess:
             device: self.controller.min_transition_for(device) - (self.transitions.elapsed(device) or 0.0)
             for device in switched_frozen
         }
-        intended, plan_fields, outlook, level = self._plan(
+        setpoint, plan_fields, outlook, level = self._plan(
             bindings, moment, frozen=switched_frozen, states=before, remaining=remaining
         )
         if level is not None:
-            demand = self.controller.follow(bindings, level, intended, frozen=switched_frozen, states=before)
+            demand = self.controller.follow(bindings, level, setpoint, frozen=switched_frozen, states=before)
         else:
             demand = self.controller.step(bindings, dt, frozen=switched_frozen, states=before)
         if self.controller.started_now:
@@ -1158,12 +1158,14 @@ class ControlProcess:
         against what :meth:`_expect_next` worked out after the last window, and it moves the
         bias estimate, so the plan made now is made with the model corrected by it.
 
-        **The setpoint recorded for a planned cycle is the reading the plan intends by the end
+        **The setpoint recorded for a planned cycle is where the plan wants the reading**
+        (:func:`~toinflux.planner.cheapest_hold`): the target the plan works toward, as
+        ``pid.setpoint`` is the PID's. **``predicted`` is the reading the plan intends by the end
         of this cycle**: its predicted reading at the end of its first step, which is a cycle
-        long. It means the same every cycle, so the next cycle's ``input`` can be read against
-        it. Beside it go what the plan expects over its whole horizon: ``shortfall``, the
-        reading-hours outside its limits, ``shortfall_in``, how long until that first happens,
-        ``plan_cost``, and ``plan_penalty`` where the plan has a penalty.
+        long, so the next cycle's ``input`` can be read against it. Beside them go what the plan
+        expects over its whole horizon: ``shortfall``, the reading-hours outside its limits,
+        ``shortfall_in``, how long until that first happens, ``plan_cost``, and ``plan_penalty``
+        where the plan has a penalty.
 
         Args:
             bindings (dict): this cycle's bindings
@@ -1174,7 +1176,7 @@ class ControlProcess:
             remaining (dict or None): each of those devices -> seconds it must still hold
 
         Returns:
-            tuple: (the reading the plan intends by the end of this cycle or None, the fields for
+            tuple: (the setpoint, as above, or None, the fields for
             the cycle's point or None, the Outlook or None, the level the plan commands or None).
             Every element but the fields is None where the PID decides this cycle
 
@@ -1256,7 +1258,34 @@ class ControlProcess:
         if rule is not None:
             fields["rule_setpoint"] = rule
         self._report_plan(now, reaches=outlook.horizon)
-        return outlook.plan.next_reading, fields, outlook, level
+        fields["predicted"] = outlook.plan.next_reading
+        self._note_unbounded(outlook)
+        return outlook.setpoint, fields, outlook, level
+
+    def _note_unbounded(self, outlook) -> None:
+        """Say once, while it lasts, that the plan's cost falls without end, so its setpoint is not a cheapest reading.
+
+        Only a penalty or price that keeps rewarding a reading further and further out, with no
+        limit on that side, does this; the setpoint is then where the search stopped.
+
+        Args:
+            outlook (Outlook): this cycle's outlook
+        """
+        if outlook.setpoint_unbounded:
+            self._problems.report(
+                "setpoint_unbounded",
+                logging.WARNING,
+                "Control %r has no cheapest reading to aim for: its plan's cost keeps falling as the reading moves "
+                "away, with no limit on that side, so its setpoint %.6g is only where the search stopped. Add the "
+                "limit, or a plan.penalty that rises beyond it",
+                self.name,
+                outlook.setpoint,
+                identity="unbounded",
+            )
+        else:
+            self._problems.cleared(
+                "setpoint_unbounded", "Control %r has a cheapest reading to aim for again", self.name
+            )
 
     def _record_plan(self, fields, plan) -> None:
         """Add what the plan expects over its horizon to the cycle's fields, and log a change in it.
@@ -1371,7 +1400,7 @@ class ControlProcess:
         return None, fields, None, None
 
     def _rule_setpoint(self, bindings):
-        """Return what ``pid.setpoint`` gives this cycle, to record beside the plan's intended reading.
+        """Return what ``pid.setpoint`` gives this cycle, to record beside the plan's setpoint.
 
         Recorded only while the plan decides, so the two can be compared; where it does not,
         ``setpoint`` is already the rule's. A rule that cannot be evaluated here is no reason to

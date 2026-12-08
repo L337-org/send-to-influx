@@ -114,6 +114,7 @@ class TestAPoint:
         plan = {
             "planned": True,
             "rule_setpoint": 8.0,
+            "predicted": 8.2,
             "prediction_error": -0.1,
             "model_bias": -0.2,
             "estimate": 8.4,

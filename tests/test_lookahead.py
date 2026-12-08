@@ -9,6 +9,7 @@ import contextlib
 import copy
 import dataclasses
 import datetime
+import math
 import types
 
 import pytest
@@ -29,6 +30,7 @@ from toinflux.lookahead import (
 )
 from toinflux.octopus import Octopus
 from toinflux.openmeteo import OpenMeteo
+from toinflux import planner as planner_module
 from toinflux.planner import PlanningError
 from toinflux.staging import bracket, cap_ladder
 
@@ -1145,3 +1147,75 @@ class TestThePlanOffersOnlyWhatTheDevicesCanDo:
         colder = lookahead.outlook(READING, BINDINGS, NOW, outside_forecast(), model=corrected)
         assert plain.plan.steps[0].option == colder.plan.steps[0].option
         assert colder.plan.steps[0].reading < plain.plan.steps[0].reading
+
+
+class TestTheReadingCheapestToHold:
+    """The outlook's setpoint, which a planned cycle records: worked out by
+    :func:`~toinflux.planner.cheapest_hold` from the first step's terms with every rung on the
+    ladder, whatever the control may run now."""
+
+    def outlook(self, frozen=frozenset(), states=None, reading=6.0, **kwargs):
+        planning = Lookahead(heating())
+        bindings = {**BINDINGS, "inside": reading}
+        return planning.outlook(reading, bindings, NOW, outside_forecast(), frozen=frozen, states=states, **kwargs)
+
+    def test_it_is_worked_out_and_kept_with_the_plan(self):
+        outlook = self.outlook()
+        assert outlook.setpoint is not None and math.isfinite(outlook.setpoint)
+
+    def test_a_device_held_by_its_minimum_does_not_move_it(self):
+        """What is cheapest to hold does not change because a heater must stay off for a few
+        minutes more, though the plan's first step does."""
+        free = self.outlook(states={"far": False, "near": False})
+        held = self.outlook(frozenset({"far"}), {"far": False, "near": False})
+        assert held.plan.steps[0].option != free.plan.steps[0].option
+        assert held.setpoint == free.setpoint
+
+    def test_it_is_worked_out_with_the_model_planned_with(self, monkeypatch):
+        """The bias-corrected model, as the plan is, and the first step's limits moved in by the
+        backoff."""
+        seen = []
+
+        def recording(model, step, reading):
+            seen.append((model, step))
+            return planner_module.Target(reading=1.0)
+
+        monkeypatch.setattr(lookahead, "cheapest_hold", recording)
+        plain = Lookahead(heating()).model
+        corrected = dataclasses.replace(plain, constant=plain.constant - 0.5)
+        outlook = self.outlook(model=corrected, backoff=0.25)
+        assert outlook.setpoint == 1.0
+        ((model, step),) = seen
+        assert model is corrected
+        assert step.lower == pytest.approx(step.limits[0] + 0.25)
+
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"acting": {"when": "inside < 5"}},
+            {"output_max_level": "if(inside > 5, 0, 2)"},
+            {"output_max_level": "1"},
+        ],
+        ids=["a gate on the reading", "a cap on the reading", "a fixed cap"],
+    )
+    def test_what_the_control_may_do_now_does_not_move_it(self, monkeypatch, changes):
+        """Where the control wants the reading, not where it may take it: every rung on the ladder,
+        with nothing closed off by a gate or cap, so a heater the gate keeps off does not make the
+        readings it cannot reach look free to hold."""
+        seen = []
+
+        def recording(model, step, reading):
+            seen.append(step)
+            return planner_module.Target(reading=1.0)
+
+        monkeypatch.setattr(lookahead, "cheapest_hold", recording)
+        document = heating()
+        if "acting" in changes:
+            document["acting"] = changes["acting"]
+        else:
+            document["output"]["max_level"] = changes["output_max_level"]
+        planning = Lookahead(document)
+        planning.outlook(6.0, {**BINDINGS, "inside": 6.0}, NOW, outside_forecast())
+        (step,) = seen
+        assert step.allowed is None
+        assert step.options == planning._rungs(cycle=True)
