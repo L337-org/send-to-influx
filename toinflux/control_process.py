@@ -1162,8 +1162,8 @@ class ControlProcess:
         of this cycle**: its predicted reading at the end of its first step, which is a cycle
         long. It means the same every cycle, so the next cycle's ``input`` can be read against
         it. Beside it go what the plan expects over its whole horizon: ``shortfall``, the
-        reading-hours outside its limits, ``shortfall_in``, how long until that first happens, and
-        ``plan_cost``.
+        reading-hours outside its limits, ``shortfall_in``, how long until that first happens,
+        ``plan_cost``, and ``plan_penalty`` where the plan has a penalty.
 
         Args:
             bindings (dict): this cycle's bindings
@@ -1267,6 +1267,8 @@ class ControlProcess:
         """
         fields["shortfall"] = plan.excursion
         fields["plan_cost"] = plan.cost
+        if any(planned.step.penalty is not None for planned in plan.steps):
+            fields["plan_penalty"] = plan.penalty
         if plan.shortfall_at is not None:
             fields["shortfall_in"] = float(plan.shortfall_at - plan.steps[0].step.start)
         self._note_shortfall(plan)

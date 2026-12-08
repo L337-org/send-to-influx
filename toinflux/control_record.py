@@ -279,7 +279,15 @@ class ControlRecord(DataHandler):
             "kind": "gauge",
             "description": "What the plan expects to spend over its whole horizon: each step's cost rule times "
             "the power its devices draw times the step's hours, in whatever units cost prices; without a "
-            "cost rule, power times hours. Written only where planned is true.",
+            "cost rule, power times hours. The penalty is apart, in plan_penalty. Written only where planned "
+            "is true.",
+        },
+        "plan_penalty": {
+            "kind": "gauge",
+            "description": "What the plan expects its penalty on the reading to come to over its whole horizon: "
+            "each step's plan.penalty at the reading predicted for its end, times the step's hours, in "
+            "whatever units cost prices. The plan chooses the least plan_cost plus plan_penalty among the "
+            "plans that keep its limits. Written only where planned is true and the plan has a penalty.",
         },
         "planning_share": {
             "kind": "gauge",
@@ -434,6 +442,9 @@ class ControlRecord(DataHandler):
             for name, value in zip(("lower", "upper"), limits):
                 if value is not None:
                     fields[name] = float(value)
+            # Likewise the penalty on the reading at this moment, which the step before was priced at.
+            if before.step.penalty is not None:
+                fields["penalty"] = float(before.step.penalty(before.reading))
             # Prefixed, so an input named after one of the fields above cannot overwrite it.
             for name in sorted(inputs):
                 origin = outlook.sources[index].get(name)
@@ -506,6 +517,11 @@ class PlanRecord(DataHandler):
             "kind": "gauge",
             "description": "The value of plan.cost at the step: the cost of drawing one unit of power for an "
             "hour, in the author's own unit. 1 where the plan has no cost, which it then keeps to the least draw.",
+        },
+        "penalty": {
+            "kind": "gauge",
+            "description": "The value of plan.penalty at the reading the plan expected at the step's start: its "
+            "cost per hour for being at that reading, in the units cost prices. Only where the plan has a penalty.",
         },
         "power": {
             "kind": "gauge",

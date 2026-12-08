@@ -2264,6 +2264,34 @@ class TestACycleWithAPlan:
         assert float(fields["plan_cost"]) == 0.0
         assert bridge.energised() == {"far": False, "near": False}
 
+    def test_a_plan_with_a_penalty_heats_to_avoid_it_and_records_what_it_expects(self, state_directory, influx, bridge):
+        """No limit, only a penalty of 1000 an hour per degree below 18, which outweighs heating at
+        10: the plan heats from 16, and records the penalty it expects beside its cost, and the
+        penalty at each step of its plan."""
+        document = _planning()
+        del document["plan"]["lower"]
+        document["plan"]["penalty"] = f"max(18 - {document['controls']}, 0) * 1000"
+        influx.write_reading("conservatory_temperature", 16.0)
+        state_directory.set_settings("controls", db="control_db")
+        state_directory.write_control(document)
+        process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
+        try:
+            process.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        finally:
+            process.guard.close()
+            process.close()
+        fields = _fields(_recorded_points(influx)[0])
+        assert fields["planned"] == "true"
+        assert bridge.energised() == {"far": True, "near": True}
+        assert float(fields["plan_penalty"]) > 0.0 and float(fields["plan_cost"]) > 0.0
+        steps = [_fields(line) for line in _plan_points(influx)]
+        assert steps and all("penalty" in step for step in steps)
+
+    def test_without_a_penalty_none_is_recorded(self, planning, influx):
+        planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
+        assert "plan_penalty" not in _fields(_recorded_points(influx)[0])
+        assert not any("penalty" in _fields(line) for line in _plan_points(influx))
+
     def test_where_no_plan_can_be_made_the_integral_starts_from_pid_starting_output(self, state_directory, influx):
         """With the model gone the control runs on its pid section, and starts as it would without
         a plan."""

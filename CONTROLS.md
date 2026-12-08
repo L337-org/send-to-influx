@@ -362,7 +362,7 @@ These slots hold an expression:
 | `output.max_level` | optional | no |
 | `acting.when` | optional | no |
 | `acting.period.also_when` | optional | no |
-| `plan.lower`, `plan.upper`, `plan.cost` | optional | no |
+| `plan.lower`, `plan.upper`, `plan.cost`, `plan.penalty` | optional | no |
 
 Rules are **parsed, never evaluated as code**. The grammar is arithmetic over numbers and
 nothing else: no strings, no attribute access, no indexing, no assignment. There is no path
@@ -1142,7 +1142,8 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `rule_setpoint` | where `planned` is true: what the `pid.setpoint` rule gave, which the PID would aim for were there no plan. Left out where `planned` is false, since `setpoint` is then the rule's |
 | `shortfall` | where `planned` is true: how far outside its limits, moved in by `backoff`, the plan expects the reading to go over its whole horizon, in the reading's units times hours; 0 where it expects to keep them |
 | `shortfall_in` | where `shortfall` is above 0: how long from the cycle until the plan first expects the reading outside its limits, in seconds |
-| `plan_cost` | where `planned` is true: what the plan expects to spend over its whole horizon, in whatever units `cost` prices |
+| `plan_cost` | where `planned` is true: what the plan expects to spend over its whole horizon, in whatever units `cost` prices; any penalty is apart |
+| `plan_penalty` | where `planned` is true and the plan has a `penalty`: what the plan expects the penalty to come to over its whole horizon, in the same units |
 
 **`delivered` is what was commanded, as a level.** For switched devices it is the rungs used,
 weighted by how long each was held: level 0 for 140s then level 750 for 160s delivers 400. A
@@ -1602,8 +1603,9 @@ devices:
 
 | Key | Required | What it is |
 | --- | --- | --- |
-| `lower`, `upper` | at least one | rules on the reading, worked out at every future step with that step's inputs: the plan keeps the reading at or above `lower` and at or below `upper` wherever the plant can. **One left out is no limit on that side**, not a default: without `upper` nothing stops the reading rising but the plant itself, and `output.max_level` or `acting.when` are where to cap a heater |
+| `lower`, `upper` | at least one of these or `penalty` | rules on the reading, worked out at every future step with that step's inputs: the plan keeps the reading at or above `lower` and at or below `upper` wherever the plant can. **One left out is no limit on that side**, not a default: without `upper` nothing stops the reading rising but the plant itself, and `output.max_level` or `acting.when` are where to cap a heater |
 | `cost` | no | a rule worked out at every future step: the cost of drawing one unit of power for an hour. A price, a carbon intensity, a cheap window written with the clock, a negative figure for spare solar, or any mix. Absent, every step costs 1, so the plan keeps the limits drawing least |
+| `penalty` | no | a rule on the reading, worked out at the reading the plan predicts for the end of every future step: what being there costs for an hour, in `cost`'s units, whatever the devices draw. See [Pricing the reading](#pricing-the-reading) |
 | `step_minutes` | no | how long each planned step is; 15 where absent, and no shorter than `output.cycle_seconds` |
 | `horizon_hours` | where nothing is forecast | a cap on how far ahead to plan, at least two steps; required only where the plan reads no input this installation forecasts |
 | `bias_hours` | no | how quickly the plan corrects a model that is consistently off, in hours; the model's own time constant, 1 / \|`model.self`\|, where absent. See [When the model is off](#when-the-model-is-off) |
@@ -1628,6 +1630,34 @@ where the stages it mixes differ just in driven devices, since a mix that switch
 time-shared within each cycle and is never what the devices are left at. The plan can do this only
 where it knows in advance which steps those are, so `leave_unchanged` with a gate that reads the
 input `controls` names is refused; a gate on the clock or a forecast is fine.
+
+### Pricing the reading
+
+**A limit is kept at any cost; a `penalty` is weighed against cost.** Where the plant can keep
+`lower` and `upper`, the plan does, whatever it spends, so a floor that matters at hours the
+control may not act, or a small miss far ahead, can buy full power for hours. A `penalty` says
+what being at a reading is worth instead: a cost per hour, in the units `cost` prices, for the
+reading the plan predicts at the end of each step. The plan then takes the least `cost` plus
+`penalty` among the plans that keep any limits it also has.
+
+```yaml
+plan:
+  cost: "if(time >= 1410 or time < 330, 6.6, 36.3)"            # pence per kWh
+  penalty: "max(dew + dew_margin - inside, 0) * 20"            # 20p an hour per degree below
+```
+
+With 2.2 kW of heaters, an hour at full power at the dearer rate costs about 80p, so this plan runs
+them then only where that saves more than four degree-hours below the dew point plus its margin,
+and heats more freely in the cheap window. The exchange rate is yours to write: nothing in the plan invents one.
+
+* **It must read the input `controls` names**; one that does not is the same for every plan and
+  changes nothing, and saving warns.
+* **It is worked out at the reading the plan predicts**, as a cost that reads the reading is,
+  so a plan with a penalty is worked out approximately (see the accepted limitations below).
+* **A limit kept with it is still kept first.** Keep a hard `lower` or `upper` only where
+  crossing it is never worth any price, and let the penalty price the rest.
+* **It is recorded**: `plan_penalty` on each planned cycle, what the plan expects the penalty to
+  come to over its horizon beside `plan_cost`, and `penalty` on each step of `control_plan`.
 
 **It needs a model.** The plan steps the document's `model` section - `constant`, `self`,
 `devices`, `inputs` and, where the fit gives one, `noise` - so fit one with `fit_control_model`
@@ -1665,7 +1695,8 @@ a little under 11, then a little under that, as the plan expects it to fall.
 
 **Beside it, what the plan expects over its whole horizon.** `shortfall` is how far outside its
 limits it expects the reading to go, in reading-hours, and `shortfall_in` how long until that
-first happens; `plan_cost` is what it expects to spend. A plan that expects a shortfall spends to make
+first happens; `plan_cost` is what it expects to spend, and `plan_penalty` what it expects its
+penalty to come to. A plan that expects a shortfall spends to make
 it as small as it can, wherever in the horizon it falls, so a control heating a room that is
 already warm, or running at full power for a miss hours away, shows it here. The log says when a
 plan starts expecting a shortfall, and when it stops.
@@ -1790,7 +1821,7 @@ devices:
 ### Where each future step's inputs come from
 
 Every input the plan reads at a future step - the model's inputs, and what `lower`, `upper`,
-`cost`, `acting.when`, `acting.period.also_when` and `output.max_level` read - takes one of:
+`cost`, `penalty`, `acting.when`, `acting.period.also_when` and `output.max_level` read - takes one of:
 
 * **a stored forecast of its field**, from the shortest collected lead time whose series reaches
   the step. An input on `temperature_2m` takes the stored `temperature_2m_forecast_<N>h` series;
@@ -1917,11 +1948,11 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
 * **`rule_setpoint`**, beside `setpoint` on a planned cycle, is what the `pid.setpoint` rule would
   set. Graphed together they show where the plan's intended reading departs from what the PID
   would aim for; whether the plan helped is in the two points below.
-* **`shortfall`**, **`shortfall_in`** and **`plan_cost`** say what the plan expected over its
+* **`shortfall`**, **`shortfall_in`**, **`plan_cost`** and **`plan_penalty`** say what the plan expected over its
   horizon each cycle: a cycle that heats a room already within its limits usually has a
   `shortfall` above 0, and `shortfall_in` says how far ahead the miss it is spending against lies.
 * **`control_plan`** holds the plan, one point per step on a boundary at the time it is for: the expected
-  `reading`, the `lower` and `upper` limits, the `price`, the `rung` and its `power`, whether the
+  `reading`, the `lower` and `upper` limits, the `price`, any `penalty`, the `rung` and its `power`, whether the
   control may act, and each input it read ahead as `input_<name>` with where it came from in
   `from_<name>`. Graph `reading` against the control's `input` to see the plan and what
   happened; a past slot holds the last plan made for it. See [UNITS.md](UNITS.md). Over MCP it is
@@ -1936,9 +1967,10 @@ run as well as which rungs. Planning time grows with the options: each rung, and
 neighbours one mix per share the planner offers - twentieths over a cycle, quarters further ahead.
 
 **Accepted limitations.** Mixes come in fixed shares rather than any share. Where the limits
-cannot be kept from the reading now, or `cost` reads the input `controls` names, the plan is
-worked out approximately - within about one step's price of the cheapest - and knows the
-devices' minimums only for its first step. A rule
+cannot be kept from the reading now, `cost` reads the input `controls` names, or there is a
+`penalty`, the plan is worked out approximately - within about one step's price of the cheapest -
+knows the devices' minimums only for its first step, and puts no value on the reading it ends its
+horizon at, so its last steps may let the reading sag where only the next plan would pay for it. A rule
 on the controlled reading whose answer changes back and forth within a narrow range of readings
 can have that range missed. The model is
 first order and linear, and a plan is only as good as it and the forecasts.

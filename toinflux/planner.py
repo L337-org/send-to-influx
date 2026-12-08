@@ -2,15 +2,17 @@
 
 Given a fitted :class:`~toinflux.plant_model.PlantModel`, the reading now, and a list of future
 steps - each with the inputs expected over it, the limits the reading must stay within, the
-price of drawing power, and the rungs the control may run - :func:`make_plan` finds the
-sequence of rungs that keeps the predicted reading within the limits wherever the plant can,
-and among the sequences that do equally well at that, the cheapest.
+price of drawing power, any penalty on the reading, and the rungs the control may run -
+:func:`make_plan` finds the sequence of rungs that keeps the predicted reading within the limits
+wherever the plant can, and among the sequences that do equally well at that, the cheapest.
 
 **Within the limits first, then cost.** The two are compared in that order rather than added
 with a weight, because no weight is right for every plant: a price in pence and an excursion in
 degree-hours have no common scale, and a weight small enough to let cost matter is large enough
 for some price to buy an excursion. A step's excursion is how far its end reading lies outside
-the limits, times the step's length in hours.
+the limits, times the step's length in hours. **A penalty is part of the cost**: a price per
+hour on the reading itself, which the caller's own rule sets, so an exchange rate between a
+state and its price is the author's to write and never the planner's to invent.
 
 **Solved by dynamic programming, exactly where the limits can be kept**, in pure Python,
 because a compiled solver would cost the ``.deb`` its single architecture-independent build.
@@ -26,8 +28,8 @@ the plan that ends furthest the way the devices push**, which is how the more ef
 equally priced devices is preferred; and **across the leading one-cycle steps the plan knows
 how long a switch commits each device** (:class:`Commitment`).
 
-**Where the limits cannot be kept from the reading now, or a cost reads the reading, the plan
-is made on a grid of readings** (:func:`_grid_plan`): what follows a step is scored at each
+**Where the limits cannot be kept from the reading now, or a cost or penalty reads the reading,
+the plan is made on a grid of readings** (:func:`_grid_plan`): what follows a step is scored at each
 grid reading and interpolated between them, to within about one step's cost. Whether the limits
 can be kept is still worked out exactly there (:func:`_keepable`), so the grid's blur never
 makes a plan that holds look like one that misses.
@@ -125,6 +127,8 @@ class Step:
             reading; None where every option in ``options`` is open whatever the reading
         pricing (callable or None): ``reading -> price``, for a step whose cost reads the
             controlled reading; None where ``price`` holds whatever the reading
+        penalty (callable or None): ``reading -> cost per hour`` of the reading at the step's
+            end, whatever the devices draw; None where the plan has no penalty
         holds (bool): True for a step where the control may not act and leaves its devices as
             they are, so it runs whatever the step before it ran; that step then chooses for both
         limits (tuple or None): (lower, upper) as the plan's rules give them, before any back-off
@@ -140,6 +144,7 @@ class Step:
     options: tuple
     allowed: object = None
     pricing: object = None
+    penalty: object = None
     holds: bool = False
     limits: object = None
 
@@ -181,6 +186,27 @@ class Step:
             raise PlanningError(f"the price from a reading of {reading:g} is {price!r}, which is not a finite number")
         return price
 
+    def penalty_over(self, reading):
+        """Return the penalty for ending the step at a reading, over the step's length.
+
+        Args:
+            reading (float): the reading at the step's end
+
+        Returns:
+            float: the penalty per hour times the step's hours; zero where there is no penalty
+
+        Raises:
+            PlanningError: where the penalty is not a finite number
+        """
+        if self.penalty is None:
+            return 0.0
+        per_hour = self.penalty(reading)
+        if not math.isfinite(per_hour):
+            raise PlanningError(
+                f"the penalty at a reading of {reading:g} is {per_hour!r}, which is not a finite number"
+            )
+        return per_hour * self.seconds / SECONDS_PER_HOUR
+
 
 @dataclass(frozen=True)
 class PlannedStep:
@@ -192,6 +218,7 @@ class PlannedStep:
         reading (float): the predicted reading at its end
         excursion (float): how far that lies outside the limits, times the step's hours
         cost (float): price x power x hours
+        penalty (float): the step's penalty on that reading, times its hours
     """
 
     step: Step
@@ -199,6 +226,7 @@ class PlannedStep:
     reading: float
     excursion: float
     cost: float
+    penalty: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -215,12 +243,21 @@ class Plan:
 
     @property
     def cost(self):
-        """Return the plan's total cost.
+        """Return the plan's total cost of power, its penalty apart.
 
         Returns:
             float: the sum of its steps' costs
         """
         return sum(planned.cost for planned in self.steps)
+
+    @property
+    def penalty(self):
+        """Return the plan's total penalty on the reading.
+
+        Returns:
+            float: the sum of its steps' penalties, zero where there is no penalty
+        """
+        return sum(planned.penalty for planned in self.steps)
 
     @property
     def excursion(self):
@@ -690,9 +727,9 @@ def _envelope(model, reading, steps):
 def _grid_plan(model, reading, steps, bounds, points, deadline, clock):
     """Return the plan made on a grid of readings: where the limits cannot be kept, or a cost reads the reading.
 
-    The planner before the exact cost still to come, kept for the two cases that cannot use it:
+    The planner before the exact cost still to come, kept for the cases that cannot use it:
     a plan that cannot keep the limits from the reading now scores how far outside them it goes,
-    which is not a piecewise constant, and neither is a cost that reads the reading. Neither
+    which is not a piecewise constant, and neither is a cost or a penalty that reads the reading. Neither
     knows the devices' minimums beyond the first step's options.
 
     Raises rather than returning an empty or partial plan: a plan cut short scores its last
@@ -741,6 +778,7 @@ def _grid_plan(model, reading, steps, bounds, points, deadline, clock):
                     reading=best.ends[offset],
                     excursion=best.excursions[offset],
                     cost=best.costs[offset],
+                    penalty=best.penalties[offset],
                 )
             )
         current = best.end
@@ -797,9 +835,10 @@ class _Choice:
         option (Option): the option, run for the whole block
         ends (tuple): the reading at each of the block's steps' ends
         excursions (tuple): each step's own excursion
-        costs (tuple): each step's own cost
+        costs (tuple): each step's own cost of power
+        penalties (tuple): each step's own penalty
         excursion (float): the block's excursion plus the best still to come
-        cost (float): the block's cost plus the best still to come
+        cost (float): the block's cost and penalty plus the best still to come
         inside (bool): whether every dwell within the block's steps, before each step's end,
             ended within that step's limits
     """
@@ -808,6 +847,7 @@ class _Choice:
     ends: tuple
     excursions: tuple
     costs: tuple
+    penalties: tuple
     excursion: float
     cost: float
     inside: bool = True
@@ -838,7 +878,7 @@ def _score(model, start, block, after, option):
     Raises:
         PlanningError: where the model predicts a reading that is not a finite number
     """
-    reading, ends, excursions, costs, inside = start, [], [], [], True
+    reading, ends, excursions, costs, penalties, inside = start, [], [], [], [], True
     for step in block:
         price = step.price_at(reading)
         readings = _advance(model, reading, step, option)
@@ -849,14 +889,16 @@ def _score(model, start, block, after, option):
         ends.append(reading)
         excursions.append(_excursion(reading, step))
         costs.append(price * option.power * step.seconds / SECONDS_PER_HOUR)
+        penalties.append(step.penalty_over(reading))
     rest_excursion, rest_cost = after.score(reading)
     return _Choice(
         option,
         tuple(ends),
         tuple(excursions),
         tuple(costs),
+        tuple(penalties),
         sum(excursions) + rest_excursion,
-        sum(costs) + rest_cost,
+        sum(costs) + sum(penalties) + rest_cost,
         inside,
     )
 
@@ -900,7 +942,7 @@ def _choose(model, start, block, after, keepable):
     keeping = [choice for choice in scored if _keeps(choice, block, keepable)]
     if keeping:
         best = min(keeping, key=lambda each: each.cost)
-        return _Choice(best.option, best.ends, (0.0,) * len(block), best.costs, 0.0, best.cost)
+        return _Choice(best.option, best.ends, (0.0,) * len(block), best.costs, best.penalties, 0.0, best.cost)
     best = scored[0]
     for choice in scored[1:]:
         if _better(choice.excursion, choice.cost, best.excursion, best.cost):
@@ -1456,7 +1498,8 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
     force and how long each device a switch commits must still hold (``commitment``).
 
     **Otherwise on a grid** (:func:`_grid_plan`): where the limits cannot be kept from the
-    reading now, as close as the plant can come, and where a cost reads the reading.
+    reading now, as close as the plant can come, and where a cost reads the reading or there is
+    a penalty.
 
     Raises rather than returning an empty or partial plan: a plan cut short scores its last
     steps as though nothing followed them, so it is not a cheaper version of the full one but
@@ -1486,7 +1529,7 @@ def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=ti
     """
     steps = list(steps)
     bounds = _bounds(model, reading, steps)
-    if any(step.pricing is not None for step in steps):
+    if any(step.pricing is not None or step.penalty is not None for step in steps):
         return _grid_plan(model, reading, steps, bounds, points, deadline, clock)
     drift = drift_of(model)
     commitments = _Commitments(steps, commitment)

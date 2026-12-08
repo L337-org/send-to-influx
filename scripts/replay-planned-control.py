@@ -745,13 +745,17 @@ def plans(args):
         model = dataclasses.replace(replay.model, constant=replay.model.constant + (row.get("model_bias") or 0))
         plan = replay.plan(row["estimate"], now, model, row.get("backoff") or 0.0, states)
         lead = None if plan.shortfall_at is None else plan.shortfall_at - plan.steps[0].step.start
+        # Only for a plan with a penalty, so a replay of one without reads as it always has.
+        penalised = any(step.step.penalty is not None for step in plan.steps)
         print(
             f"{_clock(now)} recorded: level {row.get('delivered') or 0:g} intends {_number(row.get('setpoint'))}"
             f" shortfall {_number(row.get('shortfall'), 3)} in {_minutes(row.get('shortfall_in'))}"
             f" cost {_number(row.get('plan_cost'), 0)}"
-            f" | replayed: rung {_rung(plan.steps[0].option.rung)} intends {plan.next_reading:.2f}"
+            + (f" penalty {_number(row.get('plan_penalty'), 0)}" if penalised else "")
+            + f" | replayed: rung {_rung(plan.steps[0].option.rung)} intends {plan.next_reading:.2f}"
             f" shortfall {plan.excursion:.3f} in {_minutes(lead)} cost {plan.cost:.0f}"
-            f"  (estimate {row['estimate']:.2f} bias {row.get('model_bias') or 0:+.2f})"
+            + (f" penalty {plan.penalty:.0f}" if penalised else "")
+            + f"  (estimate {row['estimate']:.2f} bias {row.get('model_bias') or 0:+.2f})"
         )
         if wanted:
             for step in plan.steps:

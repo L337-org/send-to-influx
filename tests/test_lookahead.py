@@ -741,6 +741,26 @@ class TestTheRungs:
         step = Lookahead(document).outlook(8.0, {**BINDINGS, "inside": 8.0}, NOW, outside_forecast()).plan.steps[1].step
         assert step.price_at(7.0) == 14.0 and step.price_at(9.0) == 18.0
 
+    def test_a_penalty_is_worked_out_at_the_reading_predicted_with_the_steps_inputs(self):
+        document = heating()
+        document["plan"]["penalty"] = "max(floor + outside - inside, 0) * 10"
+        outlook = Lookahead(document).outlook(8.0, {**BINDINGS, "inside": 8.0}, NOW, outside_forecast(value=4.0))
+        step = outlook.plan.steps[at(outlook, AHEAD)].step
+        # floor 8 plus outside 4 is 12: 10 an hour per degree below it, over a quarter hour.
+        assert step.penalty(11.0) == 10.0 and step.penalty(13.0) == 0.0
+        assert step.penalty_over(11.0) == pytest.approx(2.5)
+        assert outlook.plan.penalty > 0.0
+
+    def test_without_a_penalty_no_step_has_one(self):
+        outlook = Lookahead(heating()).outlook(READING, BINDINGS, NOW, outside_forecast())
+        assert all(planned.step.penalty is None for planned in outlook.plan.steps)
+
+    def test_a_penalty_that_cannot_be_evaluated_is_no_plan_naming_the_step(self):
+        document = heating()
+        document["plan"]["penalty"] = "inside / (outside - 4)"
+        with pytest.raises(PlanningError, match=r"at 2026-12-0\dT\d\d:\d\d:00Z: division by zero"):
+            Lookahead(document).outlook(8.0, {**BINDINGS, "inside": 8.0}, NOW, outside_forecast(value=4.0))
+
     def test_a_rungs_power_is_the_sum_of_its_devices(self):
         outlook = Lookahead(heating()).outlook(READING, BINDINGS, NOW, outside_forecast())
         assert [option.power for option in whole(outlook.plan.steps[0].step.options)] == [0.0, 1.0, 2.5]

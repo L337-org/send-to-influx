@@ -394,7 +394,8 @@ for tuning.
 | `planning_share` | - | Where `planned` is true: the share of its time allowance planning took, 0 to 1 |
 | `shortfall` | - | Where `planned` is true: how far outside its limits, moved in by `backoff`, the plan expects `input` to go over its horizon, in `input`'s units times hours |
 | `shortfall_in` | s | Where `shortfall` is above 0: how long from the cycle until the plan first expects `input` outside its limits |
-| `plan_cost` | - | Where `planned` is true: what the plan expects to spend over its horizon, in the units `plan.cost` prices, or power x hours without one |
+| `plan_cost` | - | Where `planned` is true: what the plan expects to spend over its horizon, in the units `plan.cost` prices, or power x hours without one; any penalty is apart |
+| `plan_penalty` | - | Where `planned` is true and the plan has a `plan.penalty`: what the plan expects the penalty to come to over its horizon, in the same units |
 
 Each cycle also writes one point per device to the `control_device` measurement, tagged `control`,
 `device` and, for a driven device, `parameter`:
@@ -420,6 +421,7 @@ slots already written, because InfluxDB merges a point into one at the same time
 | `reading` | - | The reading the plan expects at the step's start, in `input`'s units |
 | `lower`, `upper` | - | The plan's limits for the step, where it has them, in the same units |
 | `price` | - | The value of `plan.cost` at the step: the author's cost of a unit of power for an hour |
+| `penalty` | - | Where the plan has a `plan.penalty`: its value at the reading the plan expects at the step's start, the author's cost of an hour there |
 | `power` | - | What the planned rung or state draws, in the unit the devices' `power` is given in |
 | `acting` | - | Whether the control may act at the step; where it may not, the devices are in their end state |
 | `rung` | - | Where the plan runs on the ladder, its stages ordered by level and counted from 0, one per level (the earliest declared where stages share one, as a level runs only that): a fraction is a mix, so 1.25 is a quarter of the step at the stage above 1; where `acting` is false, -1, or the rung left in place where the end state is `leave_unchanged` |
