@@ -1160,13 +1160,12 @@ class ControlProcess:
 
         **The setpoint recorded for a planned cycle is the reading cheapest to hold now**
         (:func:`~toinflux.planner.cheapest_hold`): the target the plan works toward, as
-        ``pid.setpoint`` is the PID's. Where the model does not settle (``model_self`` zero) no
-        reading is cheapest to hold, and it is the predicted reading instead. **``predicted`` is
-        the reading the plan intends by the end of this cycle**: its predicted reading at the end
-        of its first step, which is a cycle long, so the next cycle's ``input`` can be read
-        against it. Beside them go what the plan expects over its whole horizon: ``shortfall``,
-        the reading-hours outside its limits, ``shortfall_in``, how long until that first
-        happens, ``plan_cost``, and ``plan_penalty`` where the plan has a penalty.
+        ``pid.setpoint`` is the PID's. **``predicted`` is the reading the plan intends by the end
+        of this cycle**: its predicted reading at the end of its first step, which is a cycle
+        long, so the next cycle's ``input`` can be read against it. Beside them go what the plan
+        expects over its whole horizon: ``shortfall``, the reading-hours outside its limits,
+        ``shortfall_in``, how long until that first happens, ``plan_cost``, and ``plan_penalty``
+        where the plan has a penalty.
 
         Args:
             bindings (dict): this cycle's bindings
@@ -1260,8 +1259,7 @@ class ControlProcess:
             fields["rule_setpoint"] = rule
         self._report_plan(now, reaches=outlook.horizon)
         fields["predicted"] = outlook.plan.next_reading
-        setpoint = outlook.plan.next_reading if outlook.setpoint is None else outlook.setpoint
-        return setpoint, fields, outlook, level
+        return outlook.setpoint, fields, outlook, level
 
     def _record_plan(self, fields, plan) -> None:
         """Add what the plan expects over its horizon to the cycle's fields, and log a change in it.

@@ -130,7 +130,7 @@ class Outlook:
         step_seconds (float): the plan's step length; the steps that start on a whole multiple
             of it since the epoch are the ones every cycle's plan shares
         setpoint (float or None): the reading cheapest to hold over the first step, from
-            :func:`~toinflux.planner.cheapest_hold`; None where the model does not settle
+            :func:`~toinflux.planner.cheapest_hold`
     """
 
     plan: object
@@ -138,7 +138,7 @@ class Outlook:
     values: tuple
     horizon: float
     step_seconds: float = 0.0
-    setpoint: object = None
+    setpoint: float = math.nan
 
 
 def _rfc3339(moment):
@@ -378,7 +378,7 @@ class Lookahead:
         # From the first step as the control may run it from now on, so before the steps are
         # narrowed to what can be left in place or what a device inside its minimum allows: what is
         # cheapest to hold does not change because a heater must stay on for two more minutes.
-        setpoint = cheapest_hold(planning_model, steps[0], reading)
+        setpoint = cheapest_hold(planning_model, steps, reading)
         # The step that chooses for a stretch the devices are left in chooses only what can be left
         # in place: a mix of two stages that switch something is time-shared within each cycle,
         # so after the last one the devices sit at one stage or the other, never the mix.

@@ -558,11 +558,19 @@ class TestAPenaltyOnTheReading:
             make_plan(heater(), 6.0, penalised(steps(4, 1.0), lambda reading: math.nan))
 
 
-def hold(model, reading=4.0, lower=None, upper=None, price=1.0, penalty=None, options=(OFF, ON), inputs=None, **kw):
-    """Return the reading cheapest to hold over one quarter-hour step with these terms."""
-    step = steps(1, price, lower=lower, upper=upper, inputs=inputs, options=options)[0]
-    step = dataclasses.replace(step, penalty=penalty, **kw)
-    return planner.cheapest_hold(model, step, reading)
+def hold(
+    model, reading=4.0, lower=None, upper=None, price=1.0, penalty=None, options=(OFF, ON), inputs=None, count=1, **kw
+):
+    """Return the reading cheapest to hold over the first of ``count`` quarter-hour steps with these terms."""
+    horizon = steps(count, price, lower=lower, upper=upper, inputs=inputs, options=options)
+    horizon = [dataclasses.replace(step, penalty=penalty, **kw) for step in horizon]
+    return planner.cheapest_hold(model, horizon, reading)
+
+
+def drifting(constant):
+    """A store with nothing pulling it anywhere, drifting at ``constant`` an hour, which its unit
+    adds 2 an hour to."""
+    return PlantModel(constant=constant, self_rate=0.0, devices={"unit": 2.0}, inputs={})
 
 
 class TestTheReadingCheapestToHold:
@@ -632,14 +640,47 @@ class TestTheReadingCheapestToHold:
         pricing = lambda reading: 10.0 if reading < 5.0 else 0.0  # noqa: E731
         assert hold(heater(), lower=2.0, upper=7.0, pricing=pricing) == pytest.approx(5.0)
 
-    def test_a_plant_that_does_not_settle_has_none(self):
-        """With no pull toward anything, every reading is held by the same power."""
-        model = PlantModel(constant=0.0, self_rate=0.0, devices={"unit": 2.0}, inputs={})
-        assert hold(model, lower=5.0) is None
+    def test_where_the_gate_reads_the_reading_only_what_runs_there_holds_it(self):
+        """The heater may run only below 5: above that the room cools, so it cannot be held at a
+        floor of 6, and the nearest it can be held is just under 5."""
+        allowed = lambda reading, option: reading < 5.0 or option is OFF  # noqa: E731
+        found = hold(heater(), lower=6.0, allowed=allowed)
+        assert 4.99 < found < 5.0
 
-    def test_a_penalty_that_is_not_a_number_is_refused(self):
-        with pytest.raises(PlanningError, match="not a finite number"):
+    def test_a_reading_whose_penalty_cannot_be_worked_out_is_passed_over(self):
+        """Power better used than not would hold 8, but the penalty fails above 6, which the plan
+        would never aim for either."""
+        penalty = lambda reading: math.nan if reading > 6.0 else 0.0  # noqa: E731
+        assert hold(heater(), price=-1.0, penalty=penalty) == pytest.approx(6.0, abs=1e-3)
+
+    def test_where_no_reading_it_can_hold_can_be_costed_it_says_why(self):
+        with pytest.raises(PlanningError, match="no reading it can hold can be costed: .*not a finite number"):
             hold(heater(), penalty=lambda reading: math.nan)
+
+
+class TestTheReadingCheapestToHoldWhereThePlantDoesNotSettle:
+    """``model_self`` zero: no pull toward anything, so where the unit can cancel the drift every
+    reading takes the same power to hold, and where it cannot, nothing can be held."""
+
+    def test_holding_costs_the_same_everywhere_so_it_holds_where_it_is(self):
+        assert hold(drifting(-1.0)) == pytest.approx(4.0)
+
+    def test_inside_its_limits(self):
+        assert hold(drifting(-1.0), lower=5.0) == pytest.approx(5.0)
+        assert hold(drifting(-1.0), upper=3.0) == pytest.approx(3.0)
+
+    def test_out_of_its_penalty_as_far_as_the_plan_reaches(self):
+        """Eight hours of the unit on can lift it to 12, so the penalty below 6 is escaped at 6,
+        the nearest reading free of it."""
+        assert hold(drifting(-1.0), penalty=below(6.0, 1.0), count=32) == pytest.approx(6.0, abs=1e-3)
+
+    def test_where_nothing_stops_the_drift_it_is_the_limit_drifted_toward(self):
+        """Rising whatever runs: the target is the ceiling it is held under for as long as it can
+        be, or where there is none that way, where it is."""
+        assert hold(drifting(1.0), upper=10.0) == pytest.approx(10.0)
+        assert hold(drifting(1.0), lower=2.0) == pytest.approx(4.0)
+        cooling = PlantModel(constant=-3.0, self_rate=0.0, devices={"unit": 2.0}, inputs={})
+        assert hold(cooling, lower=2.0) == pytest.approx(2.0)
 
 
 class TestStepsThatHoldTheLastChoice:

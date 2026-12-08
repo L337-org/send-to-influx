@@ -824,15 +824,19 @@ to. This is what must not change and why.
   `rule_setpoint` out and is said once, rather than failing a cycle the plan decides.
 - **The setpoint recorded on a planned cycle is the reading cheapest to hold**
   (`planner.cheapest_hold()`, on the first step before it is narrowed to what can be left in
-  place or what a frozen device allows), so it is a target as `pid.setpoint` is. Each open option
-  settles the reading at `-drive / model_self`; the lower convex hull of (settles at, power) is the
-  least power holding each reading between the lowest and highest, and price times that plus the
-  penalty is the cost, read on `GRID_POINTS` readings plus the hull's corners and the limits since
-  the penalty is arbitrary, then as many again either side of the cheapest so a kink between them
-  is not missed by a grid step. Limits kept first, then cost, then nearest `input`. `model_self` zero
-  has no settling point, so the setpoint falls back to `predicted`. **Rejected: the reading with
-  the least penalty alone**, which ignores what holding it draws, and **a band of readings within
-  a margin of the least cost**, which is two numbers where the PID has one.
+  place or what a frozen device allows), so it is a target as `pid.setpoint` is, and there is one
+  every planned cycle. Each option open at a reading settles it at `-drive / model_self`; the lower
+  convex hull of (settles at, power) over those is the least power holding it, and price times
+  that plus the penalty is the cost, read on `GRID_POINTS` readings plus where each option settles,
+  the limits and `input`, then as many again either side of the cheapest so a kink in the penalty
+  is not missed by a grid step. Limits kept first, then cost, then nearest `input`. A reading whose
+  rules fail is passed over, as the plan never aims there; only where every holdable one fails does
+  planning fail. With `model_self` zero the hull is over drive and every reading holds at drive
+  zero, searched across the plan's reach (`_envelope`). Where nothing holds, the target is the
+  limit the reading drifts toward, or `input` inside the limits. **Rejected: recording no setpoint
+  then**, since a missing point reads as unchanged; **`predicted` in its place**, two meanings in
+  one field; **the reading with the least penalty alone**, which ignores what holding it draws;
+  and **a band of readings within a margin of the least cost**, two numbers where the PID has one.
 - **`predicted` is the reading the plan intends by the end of the cycle** (`Plan.next_reading`),
   as in 7.0. With it go `shortfall`
   (`Plan.excursion`), `shortfall_in`

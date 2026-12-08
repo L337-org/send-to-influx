@@ -1693,12 +1693,16 @@ worked out approximately, as one with a `penalty` always is (see the accepted li
 plan works toward, as `pid.setpoint` is the PID's. Holding a reading costs the `penalty` on it plus
 the `cost` price times the least power that holds it, worked out from the model, its bias and this
 cycle's inputs. Only readings the devices can hold count: from where the room settles with nothing
-on to where it settles flat out. Of those, the ones inside the limits (moved in by `backoff`) come
+on to where it settles flat out, and only by what may run there, so a `when` or `max_level` that
+reads the reading narrows it. Of those, the ones inside the limits (moved in by `backoff`) come
 first; of readings that cost the same, the nearest to `input`. So a heater with a floor and no
 penalty has its floor plus `backoff` as its setpoint, or where the room settles unheated when that
-is above the floor; with a penalty it is where the penalty and the cost of heating balance. Where
-the model's `self` is zero the room settles nowhere, no reading is cheapest to hold, and the
-setpoint is `predicted` instead.
+is above the floor; with a penalty it is where the penalty and the cost of heating balance. A
+reading where the `cost` or `penalty` cannot be worked out is passed over, as the plan passes it.
+Where the model's `self` is zero the room settles nowhere, holding any reading takes the same, and
+the limits and penalty alone choose, nearest `input` among equals. Where nothing can hold the
+reading at all, the setpoint is what the control is holding out for: the limit the reading is
+drifting toward, or `input` moved inside the limits.
 
 **`predicted` is the reading the plan intends by the end of the cycle**: its own prediction, from
 where it takes the reading to be (`estimate`) and the level it commands. It means the same thing

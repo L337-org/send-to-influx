@@ -166,8 +166,7 @@ class ControlRecord(DataHandler):
             "reading cheapest to hold now, keeping the plan's limits as backoff moved them: the plan.penalty on "
             "it plus the plan.cost price times the least power that holds it, from the model with its bias. "
             "The target the plan works toward, as the rule is the PID's; predicted is where it expects to be "
-            "by the end of the cycle. Where the model has model_self zero no reading is cheapest to hold, "
-            "and it equals predicted.",
+            "by the end of the cycle.",
         },
         "predicted": {
             "kind": "gauge",

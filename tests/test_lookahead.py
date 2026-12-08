@@ -1174,8 +1174,8 @@ class TestTheReadingCheapestToHold:
         backoff."""
         seen = []
 
-        def recording(model, step, reading):
-            seen.append((model, step))
+        def recording(model, steps, reading):
+            seen.append((model, steps[0]))
             return 1.0
 
         monkeypatch.setattr(lookahead, "cheapest_hold", recording)
