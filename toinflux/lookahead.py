@@ -177,11 +177,12 @@ class Lookahead:
         horizon = plan.get("horizon_hours")
         self.horizon_seconds = None if horizon is None else _positive(horizon, "plan.horizon_hours") * 3600.0
         names = rule_names(document)
-        # The plan's own three slots. `output.max_level` is the controller's, parsed once there and
-        # worked out ahead here, so no rule slot is parsed twice.
+        # The plan's own slots, which `CONTROL_RULE_SLOTS` lists. `output.max_level` is the
+        # controller's, parsed once there and worked out ahead here, so no rule slot is parsed twice.
         self.lower = _rule(plan.get("lower"), names, "plan.lower")
         self.upper = _rule(plan.get("upper"), names, "plan.upper")
         self.cost = _rule(plan.get("cost"), names, "plan.cost")
+        self.penalty = _rule(plan.get("penalty"), names, "plan.penalty")
         controller = controller or Controller(document)
         self.max_level = controller.max_level_rule
         # What the window can deliver, for offering only the mixes it can: a mix is time-shared
@@ -537,7 +538,9 @@ class Lookahead:
 
         **A gate, cap or cost that reads the controlled reading is worked out at each reading the
         plan considers**, by the Step's ``allowed`` and ``pricing``, with that reading in place
-        of the input; anything else is worked out once for the step.
+        of the input; anything else is worked out once for the step. **The penalty always is**,
+        at the reading the plan predicts for the step's end, since pricing that reading is what
+        it is for.
 
         Args:
             start (float): unix seconds the step begins
@@ -580,7 +583,12 @@ class Lookahead:
         pricing = None
         if self.cost_reads_reading:
             pricing = _guarded(lambda reading: self.cost.evaluate(self._at(values, reading)), when)
-        made = functools.partial(Step, start, seconds, inputs, lower, upper, price, pricing=pricing, limits=limits)
+        penalty = None
+        if self.penalty is not None:
+            penalty = _guarded(lambda reading: self.penalty.evaluate(self._at(values, reading)), when)
+        made = functools.partial(
+            Step, start, seconds, inputs, lower, upper, price, pricing=pricing, penalty=penalty, limits=limits
+        )
         rungs = self._rungs(seconds <= self._cycle_seconds + _ROUNDING)
         if acting is False:
             if self.leaves_unchanged:
@@ -987,7 +995,7 @@ def inputs_read(document, model_inputs=None):
     read = set(model_inputs)
     plan = document.get(PLAN_KEY) or {}
     acting = section(document, "acting")
-    texts = [plan.get(key) for key in ("lower", "upper", "cost")] + [
+    texts = [plan.get(key) for key in ("lower", "upper", "cost", "penalty")] + [
         acting.get("when"),
         section(acting, "period").get("also_when"),
     ]

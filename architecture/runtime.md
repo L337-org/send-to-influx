@@ -546,6 +546,12 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   excursion is how far its end reading lies outside the limits, times its hours. No single
   weight between an excursion and a price suits every plant and tariff, and one small enough to
   let cost matter is large enough for some price to buy an excursion.
+- **A penalty is part of the cost, not a weight on excursion** (`Step.penalty`, `plan.penalty`):
+  the author's own rule prices the reading at each step's end, so the exchange rate between a
+  state and its price is written by the author and never invented by the planner. Limits are still
+  kept first. Added because a limit kept at any cost bought hours of full power to shave a small,
+  distant miss; **rejected: a single symmetric `shortfall_cost`**, which could not say a floor
+  matters more than a ceiling, or only at some hours.
 - **Where the limits can be kept, the cost still to come is exact** (`_CostToGo`): the model's
   slope depends on no output or input, so it is `slope * reading` plus a piecewise constant over
   intervals, cut to the readings reachable at each boundary (`_reach()`, else thousands of
@@ -559,7 +565,10 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
   by the long-minimum devices' states and locks, not the rung, which multiplied the states past
   the planning allowance.
 - **The grid remains for what is not piecewise constant** (`_grid_plan()`): a reading the limits
-  cannot be kept from, and a cost that reads the reading.
+  cannot be kept from, a cost that reads the reading, and a penalty. It scores the horizon's end
+  at zero, so it has no `_terminal()` and its last steps can sag. Each option's effect on each
+  step is worked out once as `slope * reading + offset` (`_Affine`), since every option is scored
+  from every grid reading and the model is affine in it.
 - **The options are whatever the caller offers**; the planner knows no ladder.
 - **A step's options and price may depend on the reading at its start** (`Step.allowed`,
   `Step.pricing`), for a gate, cap or cost that reads the controlled reading. The exact limit
@@ -646,7 +655,7 @@ Builds the `Step` list `make_plan()` plans over from a control document, this cy
 and the stored forecasts, and records where each future value came from. `ControlProcess` builds
 one `Lookahead` per process from the document, reads with `stored_forecasts()` each cycle, and
 plans with `outlook()`, passing the controlled reading it has already evaluated. The lookahead
-parses only the plan's own three rule slots, which
+parses only the plan's own rule slots, which
 `test_the_rule_slot_table_describes_every_slot_the_runtime_parses` counts.
 
 - **Three sources for an input at a future step, and no others.** A collected forecast of the
@@ -667,7 +676,7 @@ parses only the plan's own three rule slots, which
   moment and its neighbour, times the span), because its own points are written that far apart.
 - **Only inputs the plan reads are asked for future values** (`inputs_read()`, shared with
   validation): the model's input terms, and every input read by `plan.lower`, `plan.upper`,
-  `plan.cost`, `acting.when`, `acting.period.also_when` and `output.max_level` - less the input
+  `plan.cost`, `plan.penalty`, `acting.when`, `acting.period.also_when` and `output.max_level` - less the input
   `controls` names, which the plan predicts rather than reads. An input nothing there reads neither
   shortens the horizon nor needs a fallback. Which names a rule reads is asked of the parser, by
   `plant_model.rule_reads()`, shared with the fit.
@@ -815,8 +824,8 @@ to. This is what must not change and why.
   `rule_setpoint` out and is said once, rather than failing a cycle the plan decides.
 - **The setpoint recorded on a planned cycle is the reading the plan intends by the end of the
   cycle** (`Plan.next_reading`), with `shortfall` (`Plan.excursion`), `shortfall_in`
-  (from `Plan.shortfall_at`, as a lead because InfluxQL cannot subtract `time`) and `plan_cost`
-  beside it, and a log line when an expected shortfall
+  (from `Plan.shortfall_at`, as a lead because InfluxQL cannot subtract `time`), `plan_cost` and,
+  with a penalty, `plan_penalty` (`Plan.penalty`) beside it, and a log line when an expected shortfall
   starts or stops (`ControlProcess._note_shortfall()`). Safe now because nothing chases it: 7.0
   recorded the same figure and let the PID hold the reading there (above). **Rejected: the plan's
   target** (7.1), the reading furthest the way of the drift that gave up nothing. It meant a

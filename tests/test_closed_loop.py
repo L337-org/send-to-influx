@@ -497,6 +497,66 @@ class TestAColdNight:
         assert bill(priced.load) < bill(flat.load)
 
 
+def closing_with_the_night(plant):
+    """Return the plant with its active period ending as the night does, and a horizon reaching
+    six hours past it, so every plan sees hours ahead in which the heaters must be off.
+
+    Args:
+        plant (Plant): the plant
+
+    Returns:
+        Plant: a copy, changed
+    """
+    plant = dataclasses.replace(plant, document=copy.deepcopy(plant.document))
+    hours, minutes = divmod(NIGHT_ENDS, 60)
+    plant.document["acting"]["period"]["to"] = f"{hours:02d}:{minutes:02d}"
+    plant.document["plan"]["horizon_hours"] = NIGHT_HOURS + 6
+    return plant
+
+
+class TestAPenaltyWhereTheWindowCloses:
+    """A floor written for all day, where the heaters must be off after the night: as a limit it
+    is kept at any cost, so the plan runs both heaters flat out all night to shave a miss it
+    cannot prevent; as a penalty it is weighed against what heating costs."""
+
+    @staticmethod
+    def every_cycle_planned(influx):
+        """Assert the plan decided every cycle, so the PID, which aims at the same floor, did not."""
+        cycles = [
+            line
+            for body in influx.writes
+            for line in (body.decode() if isinstance(body, bytes) else body).splitlines()
+            if line.startswith("control,")
+        ]
+        assert cycles and all("planned=true" in line for line in cycles)
+
+    def test_a_penalty_holds_the_room_near_its_floor_where_a_limit_runs_flat_out(self, night, influx):
+        limit = closing_with_the_night(room())
+        limit.document["plan"]["lower"] = "floor"
+        kept = night(limit, 9.0)
+        assert kept.load and all(load == 2 for load in kept.load), "the all-day limit should run flat out"
+        priced = closing_with_the_night(room())
+        del priced.document["plan"]["lower"]
+        priced.document["plan"]["penalty"] = "max(floor - inside, 0) * 1"
+        influx.writes.clear()
+        result = night(priced, 9.0)
+        self.every_cycle_planned(influx)
+        assert_no_switch_too_soon(priced, result)
+        assert min(result.readings) > priced.bound - 0.2
+        assert sum(result.on_hours.values()) < 0.75 * sum(kept.on_hours.values())
+
+    def test_a_penalty_worth_less_than_the_heat_buys_none(self, night, influx):
+        """Heat lifting the room a degree-hour costs about 0.48 here; a penalty of 0.3 a
+        degree-hour is not worth it, so nothing runs and the room falls below the floor."""
+        priced = closing_with_the_night(room())
+        del priced.document["plan"]["lower"]
+        priced.document["plan"]["penalty"] = "max(floor - inside, 0) * 0.3"
+        result = night(priced, 9.0)
+        self.every_cycle_planned(influx)
+        assert result.on_hours == {"far": 0.0, "near": 0.0}
+        assert min(result.readings) < priced.bound
+
+
 class TestARestartPartWayThrough:
     def test_the_night_carries_on_with_what_the_control_had_learned(self, night):
         """A restart half way through, as an edit or an upgrade would make: the new process

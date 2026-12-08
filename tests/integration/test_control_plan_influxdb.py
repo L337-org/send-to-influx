@@ -54,19 +54,20 @@ def installation(tmp_path, influx_server, influx_database):
     yield built
 
 
-def _outlook(reading, price):
+def _outlook(reading, price, penalty=None):
     """Return a four-step plan from a reading, each step at one price, on quarter-hour boundaries.
 
     Args:
         reading (float): the reading planned from
         price (float): every step's price
+        penalty (callable or None): every step's penalty on the reading, or none
 
     Returns:
         Outlook: the plan, with an input `outside` read ahead from a forecast
     """
     model = PlantModel(constant=0.0, self_rate=-1.0, devices={"heater": 10.0}, inputs={})
     options = (Option(0, {"heater": 0.0}, 0.0), Option(1, {"heater": 1.0}, 2.0))
-    steps = [Step(FIRST + index * 900.0, 900.0, {}, 5.0, None, price, options) for index in range(4)]
+    steps = [Step(FIRST + index * 900.0, 900.0, {}, 5.0, None, price, options, penalty=penalty) for index in range(4)]
     plan = make_plan(model, reading, steps)
     sources = tuple({"outside": "forecast 3h"} for _ in steps)
     values = tuple({"outside": 4.0} for _ in steps)
@@ -91,6 +92,26 @@ def test_a_later_plan_overwrites_the_earlier_one_at_the_same_times(installation,
     assert {row["from_outside"] for row in rows} == {"forecast 3h"}
     assert all(row["control"] == "conservatory" for row in rows)
     assert live == [] or all(not series.values for series in live)
+
+
+def test_a_penalised_plan_writes_the_penalty_at_each_step_and_the_read_tools_describe_it(installation, influx_database):
+    record = ControlRecord(installation.settings_file, instance="conservatory")
+    try:
+        outlook = _outlook(4.0, 10.0, penalty=lambda reading: max(8.0 - reading, 0.0) * 3.0)
+        record.write_plan(outlook, ["outside"])
+    finally:
+        record.session.close()
+
+    settings = load_settings(installation.settings_file)
+    with requests.Session() as session:
+        (series,) = run_query(session, settings["influx"], influx_database, "SELECT * FROM control_plan")
+    rows = [dict(zip(series.columns, row)) for row in series.values]
+    expected = [max(8.0 - planned.reading, 0.0) * 3.0 for planned in outlook.plan.steps[:-1]]
+    assert [row["penalty"] for row in rows] == pytest.approx(expected)
+
+    listed = _call(installation.settings_file, "list_fields", source="controls_plan", detail=True)
+    fields = {entry["field"]: entry for entry in listed["fields"]}
+    assert "plan.penalty" in fields["penalty"]["description"]
 
 
 def _call(settings_file, tool, **arguments):

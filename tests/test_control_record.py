@@ -122,6 +122,7 @@ class TestAPoint:
             "shortfall": 0.4,
             "shortfall_in": 3600.0,
             "plan_cost": 2.5,
+            "plan_penalty": 1.5,
         }
         record.write(ACTIVE, TERMS, delivered=750.0, timestamp=1700000000, plan=plan)
         _series, fields, _stamp = _written(influx)[0].rsplit(" ", 2)

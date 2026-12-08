@@ -31,7 +31,16 @@ pytestmark = pytest.mark.integration
 TUNING_FIELDS = ["input", "setpoint", "demand", "p", "i", "d", "delivered", "state"]
 
 #: What a cycle a plan decided writes in place of the PID's terms.
-PLAN_FIELDS = ["planned", "model_bias", "planning_share", "rule_setpoint", "shortfall", "shortfall_in", "plan_cost"]
+PLAN_FIELDS = [
+    "planned",
+    "model_bias",
+    "planning_share",
+    "rule_setpoint",
+    "shortfall",
+    "shortfall_in",
+    "plan_cost",
+    "plan_penalty",
+]
 
 
 @pytest.fixture
@@ -73,6 +82,7 @@ def recorded(tmp_path, influx_server, influx_database):
                 "shortfall": 0.5,
                 "shortfall_in": 1800.0,
                 "plan_cost": 12.5,
+                "plan_penalty": 3.0,
             }
             record.write(ACTIVE, planned, delivered=750.0, timestamp=now - 90, plan=plan)
             record.write(FAIL_SAFE, timestamp=now - 60)

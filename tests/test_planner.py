@@ -456,6 +456,108 @@ class TestOptionsThatDependOnTheReading:
         assert holding >= 10
 
 
+def penalised(horizon, penalty):
+    """Return a horizon with a penalty on the reading at every step's end."""
+    return [dataclasses.replace(step, penalty=penalty) for step in horizon]
+
+
+def below(floor, per_hour):
+    """Return a penalty of ``per_hour`` for each degree below ``floor``."""
+    return lambda reading: max(floor - reading, 0.0) * per_hour
+
+
+def best_total(model, reading, horizon):
+    """Return the least cost plus penalty over every sequence of options, keeping the limits first.
+
+    Args:
+        model (PlantModel): the plant
+        reading (float): the reading now
+        horizon (list): the Steps
+
+    Returns:
+        tuple: (excursion, cost plus penalty) of the best
+    """
+    best = None
+    for sequence in itertools.product(*(step.options for step in horizon)):
+        current, excursion, total = reading, 0.0, 0.0
+        for step, option in zip(horizon, sequence):
+            total += step.price_at(current) * option.power * step.seconds / 3600.0
+            current = model.step(current, option.outputs, step.inputs, step.seconds)
+            total += step.penalty_over(current)
+            lower = -math.inf if step.lower is None else step.lower
+            excursion += max(0.0, lower - current) * step.seconds / 3600.0
+        if best is None or excursion < best[0] - 1e-9 or (abs(excursion - best[0]) <= 1e-9 and total < best[1]):
+            best = (excursion, total)
+    return best
+
+
+class TestAPenaltyOnTheReading:
+    """``plan.penalty``: a price per hour on the reading itself, weighed against what heating
+    costs, where a limit is kept at any cost."""
+
+    def test_a_small_penalty_is_not_worth_heating_for_and_a_large_one_is(self):
+        """The room is at 6 and settles towards 0 with the heater off. A floor of 5 as a limit
+        is kept whatever it costs; as a penalty it is kept only where missing it costs more than
+        the heating would."""
+        cheap_miss = make_plan(heater(), 6.0, penalised(steps(16, 50.0), below(5.0, 1.0)))
+        assert not any(runs(cheap_miss)), "a miss costing 1 an hour a degree is not worth power at 50"
+        assert cheap_miss.penalty > 0.0
+        dear_miss = make_plan(heater(), 6.0, penalised(steps(16, 50.0), below(5.0, 1000.0)))
+        assert any(runs(dear_miss))
+        assert min(planned.reading for planned in dear_miss.steps) > 4.5
+
+    def test_it_heats_where_power_is_cheap_rather_than_where_it_is_dear(self):
+        """Dear for the first two hours, cheap for the last two: the same penalty buys heat late."""
+        prices = lambda index: 100.0 if index < 8 else 1.0  # noqa: E731
+        plan = make_plan(heater(), 5.0, penalised(steps(16, prices), below(5.0, 40.0)))
+        on = runs(plan)
+        assert sum(on[8:]) > sum(on[:8])
+
+    def test_a_limit_is_still_kept_first(self):
+        """A penalty that prices warmth works against the floor; the floor wins."""
+        horizon = penalised(steps(16, 1.0, lower=5.0), lambda reading: 1000.0 * reading)
+        plan = make_plan(heater(), 6.0, horizon)
+        assert plan.excursion == pytest.approx(0.0, abs=1e-6)
+
+    def test_the_plan_says_what_it_expects_the_penalty_to_come_to(self):
+        plan = make_plan(heater(), 6.0, penalised(steps(8, 50.0), below(5.0, 2.0)))
+        expected = sum(max(5.0 - planned.reading, 0.0) * 2.0 * 0.25 for planned in plan.steps)
+        assert plan.penalty == pytest.approx(expected)
+        assert [planned.penalty for planned in plan.steps] == pytest.approx(
+            [max(5.0 - planned.reading, 0.0) * 2.0 * 0.25 for planned in plan.steps]
+        )
+        assert plan.cost == pytest.approx(sum(planned.cost for planned in plan.steps)), "the penalty is apart"
+
+    def test_without_a_penalty_there_is_none(self):
+        assert make_plan(heater(), 6.0, steps(8, 1.0, lower=5.0)).penalty == 0.0
+
+    @pytest.mark.parametrize("seed", [1, 2, 3, 4])
+    def test_against_every_possible_plan(self, seed):
+        """Random heaters, floors, rates and prices, on horizons short enough to search: the plan
+        costs no more, penalty included, than the best by more than the grid's blur."""
+        rng = random.Random(seed)
+        for _ in range(15):
+            model = PlantModel(
+                constant=0.0,
+                self_rate=-rng.uniform(0.1, 0.5),
+                devices={"unit": rng.uniform(1.0, 4.0)},
+                inputs={},
+            )
+            floor, rate = rng.uniform(3.0, 6.0), rng.choice([1.0, 10.0, 100.0])
+            prices = [rng.choice([1.0, 5.0, 20.0]) for _ in range(6)]
+            horizon = penalised(steps(6, lambda index: prices[index]), below(floor, rate))  # noqa: B023
+            reading = floor + rng.uniform(-1.0, 1.5)
+            plan = make_plan(model, reading, horizon)
+            _, best = best_total(model, reading, horizon)
+            # One step's dearest heating, the grid's resolution in cost.
+            blur = max(prices) * 0.25
+            assert plan.cost + plan.penalty <= best + blur
+
+    def test_a_penalty_that_is_not_a_number(self):
+        with pytest.raises(PlanningError, match="penalty .* not a finite number"):
+            make_plan(heater(), 6.0, penalised(steps(4, 1.0), lambda reading: math.nan))
+
+
 class TestStepsThatHoldTheLastChoice:
     """Where the control may not act and leaves its devices as they are, the last step it acts
     in chooses for the whole stretch after it, knowing it will be held."""

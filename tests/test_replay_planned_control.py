@@ -182,6 +182,15 @@ def test_plans_shows_what_was_recorded_beside_what_the_replay_decides(tmp_path, 
     assert "recorded: level 0 intends 18.00 shortfall - in - cost - |" in lines[3]
 
 
+def test_plans_shows_the_penalty_only_for_a_plan_that_has_one(tmp_path, capsys):
+    plant = small_room(floor=18.0)
+    plant.document["plan"]["penalty"] = f"max(18 - {plant.document['controls']}, 0) * 5"
+    rows = [{"time": START_SECONDS, "planned": True, "input": 17.0, "estimate": 17.0, "plan_penalty": 1.5}]
+    replay.main(["plans", _document_file(tmp_path, plant), _records_file(tmp_path, rows), "--input", "outside=5"])
+    line = capsys.readouterr().out.strip().splitlines()[0]
+    assert re.search(r"cost - penalty 2 \| replayed: .* cost \d+ penalty \d+  \(estimate", line)
+
+
 def test_plans_at_a_time_lists_every_step(tmp_path, capsys):
     plant = small_room(floor=18.0)
     rows = [{"time": START_SECONDS, "planned": True, "input": 17.0, "estimate": 17.0, "delivered": 1.0}]

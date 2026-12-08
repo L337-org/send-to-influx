@@ -113,7 +113,7 @@ STAGE_KEYS = frozenset({"level", "set"})
 ACTING_KEYS = frozenset({"period", "when", "safe_state"})
 ACTIVE_PERIOD_KEYS = frozenset({"from", "to", "end_state", "also_when"})
 MODEL_KEYS = frozenset({"constant", "self", "noise", "devices", "inputs"})
-PLAN_KEYS = frozenset({"step_minutes", "horizon_hours", "lower", "upper", "cost", "bias_hours"})
+PLAN_KEYS = frozenset({"step_minutes", "horizon_hours", "lower", "upper", "cost", "penalty", "bias_hours"})
 
 #: The key naming the reading a control holds: a rule, usually one input's name. Top-level
 #: because both controllers work on it - the PID steers it and the plan predicts it.
@@ -233,12 +233,15 @@ CONTROL_KEY_HELP = {
         "model_device_<device> and model_input_<input>"
     ),
     "plan": (
-        "{lower, upper, cost, step_minutes, horizon_hours, bias_hours}: drive the devices from a plan made "
+        "{lower, upper, cost, penalty, step_minutes, horizon_hours, bias_hours}: drive the devices from a plan made "
         "ahead from the model and stored forecasts; each cycle commands the plan's first step, "
         "and the pid section runs only on a cycle no plan can be made. lower and upper are rules on the "
         "reading, held at every step where the plant can; write them with the clock for the hours they "
         "matter. cost is a rule pricing a unit of power for an hour at each step; without one the plan "
-        "draws least. "
+        "draws least. penalty is a rule giving a cost per hour, in cost's units, for the reading the plan "
+        f"predicts at each step's end, whatever the devices draw: it reads the input {CONTROLLED_KEY} names, "
+        "and lets a plan weigh being away from where the reading should be against what it costs to stay "
+        "there, where a limit is kept at any cost. A plan needs lower, upper or penalty. "
         f"step_minutes is {DEFAULT_PLAN_STEP_MINUTES} where absent and no shorter than output.cycle_seconds. "
         "bias_hours is how quickly the plan corrects a model that is consistently off, the model's own "
         "time constant where absent. Every input the plan "
@@ -283,6 +286,7 @@ _SETPOINT_REFUSED = {
     "plan.lower": "it is worked out at future steps, where the setpoint is what the plan decides",
     "plan.upper": "it is worked out at future steps, where the setpoint is what the plan decides",
     "plan.cost": "it is worked out at future steps, where the setpoint is what the plan decides",
+    "plan.penalty": "it is worked out at future steps, where the setpoint is what the plan decides",
 }
 
 #: Every slot in a control document holding a rule expression: where it lives, the name to call
@@ -305,6 +309,7 @@ CONTROL_RULE_SLOTS = (
     (("plan", "lower"), "plan.lower", True, False),
     (("plan", "upper"), "plan.upper", True, False),
     (("plan", "cost"), "plan.cost", True, False),
+    (("plan", "penalty"), "plan.penalty", True, False),
 )
 
 
@@ -1600,7 +1605,7 @@ def _check_plan(document, devices, errors) -> None:
     """Check the plan section, and what having one asks of the rest of the document.
 
     A plan needs each device's draw to cost a step, and something to plan towards: a limit on
-    the reading. It plans in steps no shorter than a cycle, because the setpoint it sets is
+    the reading, or a penalty pricing it. It plans in steps no shorter than a cycle, because the setpoint it sets is
     followed for a cycle at a time. Where the devices are left unchanged while the control may
     not act, it needs to know in advance which steps those are.
 
@@ -1619,11 +1624,14 @@ def _check_plan(document, devices, errors) -> None:
     for field in ("step_minutes", "horizon_hours", "bias_hours"):
         if field in plan and not (_is_number(plan[field]) and 0 < plan[field] < math.inf):
             errors.append(f"plan.{field}: must be a positive number, got {plan[field]!r}")
-    for field in ("lower", "upper", "cost"):
+    for field in ("lower", "upper", "cost", "penalty"):
         if field in plan and not isinstance(plan[field], str):
             errors.append(f"plan.{field}: must be a rule expression")
-    if "lower" not in plan and "upper" not in plan:
-        errors.append("plan: needs lower, upper or both - a limit on the reading is what a plan keeps")
+    if not any(key in plan for key in ("lower", "upper", "penalty")):
+        errors.append(
+            "plan: needs lower, upper or penalty - a limit on the reading, or a price on it, is what a plan "
+            "plans towards"
+        )
     _check_plan_step(document, plan, errors)
     _check_plan_knows_what_is_held(document, errors)
     _check_no_model_term_for_the_reading(document, errors)
@@ -2039,6 +2047,7 @@ def _check_rules_on_the_reading(document, plan, errors) -> None:
     cap = section(document, "output").get("max_level")
     ahead = [
         ("plan.cost", plan.get("cost")),
+        ("plan.penalty", plan.get("penalty")),
         ("acting.when", acting.get("when")),
         ("acting.period.also_when", period.get("also_when")),
         ("output.max_level", cap),
@@ -2741,6 +2750,9 @@ def _warn_about_the_plan(document, warnings) -> None:
     with the clock for the hours it matters, the same limit plans what was meant. Judged
     narrowly: an active period with nothing to widen it, and limits that read no clock input.
 
+    **A penalty that does not read the reading** prices every plan the same at each step, so it
+    changes nothing a plan chooses.
+
     Args:
         document (dict): the control document
         warnings (list): appended to with anything worth saying
@@ -2754,6 +2766,22 @@ def _warn_about_the_plan(document, warnings) -> None:
             "plan: there is no model, so the control runs on its pid section until one is fitted "
             "(fit_control_model) and saved as the model section"
         )
+    penalty = plan.get("penalty")
+    if isinstance(penalty, str):
+        from toinflux.lookahead import controlled_input
+
+        controlled = controlled_input(document)
+        if controlled is None:
+            warnings.append(
+                f"plan.penalty: {CONTROLLED_KEY} combines several inputs, so the plan has no single input to "
+                f"price and the penalty changes nothing it chooses. Have {CONTROLLED_KEY} name a single input, "
+                f"or remove the penalty"
+            )
+        elif not _reads_any(penalty, rule_names(document), (controlled,)):
+            warnings.append(
+                f"plan.penalty: does not read {controlled!r}, the input {CONTROLLED_KEY} names, so it is the "
+                f"same for every plan and changes nothing the plan chooses; write it on that input"
+            )
     period = section(document, "acting").get("period")
     if not isinstance(period, dict) or "also_when" in period:
         return

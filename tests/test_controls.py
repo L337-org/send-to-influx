@@ -1975,7 +1975,7 @@ class TestThePlanSection:
     def test_a_plan_with_no_limit_is_refused(self):
         document = a_planning_control()
         del document["plan"]["lower"]
-        assert any("needs lower, upper or both" in error for error in validate_control_structure("c", document))
+        assert any("needs lower, upper or penalty" in error for error in validate_control_structure("c", document))
 
     @pytest.mark.parametrize("key", ["step_minutes", "horizon_hours", "bias_hours"])
     def test_a_step_horizon_or_bias_time_that_is_not_a_positive_number(self, key):
@@ -2107,6 +2107,42 @@ class TestRulesOnTheReading:
         document["acting"]["when"] = "inside < 25"
         errors = validate_control_rules(document)
         assert any(error.startswith("acting.when: reads 'inside', which controls combines") for error in errors)
+
+
+class TestAPenalty:
+    def test_a_plan_with_only_a_penalty_is_accepted_and_warns_of_nothing(self):
+        document = a_planning_control(penalty="max(dew + 3 - inside, 0) * 20")
+        del document["plan"]["lower"]
+        assert _plan_errors(validate_control("conservatory", document)) == []
+        assert not any("penalty" in warning for warning in control_warnings(document, {}))
+
+    def test_a_penalty_that_is_not_a_rule(self):
+        document = a_planning_control(penalty=5)
+        assert "plan.penalty: must be a rule expression" in validate_control_structure("c", document)
+
+    def test_a_penalty_that_does_not_parse(self):
+        document = a_planning_control(penalty="max(inside")
+        assert any(error.startswith("plan.penalty:") for error in validate_control_rules(document))
+
+    def test_a_penalty_may_not_read_the_setpoint(self):
+        document = a_planning_control(penalty="max(setpoint - inside, 0)")
+        assert any(
+            error.startswith("plan.penalty:") and "setpoint" in error for error in validate_control_rules(document)
+        )
+
+    def test_a_penalty_that_does_not_read_the_reading_warns_that_it_changes_nothing(self):
+        document = a_planning_control(penalty="dew * 2")
+        warnings = [warning for warning in control_warnings(document, {}) if warning.startswith("plan.penalty:")]
+        assert len(warnings) == 1 and "changes nothing" in warnings[0]
+
+    def test_where_controls_combines_inputs_a_penalty_may_not_read_one(self):
+        document = a_planning_control(penalty="max(10 - inside, 0)")
+        document["inputs"]["inside_two"] = {"source": "hue", "field": "temperature_two", "instance": "bridge1"}
+        document["controls"] = "(inside + inside_two) / 2"
+        errors = validate_control_rules(document)
+        assert any(error.startswith("plan.penalty: reads 'inside', which controls combines") for error in errors)
+        warnings = [warning for warning in control_warnings(document, {}) if warning.startswith("plan.penalty:")]
+        assert len(warnings) == 1 and "name a single input" in warnings[0]
 
 
 class TestPower:
