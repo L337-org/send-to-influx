@@ -82,7 +82,7 @@ controller. The worked examples below are all written this way.
 | **The plant model** | | |
 | `model` | no | {constant, self, noise, devices, inputs}: how the reading responds to the devices and inputs, as `fit_control_model` returns it; a plan needs it - see [The model](#the-model) |
 | **The plan** | | |
-| `plan` | no | {lower, upper, cost, step_minutes, horizon_hours, bias_hours}: drive the devices from a plan made ahead from the model and stored forecasts - see [Planning ahead](#planning-ahead) |
+| `plan` | no | {lower, upper, cost, penalty, step_minutes, horizon_hours, bias_hours}: drive the devices from a plan made ahead from the model and stored forecasts - see [Planning ahead](#planning-ahead) |
 | **The PID** | | |
 | `pid` | yes | setpoint rule, the kp, ki and kd gains, and an optional `starting_output`: drives the devices where there is no plan, and on any cycle a plan cannot be made |
 
@@ -1631,6 +1631,11 @@ time-shared within each cycle and is never what the devices are left at. The pla
 where it knows in advance which steps those are, so `leave_unchanged` with a gate that reads the
 input `controls` names is refused; a gate on the clock or a forecast is fine.
 
+**It needs a model.** The plan steps the document's `model` section - `constant`, `self`,
+`devices`, `inputs` and, where the fit gives one, `noise` - so fit one with `fit_control_model`
+first and save the `model` it returns. Until then the control runs on its
+PID, and saving it warns (`--check-config`, and the `warnings` in `save_control`'s result).
+
 ### Pricing the reading
 
 **A limit is kept at any cost; a `penalty` is weighed against cost.** Where the plant can keep
@@ -1648,7 +1653,8 @@ plan:
 
 With 2.2 kW of heaters, an hour at full power at the dearer rate costs about 80p, so this plan runs
 them then only where that saves more than four degree-hours below the dew point plus its margin,
-and heats more freely in the cheap window. The exchange rate is yours to write: nothing in the plan invents one.
+and heats more freely in the cheap window. The exchange rate is yours to write: nothing in the
+plan invents one.
 
 * **It must read the input `controls` names**; one that does not is the same for every plan and
   changes nothing, and saving warns.
@@ -1658,11 +1664,6 @@ and heats more freely in the cheap window. The exchange rate is yours to write: 
   crossing it is never worth any price, and let the penalty price the rest.
 * **It is recorded**: `plan_penalty` on each planned cycle, what the plan expects the penalty to
   come to over its horizon beside `plan_cost`, and `penalty` on each step of `control_plan`.
-
-**It needs a model.** The plan steps the document's `model` section - `constant`, `self`,
-`devices`, `inputs` and, where the fit gives one, `noise` - so fit one with `fit_control_model`
-first and save the `model` it returns. Until then the control runs on its
-PID, and saving it warns (`--check-config`, and the `warnings` in `save_control`'s result).
 
 ### How a plan drives the devices
 
@@ -1684,7 +1685,8 @@ now rules out switching back for the next ten minutes. `output.max_level` is hon
 step.
 
 **The reading the plan ends at counts**, at what it would cost to put back, so a plan does not
-let the reading sag over its last steps for the next plan to pay for.
+let the reading sag over its last steps for the next plan to pay for - except where the plan is
+worked out approximately, as one with a `penalty` always is (see the accepted limitations below).
 
 **The setpoint recorded on a planned cycle is the reading the plan intends by the end of the
 cycle**: its own prediction, from where it takes the reading to be (`estimate`) and the level it

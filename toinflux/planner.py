@@ -725,12 +725,13 @@ def _envelope(model, reading, steps):
 
 
 def _grid_plan(model, reading, steps, bounds, points, deadline, clock):
-    """Return the plan made on a grid of readings: where the limits cannot be kept, or a cost reads the reading.
+    """Return the plan made on a grid of readings: unkeepable limits, a cost on the reading, or a penalty.
 
     The planner before the exact cost still to come, kept for the cases that cannot use it:
     a plan that cannot keep the limits from the reading now scores how far outside them it goes,
-    which is not a piecewise constant, and neither is a cost or a penalty that reads the reading. Neither
-    knows the devices' minimums beyond the first step's options.
+    which is not a piecewise constant, and neither is a cost or a penalty that reads the reading.
+    It knows the devices' minimums only for the first step's options, and values the horizon's
+    end at nothing.
 
     Raises rather than returning an empty or partial plan: a plan cut short scores its last
     steps as though nothing followed them, so it is not a cheaper version of the full one but
@@ -767,7 +768,8 @@ def _grid_plan(model, reading, steps, bounds, points, deadline, clock):
         for position in range(here.count):
             best = _choose(affine, here.reading(position), steps[first : last + 1], grids[last + 1], keepable[last + 1])
             here.excursion[position], here.cost[position] = best.excursion, best.cost
-    # Forward: from the actual reading, stepping the model exactly.
+    # Forward: from the actual reading, through the same affine maps the scores used, which agree
+    # with stepping the model to rounding.
     planned, current = [], reading
     for first, last in blocks:
         best = _choose(affine, current, steps[first : last + 1], grids[last + 1], keepable[last + 1])
@@ -866,9 +868,9 @@ class _Choice:
 class _Affine:
     """Each option's dwells over each step as ``slope * reading + offset``, worked out once.
 
-    The grid scores every option from every grid reading, so stepping the model afresh each
-    time repeated the same arithmetic tens of thousands of times a plan. The model is affine in
-    the reading, so this is the same prediction, to rounding, as :func:`_advance`.
+    The grid scores every option from every grid reading, and the model is affine in the
+    reading, so each option's effect on a step is worked out once and applied to each reading:
+    the same prediction, to rounding, as :func:`_advance`.
     """
 
     def __init__(self, model):

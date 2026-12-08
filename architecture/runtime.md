@@ -567,8 +567,8 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
 - **The grid remains for what is not piecewise constant** (`_grid_plan()`): a reading the limits
   cannot be kept from, a cost that reads the reading, and a penalty. It scores the horizon's end
   at zero, so it has no `_terminal()` and its last steps can sag. Each option's effect on each
-  step is worked out once as `slope * reading + offset` (`_Affine`), since stepping the model for
-  every grid reading made an eight-hour plan several times slower for the same answer.
+  step is worked out once as `slope * reading + offset` (`_Affine`), since every option is scored
+  from every grid reading and the model is affine in it.
 - **The options are whatever the caller offers**; the planner knows no ladder.
 - **A step's options and price may depend on the reading at its start** (`Step.allowed`,
   `Step.pricing`), for a gate, cap or cost that reads the controlled reading. The exact limit
@@ -655,7 +655,7 @@ Builds the `Step` list `make_plan()` plans over from a control document, this cy
 and the stored forecasts, and records where each future value came from. `ControlProcess` builds
 one `Lookahead` per process from the document, reads with `stored_forecasts()` each cycle, and
 plans with `outlook()`, passing the controlled reading it has already evaluated. The lookahead
-parses only the plan's own three rule slots, which
+parses only the plan's own rule slots, which
 `test_the_rule_slot_table_describes_every_slot_the_runtime_parses` counts.
 
 - **Three sources for an input at a future step, and no others.** A collected forecast of the

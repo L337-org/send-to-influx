@@ -2141,7 +2141,8 @@ class TestAPenalty:
         document["controls"] = "(inside + inside_two) / 2"
         errors = validate_control_rules(document)
         assert any(error.startswith("plan.penalty: reads 'inside', which controls combines") for error in errors)
-        assert any(warning.startswith("plan.penalty:") for warning in control_warnings(document, {}))
+        warnings = [warning for warning in control_warnings(document, {}) if warning.startswith("plan.penalty:")]
+        assert len(warnings) == 1 and "name a single input" in warnings[0]
 
 
 class TestPower:

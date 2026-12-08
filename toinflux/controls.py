@@ -2771,10 +2771,16 @@ def _warn_about_the_plan(document, warnings) -> None:
         from toinflux.lookahead import controlled_input
 
         controlled = controlled_input(document)
-        if controlled is None or not _reads_any(penalty, rule_names(document), (controlled,)):
+        if controlled is None:
             warnings.append(
-                f"plan.penalty: does not read the input {CONTROLLED_KEY} names, so it is the same for every "
-                f"plan and changes nothing the plan chooses; write it on that input"
+                f"plan.penalty: {CONTROLLED_KEY} combines several inputs, so the plan has no single input to "
+                f"price and the penalty changes nothing it chooses. Have {CONTROLLED_KEY} name a single input, "
+                f"or remove the penalty"
+            )
+        elif not _reads_any(penalty, rule_names(document), (controlled,)):
+            warnings.append(
+                f"plan.penalty: does not read {controlled!r}, the input {CONTROLLED_KEY} names, so it is the "
+                f"same for every plan and changes nothing the plan chooses; write it on that input"
             )
     period = section(document, "acting").get("period")
     if not isinstance(period, dict) or "also_when" in period:

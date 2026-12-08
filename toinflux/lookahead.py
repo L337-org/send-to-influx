@@ -177,8 +177,8 @@ class Lookahead:
         horizon = plan.get("horizon_hours")
         self.horizon_seconds = None if horizon is None else _positive(horizon, "plan.horizon_hours") * 3600.0
         names = rule_names(document)
-        # The plan's own four slots. `output.max_level` is the controller's, parsed once there and
-        # worked out ahead here, so no rule slot is parsed twice.
+        # The plan's own slots, which `CONTROL_RULE_SLOTS` lists. `output.max_level` is the
+        # controller's, parsed once there and worked out ahead here, so no rule slot is parsed twice.
         self.lower = _rule(plan.get("lower"), names, "plan.lower")
         self.upper = _rule(plan.get("upper"), names, "plan.upper")
         self.cost = _rule(plan.get("cost"), names, "plan.cost")
