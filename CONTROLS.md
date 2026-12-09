@@ -1698,8 +1698,9 @@ model, its bias and the step's inputs. Readings inside the limits (moved in by `
 first; of readings that cost the same, the lowest for a heater (the highest for a cooler), so a
 room warm enough sits above its target rather than the target following the room. Readings out
 of the devices' reach are costed as if they could reach them. A gate or `max_level` does not move
-it, nor a device held by its minimum: they limit what the control may do now, not where it wants
-to be.
+a step's target, nor a device held by its minimum: they limit what the control may do now, not
+where it wants to be. They can only decide whether anything runs now, which is what chooses the
+targets below.
 
 **While the plan runs its devices, the setpoint is the most demanding target from now until it
 next starts them again**: heat bought now is for the steps it runs over and those it coasts
