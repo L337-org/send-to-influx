@@ -35,6 +35,7 @@ __author__ = "Gavin Lucas"
 __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
+import dataclasses
 import math
 import re
 from dataclasses import dataclass
@@ -857,6 +858,110 @@ class Rule:
                 produce a value
         """
         return float(self.root.evaluate(bindings))
+
+    def bind(self, bindings, free):
+        """Return this rule with every name but one fixed, to evaluate many times over that one.
+
+        **Each part that does not read ``free`` is worked out once, here**, and stands as its
+        value from then on, so a planner asking for a penalty at thousands of readings under
+        the same inputs walks only what the reading changes. A part that fails here is kept as
+        written, not reported: the rule may never reach it, as in the branch ``if`` does not
+        take, and where it does it fails then, as it would have unbound.
+
+        Args:
+            bindings (dict): identifier to number for every name the rule reads but ``free``
+            free (str): the name left to vary
+
+        Returns:
+            BoundRule: the rule, to evaluate at a value of ``free``
+        """
+        root = _fold(self.root, bindings, free)
+        others = _reads(root) - {free}
+        return BoundRule(self.source, root, free, dict(bindings) if others else None)
+
+
+@dataclass(frozen=True)
+class BoundRule:
+    """A rule with every name but one fixed, from :meth:`Rule.bind`.
+
+    Attributes:
+        source (str): the rule exactly as the operator wrote it, for messages
+        root (object): the expression tree, each part not reading ``free`` replaced by its value
+        free (str): the name left to vary
+        bindings (dict or None): the bindings it was bound with, where a part that failed to
+            fold still reads them; None where it reads ``free`` alone
+    """
+
+    source: str
+    root: object
+    free: str
+    bindings: object = None
+
+    def evaluate(self, value):
+        """Compute the rule's value with ``free`` at a value, as :meth:`Rule.evaluate` would.
+
+        Args:
+            value (float): the value of ``free``
+
+        Returns:
+            float: the rule's value
+
+        Raises:
+            RuleEvaluationError: the arithmetic could not produce a value, or a part that
+                failed to fold fails again
+        """
+        if self.bindings is None:
+            return float(self.root.evaluate({self.free: value}))
+        return float(self.root.evaluate({**self.bindings, self.free: value}))
+
+
+def _reads(node):
+    """Return every name an expression tree reads.
+
+    Args:
+        node (object): the tree
+
+    Returns:
+        set: the identifiers
+    """
+    if isinstance(node, _Name):
+        return {node.identifier}
+    if isinstance(node, _Number):
+        return set()
+    if isinstance(node, (_Unary, _Not)):
+        return _reads(node.operand)
+    if isinstance(node, (_Binary, _Logical)):
+        return _reads(node.left) | _reads(node.right)
+    return set().union(*(_reads(argument) for argument in node.arguments))
+
+
+def _fold(node, bindings, free):
+    """Return a tree with each part that does not read ``free`` replaced by its value.
+
+    A part whose evaluation fails is kept as it is, to fail where and if the rule reaches it.
+
+    Args:
+        node (object): the tree
+        bindings (dict): identifier to number
+        free (str): the name left to vary
+
+    Returns:
+        object: the folded tree, which evaluates as ``node`` does wherever ``free`` is bound
+    """
+    if free not in _reads(node):
+        try:
+            return _Number(node.evaluate(bindings))
+        except RuleEvaluationError:
+            return node
+    if isinstance(node, (_Unary, _Not)):
+        return dataclasses.replace(node, operand=_fold(node.operand, bindings, free))
+    if isinstance(node, (_Binary, _Logical)):
+        return dataclasses.replace(node, left=_fold(node.left, bindings, free), right=_fold(node.right, bindings, free))
+    if isinstance(node, _Call):
+        return dataclasses.replace(
+            node, arguments=tuple(_fold(argument, bindings, free) for argument in node.arguments)
+        )
+    return node
 
 
 def parse_rule(text, allowed_names=()):

@@ -619,3 +619,95 @@ class TestNanIsNotSwallowedByAComparison:
         should give it. It is the controller's finite check that refuses it later."""
         result = parse_rule("min(a, b)", ["a", "b"]).evaluate({"a": float("inf"), "b": 3.0})
         assert result == 3.0
+
+
+def _random_rule(chooser, depth=0):
+    """Return the text of a random rule over ``a``, ``b`` and ``divisor``, every construct the
+    language has, nested to at most four levels."""
+    if depth >= 4 or chooser.random() < 0.25:
+        return chooser.choice(["a", "b", "divisor", "0", "1", "2.5", "100"])
+    kind = chooser.randrange(8)
+    left, right = _random_rule(chooser, depth + 1), _random_rule(chooser, depth + 1)
+    if kind == 0:
+        return f"({left} {chooser.choice(['+', '-', '*', '/'])} {right})"
+    if kind == 1:
+        return f"({left} {chooser.choice(['<', '<=', '>', '>=', '==', '!='])} {right})"
+    if kind == 2:
+        return f"({left} {chooser.choice(['and', 'or'])} {right})"
+    if kind == 3:
+        return f"(not {left})"
+    if kind == 4:
+        return f"(-{left})"
+    if kind == 5:
+        return f"{chooser.choice(['min', 'max'])}({left}, {right})"
+    if kind == 6:
+        return f"if({left}, {right}, {_random_rule(chooser, depth + 1)})"
+    return chooser.choice([f"abs({left})", f"clamp({left}, {right}, {_random_rule(chooser, depth + 1)})"])
+
+
+def _outcome(function, *args):
+    """Return what a call gave, or the error it raised as its type and message."""
+    try:
+        value = function(*args)
+    except RuleEvaluationError as exc:
+        return ("error", str(exc))
+    return ("nan",) if math.isnan(value) else ("value", value)
+
+
+class TestABoundRule:
+    """``Rule.bind``, which a planner uses to evaluate one rule at many readings under the same
+    inputs: every part not reading the free name is worked out once. It must give what the
+    rule gives, value or error, for every value of the free name."""
+
+    def test_it_gives_what_the_rule_gives_for_every_rule_binding_and_value(self):
+        """Random rules over every construct, against bindings that divide by zero, read a
+        nan, a bool or a string, leave a name out or bind the free one too, at values that do
+        the same."""
+        import random
+
+        chooser = random.Random(20261209)
+        bindings_tried = [
+            {"b": 2.0, "divisor": 0.0},
+            {"b": -1.5, "divisor": 3.0},
+            {"b": math.nan, "divisor": 1.0},
+            {"b": True, "divisor": 2.0},
+            {"b": "high", "divisor": 2.0},
+            {"divisor": 2.0},
+            # The free name bound too, as a planner's step bindings hold the reading now: the
+            # value it is evaluated at must win wherever the rule reads it.
+            {"a": 3.0, "b": 2.0, "divisor": 1.0},
+        ]
+        compared = 0
+        for _ in range(400):
+            rule = parse_rule(_random_rule(chooser), allowed_names={"a", "b", "divisor"})
+            for bindings in bindings_tried:
+                bound = rule.bind(bindings, "a")
+                for value in (0.0, 1.0, -2.0, 7.5, math.nan):
+                    expected = _outcome(rule.evaluate, {**bindings, "a": value})
+                    assert _outcome(bound.evaluate, value) == expected, (rule.source, bindings, value)
+                    compared += 1
+        assert compared == 400 * 7 * 5
+
+    def test_what_does_not_read_the_free_name_is_worked_out_once(self):
+        """The dew-point margin: everything but the room's reading is one number."""
+        rule = parse_rule(
+            "max(dew + (low + (high - low) * (1 - cloud/100)) - inside, 0) * 10",
+            allowed_names={"dew", "low", "high", "cloud", "inside"},
+        )
+        bound = rule.bind({"dew": 9.7, "low": 1.0, "high": 3.0, "cloud": 36.0, "inside": 99.0}, "inside")
+        assert bound.bindings is None
+        assert bound.evaluate(11.0) == pytest.approx(9.8)
+        assert bound.evaluate(13.0) == 0.0
+
+    def test_a_part_that_fails_is_kept_to_fail_only_where_the_rule_reaches_it(self):
+        """A division by zero in the branch ``if`` takes only below 5: above it the rule has a
+        value, below it the same error the rule unbound gives."""
+        rule = parse_rule("if(a < 5, total / divisor, a)", allowed_names=NAMES)
+        bound = rule.bind({"total": 1.0, "divisor": 0.0}, "a")
+        assert bound.evaluate(6.0) == 6.0
+        with pytest.raises(RuleEvaluationError, match="division by zero"):
+            bound.evaluate(4.0)
+
+    def test_a_rule_not_reading_the_free_name_is_one_value(self):
+        bound = parse_rule("dew + 3", allowed_names=NAMES).bind({"dew": 9.0}, "target")
+        assert bound.evaluate(1.0) == bound.evaluate(50.0) == 12.0
