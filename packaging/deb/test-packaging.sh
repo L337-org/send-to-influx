@@ -216,10 +216,10 @@ upgrade_and_assert_silent() {
     local out
     LAST_UPGRADE_OUTPUT=""
     out=$(DEBIAN_FRONTEND=teletype dpkg -i "$DEB" </dev/null 2>&1) || { echo "$out"; fail "$1: dpkg -i failed"; }
-    echo "$out" | grep -qi "InfluxDB URL\|Hue bridge\|data sources do you want" && { echo "$out"; fail "$1: prompted debconf questions"; }
-    echo "$out" | grep -q "(Y/I/N/O/D/Z)" && { echo "$out"; fail "$1: conffile prompt appeared"; }
-    echo "$out" | grep -qi "not fully configured\|not provided - skipping" && { echo "$out"; fail "$1: emitted configuration warnings"; }
-    echo "$out" | grep -q "send-to-influx upgraded" || { echo "$out"; fail "$1: upgrade message missing"; }
+    grep -qi "InfluxDB URL\|Hue bridge\|data sources do you want" <<<"$out" && { echo "$out"; fail "$1: prompted debconf questions"; }
+    grep -q "(Y/I/N/O/D/Z)" <<<"$out" && { echo "$out"; fail "$1: conffile prompt appeared"; }
+    grep -qi "not fully configured\|not provided - skipping" <<<"$out" && { echo "$out"; fail "$1: emitted configuration warnings"; }
+    grep -q "send-to-influx upgraded" <<<"$out" || { echo "$out"; fail "$1: upgrade message missing"; }
     LAST_UPGRADE_OUTPUT="$out"
 }
 
@@ -257,8 +257,8 @@ else
         # which produced ~166 "unable to delete old directory" warnings on a release
         # upgrade. Assert both halves: the warnings are gone AND the symlinks that
         # make the venv usable on any supported interpreter are actually there.
-        echo "$LAST_UPGRADE_OUTPUT" | grep -q "unable to delete old directory" \
-            && { echo "$LAST_UPGRADE_OUTPUT" | grep -c "unable to delete"; fail "release upgrade printed stale-directory warnings"; }
+        grep -q "unable to delete old directory" <<<"$LAST_UPGRADE_OUTPUT" \
+            && { grep -c "unable to delete" <<<"$LAST_UPGRADE_OUTPUT"; fail "release upgrade printed stale-directory warnings"; }
         [ -d /opt/send-to-influx/venv/lib/python3 ] || fail "venv site-packages not at the version-independent path"
         # The floor, read from the package's own Depends: so raising it needs no edit here,
         # a minor in between, and the ceiling - and the minor below the floor must be gone,
@@ -349,7 +349,7 @@ EOF
         # a missing message would be failing on the harness rather than on the property. The
         # canary assertions below are the substantive check; the exit status above proves the
         # code ran at all.
-        if echo "$reconf_out" | grep -q "refusing to migrate it"; then
+        if grep -q "refusing to migrate it" <<<"$reconf_out"; then
             echo "  (postinst reported refusing the symlink, as intended)" >&2
         else
             echo "  (note: postinst's refusal message was not visible in dpkg-reconfigure output)" >&2
@@ -386,7 +386,7 @@ cp /usr/share/send-to-influx/example_settings.yaml /tmp/ci-settings.yaml
 # design) regardless of whether grep found the message - see the stream_out/stream_err
 # capture pattern used just below for the same reason.
 nothing_configured_err=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-settings.yaml 2>&1 >/dev/null || true)
-echo "$nothing_configured_err" | grep -qi "no sources are configured" \
+grep -qi "no sources are configured" <<<"$nothing_configured_err" \
     || fail "expected the no-sources-configured message on the shipped example, got: $nothing_configured_err"
 # A copy with one source enabled - the shipped hue: block's interval/db and the shipped
 # influx: block's url/user/password already satisfy validate_settings() on their own
@@ -408,9 +408,9 @@ chmod 600 /tmp/ci-bad-settings.yaml
 stream_out=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-bad-settings.yaml 2>/dev/null || true)
 stream_err=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-bad-settings.yaml 2>&1 >/dev/null || true)
 [ -z "$stream_out" ] || fail "diagnostics reached stdout on the installed package: $stream_out"
-echo "$stream_err" | grep -q "Configuration error" || fail "diagnostics did not reach stderr on the installed package"
-/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-good-settings.yaml 2>/dev/null \
-    | grep -q "Configuration OK" || fail "the --check-config verdict is not on stdout on the installed package"
+grep -q "Configuration error" <<<"$stream_err" || fail "diagnostics did not reach stderr on the installed package"
+grep -q "Configuration OK" < <(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-good-settings.yaml 2>/dev/null) \
+    || fail "the --check-config verdict is not on stdout on the installed package"
 rm -f /tmp/ci-bad-settings.yaml /tmp/ci-good-settings.yaml
 pass "installed package: diagnostics on stderr, the --check-config verdict on stdout"
 [ -f "$SETTINGS" ] || fail "settings.yaml not created"
@@ -443,9 +443,9 @@ pass "the Nuki migration script and UPGRADING.md ship under /usr/share, off \$PA
 CONFFILES_ACTUAL="$(dpkg-deb -I "$DEB" conffiles 2>/dev/null | tr -d ' ' | sort)"
 CONFFILES_EXPECTED="$(printf '%s\n' /etc/logrotate.d/send-to-influx /etc/rsyslog.d/49-send-to-influx.conf | sort)"
 [ "$CONFFILES_ACTUAL" = "$CONFFILES_EXPECTED" ] || fail "package conffiles are '$CONFFILES_ACTUAL', expected '$CONFFILES_EXPECTED'"
-dpkg-deb -f "$DEB" Depends | grep -qw systemd && fail "package Depends on systemd"
-dpkg-deb -f "$DEB" Recommends | grep -qw rsyslog || fail "package does not Recommend rsyslog"
-dpkg-deb -f "$DEB" Recommends | grep -qw logrotate || fail "package does not Recommend logrotate"
+grep -qw systemd < <(dpkg-deb -f "$DEB" Depends) && fail "package Depends on systemd"
+grep -qw rsyslog < <(dpkg-deb -f "$DEB" Recommends) || fail "package does not Recommend rsyslog"
+grep -qw logrotate < <(dpkg-deb -f "$DEB" Recommends) || fail "package does not Recommend logrotate"
 # Captured via command substitution, not a live pipe into `grep -q`: dpkg -L
 # prints thousands of lines, the /etc/... entries sort near the start, and
 # grep -q exits as soon as it finds a match - closing its end of the pipe
@@ -586,7 +586,7 @@ sed -i 's/ci-test-bridge.example.com/hand-edited.example.com/' "$SETTINGS"
 sum_before=$(md5sum < "$SETTINGS")
 upgrade_and_assert_silent "plain upgrade"
 [ "$(md5sum < "$SETTINGS")" = "$sum_before" ] || fail "plain upgrade modified settings.yaml"
-echo "$LAST_UPGRADE_OUTPUT" | grep -q "was not running" || fail "expected the not-running upgrade message"
+grep -q "was not running" <<<"$LAST_UPGRADE_OUTPUT" || fail "expected the not-running upgrade message"
 pass "plain upgrade: no prompts, no warnings, settings.yaml untouched"
 
 # --- Scenario: a running service is restarted on upgrade ---------------------
@@ -758,7 +758,7 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
     pid_before=$(systemctl show -p MainPID --value send-to-influx)
     SERVICE_DIAG_SINCE="$(date '+%Y-%m-%d %H:%M:%S')"
     upgrade_and_assert_silent "upgrade with running service"
-    echo "$LAST_UPGRADE_OUTPUT" | grep -q "has been restarted" || fail "expected the restarted upgrade message"
+    grep -q "has been restarted" <<<"$LAST_UPGRADE_OUTPUT" || fail "expected the restarted upgrade message"
     systemctl is-active --quiet send-to-influx || fail "service not active after restart-on-upgrade"
     pid_after=$(systemctl show -p MainPID --value send-to-influx)
     [ "$pid_before" != "$pid_after" ] || fail "MainPID unchanged - service was not actually restarted"
@@ -808,7 +808,7 @@ SHIM
         [ "$state" = inactive ] || fail "preinst removed the venv with the service '$state', starting from '$from' - it must stop it first"
         [ -e /run/send-to-influx.restart-after-upgrade ] || fail "preinst stopped the service but left no marker for postinst ($from)"
         upgrade_and_assert_silent "upgrade after preinst stopped the service ($from)"
-        echo "$LAST_UPGRADE_OUTPUT" | grep -q "has been restarted" || fail "expected the restarted upgrade message after preinst stopped the service ($from)"
+        grep -q "has been restarted" <<<"$LAST_UPGRADE_OUTPUT" || fail "expected the restarted upgrade message after preinst stopped the service ($from)"
         systemctl is-active --quiet send-to-influx || fail "service not started again after preinst stopped it ($from)"
         [ ! -e /run/send-to-influx.restart-after-upgrade ] || fail "postinst left the restart marker behind ($from)"
         SERVICE_DIAG_SINCE=""
@@ -826,16 +826,16 @@ fi
 echo "=== scenario: dpkg-reconfigure ==="
 out=$(dpkg-reconfigure -fnoninteractive send-to-influx 2>&1) || { echo "$out"; fail "reconfigure failed"; }
 if [ "$CREDS_WORK" = 1 ]; then
-    echo "$out" | grep -qi "Hue not fully configured" && { echo "$out"; fail "reconfigure warned despite stored hue-user credential"; }
+    grep -qi "Hue not fully configured" <<<"$out" && { echo "$out"; fail "reconfigure warned despite stored hue-user credential"; }
     # The blank mqtt-password prompt must likewise be satisfied by the stored
     # credential (the shared-block analogue of the hue assertion above).
-    echo "$out" | grep -qi "Nuki not fully configured" && { echo "$out"; fail "reconfigure warned despite stored mqtt-password credential"; }
+    grep -qi "Nuki not fully configured" <<<"$out" && { echo "$out"; fail "reconfigure warned despite stored mqtt-password credential"; }
     # InfluxDB itself was fully configured (and its credential stored) during
     # the fresh seeded install above, now that a reachable stub answers
     # --detect-influx-version - so the blank secret prompt on this reconfigure
     # must fall back to the stored credential too, the same as hue/mqtt just
     # above, not warn as if nothing had ever been provided.
-    echo "$out" | grep -qi "InfluxDB user/org or password/token not provided" \
+    grep -qi "InfluxDB user/org or password/token not provided" <<<"$out" \
         && { echo "$out"; fail "reconfigure warned despite stored InfluxDB credential"; }
 else
     # Without systemd-creds, the fresh install's credential storage itself
@@ -844,7 +844,7 @@ else
     # never configured - the "not provided" warning is the correct, expected
     # outcome here, matching the relaxed-credential-assertions contract in
     # this script's header.
-    echo "$out" | grep -qi "InfluxDB user/org or password/token not provided" \
+    grep -qi "InfluxDB user/org or password/token not provided" <<<"$out" \
         || { echo "$out"; fail "expected the engaged-but-incomplete InfluxDB warning on reconfigure"; }
 fi
 # Reconfigure (unlike an upgrade) deliberately re-asserts debconf's answers.
@@ -854,12 +854,12 @@ grep -q "ci-test-bridge.example.com" "$SETTINGS" || fail "reconfigure did not re
 # that persist and pre-fill, so the server stays configured, not disabled. This is
 # the password-only-rotation / blank-secret case that must not un-configure it.
 if [ "$CREDS_WORK" = 1 ]; then
-    echo "$out" | grep -qi "MCP server not fully configured" && { echo "$out"; fail "reconfigure un-configured MCP despite stored mcp-password and persisted url/user"; }
+    grep -qi "MCP server not fully configured" <<<"$out" && { echo "$out"; fail "reconfigure un-configured MCP despite stored mcp-password and persisted url/user"; }
     grep -q "https://ci-mcp.example.org" "$SETTINGS" || fail "reconfigure did not keep mcp.public_url"
     grep -q "ci-mcp-user" "$SETTINGS" || fail "reconfigure did not keep mcp.user (required string must persist)"
 fi
 if [ "$HAVE_SYSTEMD" = 1 ]; then
-    echo "$out" | grep -q "service restarted to apply the new configuration" \
+    grep -q "service restarted to apply the new configuration" <<<"$out" \
         || { echo "$out"; fail "reconfigure did not report restarting the running service"; }
 fi
 pass "reconfigure: answers re-applied (incl. MCP), stored credential satisfied the blank secret"
@@ -874,7 +874,7 @@ if [ "$CREDS_WORK" = 1 ]; then
 send-to-influx send-to-influx/influx-url string http://influx-changed.example.com:8086
 EOF
     out=$(dpkg-reconfigure -fnoninteractive send-to-influx 2>&1) || { echo "$out"; fail "reconfigure with stored token failed"; }
-    echo "$out" | grep -qi "not provided - skipping" && { echo "$out"; fail "stored influx-token did not satisfy the blank secret"; }
+    grep -qi "not provided - skipping" <<<"$out" && { echo "$out"; fail "stored influx-token did not satisfy the blank secret"; }
     # --ensure-influx-storage is expected to fail here (the URL points at
     # nothing) - but it must fail on the *connection*, never on decrypting
     # its own stored credential. On systemd 250-253 (e.g. Raspberry Pi OS
@@ -882,7 +882,7 @@ EOF
     # credential name from the input filename WITHOUT stripping ".cred"
     # (only >= 254 strips it) and refuses the mismatch - a real-world 4.1
     # regression this assertion pins down on any such host.
-    echo "$out" | grep -qi "decrypt failed" && { echo "$out"; fail "stored credential could not be decrypted by the CLI"; }
+    grep -qi "decrypt failed" <<<"$out" && { echo "$out"; fail "stored credential could not be decrypted by the CLI"; }
     grep -q "http://influx-changed.example.com:8086" "$SETTINGS" || fail "changed influx URL not applied alongside a stored token"
     pass "reconfigure: stored influx-token satisfied the blank secret and the changed URL was applied"
 
@@ -903,21 +903,21 @@ echo "=== scenario: question visibility at priority high ==="
 # teletype frontend at priority high (debconf's default threshold): blank the
 # three InfluxDB prompts, pick "1" (hue) at the multiselect, blank the rest.
 out=$(printf '\n\n\n1\n\n\n\n\n\n' | DEBIAN_FRONTEND=teletype dpkg-reconfigure -p high send-to-influx 2>&1) || true
-echo "$out" | grep -q "Hue bridge hostname" || { echo "$out"; fail "hue-host not shown at priority high"; }
-echo "$out" | grep -q "Hue bridge username" || fail "hue-user not shown at priority high"
-echo "$out" | grep -q "Temperature units" || fail "hue-temperature-units not shown at priority high"
+grep -q "Hue bridge hostname" <<<"$out" || { echo "$out"; fail "hue-host not shown at priority high"; }
+grep -q "Hue bridge username" <<<"$out" || fail "hue-user not shown at priority high"
+grep -q "Temperature units" <<<"$out" || fail "hue-temperature-units not shown at priority high"
 # The conditional shared-MQTT-block questions must NOT appear when no
 # MQTT-based source is selected - the regression guard for the conditional
 # gating (a non-MQTT install being prompted for a broker it doesn't have).
-echo "$out" | grep -q "MQTT broker" && { echo "$out"; fail "mqtt questions shown without an MQTT source selected"; }
+grep -q "MQTT broker" <<<"$out" && { echo "$out"; fail "mqtt questions shown without an MQTT source selected"; }
 pass "per-source questions appear at priority high; mqtt questions correctly absent"
 
 # Same frontend/priority, selecting nuki (choice 9) instead: the three
 # shared-MQTT-block questions must now all be shown.
 out=$(printf '\n\n\n9\n\n\n\n\n\n' | DEBIAN_FRONTEND=teletype dpkg-reconfigure -p high send-to-influx 2>&1) || true
-echo "$out" | grep -q "MQTT broker hostname" || { echo "$out"; fail "mqtt-broker-host not shown at priority high with nuki selected"; }
-echo "$out" | grep -q "MQTT broker username" || fail "mqtt-username not shown at priority high with nuki selected"
-echo "$out" | grep -q "MQTT broker password" || fail "mqtt-password not shown at priority high with nuki selected"
+grep -q "MQTT broker hostname" <<<"$out" || { echo "$out"; fail "mqtt-broker-host not shown at priority high with nuki selected"; }
+grep -q "MQTT broker username" <<<"$out" || fail "mqtt-username not shown at priority high with nuki selected"
+grep -q "MQTT broker password" <<<"$out" || fail "mqtt-password not shown at priority high with nuki selected"
 pass "shared mqtt questions appear at priority high when an MQTT source is selected"
 
 # --- Scenario: incoherent MQTT auth is not auto-enabled ----------------------
@@ -938,7 +938,7 @@ send-to-influx send-to-influx/mqtt-username string ci-mqtt-reader
 send-to-influx send-to-influx/mqtt-password password
 EOF
 out=$(dpkg-reconfigure -fnoninteractive send-to-influx 2>&1) || { echo "$out"; fail "incoherent-auth reconfigure failed"; }
-echo "$out" | grep -qi "username given without a password" \
+grep -qi "username given without a password" <<<"$out" \
     || { echo "$out"; fail "expected the incoherent-auth warning instead of auto-enabling"; }
 pass "incoherent MQTT auth warns instead of auto-enabling"
 
@@ -955,7 +955,7 @@ getent passwd send-to-influx >/dev/null 2>&1 && fail "service user survived purg
 if [ "$HAVE_SYSTEMD" = 1 ]; then
     systemctl is-active --quiet send-to-influx 2>/dev/null && fail "service still active after purge"
 fi
-debconf-show send-to-influx 2>/dev/null | grep -q . && fail "debconf answers survived purge"
+grep -q . < <(debconf-show send-to-influx 2>/dev/null) && fail "debconf answers survived purge"
 # postinst creates the venv's python3.X symlinks itself, so dpkg does not own them
 # and will not remove them - without postrm's cleanup /opt/send-to-influx survives a
 # purge as a directory of dangling symlinks.
@@ -997,7 +997,7 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
     restarts_2=$(systemctl show -p NRestarts --value send-to-influx)
     [ "$restarts_1" = "$restarts_2" ] \
         || fail "service was respawned ($restarts_1 -> $restarts_2 restarts) - RestartPreventExitStatus=1 did not take effect"
-    journalctl -u send-to-influx --no-pager 2>/dev/null | grep -q "No sources are configured" \
+    grep -q "No sources are configured" < <(journalctl -u send-to-influx --no-pager 2>/dev/null) \
         || fail "expected the 'no sources are configured' message in the journal"
     pass "nothing configured: service logs plainly, stops, reports failed, and is not respawned by systemd"
     dpkg -P send-to-influx >/dev/null 2>&1 || dpkg -P send-to-influx
