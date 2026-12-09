@@ -57,6 +57,7 @@ from toinflux.planner import (
     Commitment,
     Option,
     PlanningError,
+    PlanningTimeout,
     Step,
     cheapest_hold,
     draw,
@@ -1393,7 +1394,7 @@ def input_forecasts(session, settings, handler, name, spec, now, deadline=None, 
     series = {}
     for lead in leads:
         if deadline is not None and clock() > deadline:
-            raise PlanningError("reading the stored forecasts took longer than planning may take")
+            raise PlanningTimeout("reading the stored forecasts took longer than planning may take")
         published = lead == PUBLISHED_LEAD
         points = history_points(
             session,

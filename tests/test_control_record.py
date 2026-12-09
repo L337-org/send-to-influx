@@ -119,7 +119,6 @@ class TestAPoint:
             "model_bias": -0.2,
             "estimate": 8.4,
             "backoff": 0.06,
-            "planning_share": 0.05,
             "shortfall": 0.4,
             "shortfall_in": 3600.0,
             "plan_cost": 2.5,

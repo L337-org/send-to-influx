@@ -392,7 +392,6 @@ for tuning.
 | `model_bias` | - | A control with a plan and a model: how far the model is off the plant, in `input`'s units per hour, added to `model.constant` for planning |
 | `estimate` | - | Where `planned` is true: where the plan took `input` to be, filtered by `model.noise`, in `input`'s units |
 | `backoff` | - | Where `planned` is true and the plan has a `lower` or `upper`: how far the plan moves its limits in, in `input`'s units; a band narrower than twice it meets in the middle |
-| `planning_share` | - | Where `planned` is true: the share of its time allowance planning took, 0 to 1 |
 | `shortfall` | - | Where `planned` is true and the plan has a `lower` or `upper`: how far outside its limits, moved in by `backoff`, the plan expects `input` to go over its horizon, in `input`'s units times hours |
 | `shortfall_in` | s | Where `shortfall` is above 0: how long from the cycle until the plan first expects `input` outside its limits |
 | `plan_cost` | - | Where `planned` is true: what the plan expects to spend over its horizon, in the units `plan.cost` prices, or power x hours without one; any penalty is apart |

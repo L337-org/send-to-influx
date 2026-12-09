@@ -453,7 +453,7 @@ this is how it is wired and what must not change.
   inputs can make the same field; every such name is an identifier, because a rule or the model
   reads it. **Only the steps on the plan's fixed boundaries are written**, so the one-cycle
   steps, whose starts move every cycle, add nothing. The `control` point carries `planned`,
-  `rule_setpoint`, `model_bias`, `estimate`, `backoff`, `planning_share` and
+  `rule_setpoint`, `model_bias`, `estimate`, `backoff` and
   `prediction_error`, from the plan fields
   `ControlProcess._plan()` returns; the setpoint the plan set is `setpoint`.
 
@@ -819,8 +819,10 @@ to. This is what must not change and why.
 - **Each controller's terms are recorded only on the cycles it decides.** A planned cycle has no
   PID terms or gains (`StepTerms` carries None, and `ControlRecord.write()` leaves them out),
   since a shadow PID's numbers beside a level it did not choose would mislead anyone tuning it. It
-  records `model_bias`, `estimate` and `backoff` (with a limit), `planning_share` (the share of
-  its allowance planning took), and `rule_setpoint`, what the PID would aim for. A rule that
+  records `model_bias`, `estimate` and `backoff` (with a limit), and `rule_setpoint`, what the
+  PID would aim for. How long planning took is logged, not recorded: a plan that runs out of its
+  allowance at ERROR, one past `PLANNING_WARNING_SHARE` of it at WARNING, each once while it
+  lasts with the reads' and the planning's seconds, since only someone acting on it needs it. A rule that
   cannot be evaluated leaves `rule_setpoint` out and is said once, rather than failing a cycle the
   plan decides.
 - **A planned cycle's setpoint is where the plan wants the reading, whatever it can do now**
