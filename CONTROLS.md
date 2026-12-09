@@ -1979,7 +1979,8 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
 * **`planned`** says which cycles the plan decided. A control often false is not planning, and
   `get_control_state` says why. A plan that runs out of time is logged at ERROR, and one taking
   three quarters of its time at WARNING, each saying how long reading the forecasts and planning
-  took: a shorter `horizon_hours` or a longer `step_minutes` plans faster.
+  took and what to look at: InfluxDB where the reads took most of it, and otherwise the plan's
+  size, since a shorter `horizon_hours` or a longer `step_minutes` plans faster.
 * **`rule_setpoint`**, beside `setpoint` on a planned cycle, is what the `pid.setpoint` rule would
   set. Graphed together they show where the plan's target departs from what the PID would aim
   for; whether the plan helped is in the two points below.

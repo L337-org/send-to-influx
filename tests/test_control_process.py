@@ -2725,8 +2725,9 @@ class TestWhenNoPlanCanBeMade:
         assert len(said) == 1 and said[0].levelno == logging.ERROR
         message = said[0].getMessage()
         assert "did not finish in time" in message
-        assert "reading the stored forecasts took 16.0 s and planning 0.0 s, of 15 s allowed" in message
-        assert "plan.horizon_hours" in message and "plan.step_minutes" in message
+        assert "reading the stored forecasts from InfluxDB took 16.0 s and planning 0.0 s, of 15 s allowed" in message
+        assert "most of it was the reads, so look at how loaded InfluxDB is" in message
+        assert "plan.horizon_hours" not in message
 
     def test_a_plan_that_cannot_be_made_for_another_reason_stays_a_warning(
         self, state_directory, influx, monkeypatch, caplog
@@ -2743,15 +2744,15 @@ class TestWhenNoPlanCanBeMade:
     def test_a_plan_close_to_its_allowance_is_warned_of_once_and_its_end_said(
         self, state_directory, influx, monkeypatch, caplog
     ):
-        """Reads taking half the allowance and planning three tenths, for two cycles, and nothing
-        the third: the plans run, the warning comes once with where the time went, and its end
-        is said."""
+        """Reads taking three tenths of the allowance and planning half, for two cycles, and
+        nothing the third: the plans run, the warning comes once with where the time went and
+        the plan's size to change, and its end is said."""
         import toinflux.control_process as control_process
         from toinflux.lookahead import Lookahead
 
         clock = {"now": 1000.0}
         monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
-        shares = iter([(0.5, 0.3), (0.5, 0.3), (0.0, 0.0)])
+        shares = iter([(0.3, 0.5), (0.3, 0.5), (0.0, 0.0)])
         allowance = 60 * control_process.PLANNING_SHARE
         planning = {}
 
@@ -2774,7 +2775,9 @@ class TestWhenNoPlanCanBeMade:
         assert [point["planned"] for point in points] == ["true"] * 3
         close = [record for record in caplog.records if "close to running out of time" in record.getMessage()]
         assert len(close) == 1 and close[0].levelno == logging.WARNING
-        assert "reading the stored forecasts took 7.5 s and planning 4.5 s, of 15 s allowed" in close[0].getMessage()
+        message = close[0].getMessage()
+        assert "reading the stored forecasts from InfluxDB took 4.5 s and planning 7.5 s, of 15 s allowed" in message
+        assert "most of it was the planning, and a shorter plan.horizon_hours or a longer plan.step_minutes" in message
         assert any("plans well within its allowance again" in record.getMessage() for record in caplog.records)
 
     def test_planning_again_is_said_once(self, state_directory, influx, monkeypatch, caplog):

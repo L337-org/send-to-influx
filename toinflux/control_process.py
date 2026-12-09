@@ -488,12 +488,21 @@ def _timings(began, read, ended, allowance):
         allowance (float): the seconds planning may take
 
     Returns:
-        str: the reads' and the planning's seconds against the allowance, and what makes a plan faster
+        str: the reads' and the planning's seconds against the allowance, and what to look at:
+        InfluxDB where the reads took most of it, since a smaller plan reads much the same, and
+        the plan's size where the planning did
     """
     reads = (ended if read is None else read) - began
+    planning = ended - began - reads
+    if reads > planning:
+        remedy = "most of it was the reads, so look at how loaded InfluxDB is or the connection to it"
+    else:
+        remedy = (
+            "most of it was the planning, and a shorter plan.horizon_hours or a longer plan.step_minutes plans faster"
+        )
     return (
-        f" (reading the stored forecasts took {reads:.1f} s and planning {ended - began - reads:.1f} s, of"
-        f" {allowance:.0f} s allowed; a shorter plan.horizon_hours or a longer plan.step_minutes plans faster)"
+        f" (reading the stored forecasts from InfluxDB took {reads:.1f} s and planning {planning:.1f} s, of"
+        f" {allowance:.0f} s allowed; {remedy})"
     )
 
 
