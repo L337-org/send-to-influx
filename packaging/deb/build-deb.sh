@@ -89,8 +89,9 @@ fi
 echo "Building venv payload from $REPO_ROOT ..."
 # The venv comes from the system interpreter, never a uv-managed one: its bin/python3 is a
 # symlink to whatever created it, and only /usr/bin/python3 exists on the target (see above).
-"$BUILD_PYTHON" -m venv "$PKG_ROOT/opt/send-to-influx/venv"
-"$PKG_ROOT/opt/send-to-influx/venv/bin/pip" install --upgrade pip --quiet
+# --without-pip: uv installs everything below, and nothing at runtime installs packages, so
+# pip (and the setuptools some Pythons seed beside it) would only ship unused, unlocked code.
+"$BUILD_PYTHON" -m venv --without-pip "$PKG_ROOT/opt/send-to-influx/venv"
 # Exactly the locked runtime dependencies, hash-checked, and then the package itself with
 # --no-deps so nothing outside the lock can be resolved in. --locked fails the build if
 # uv.lock no longer matches pyproject.toml, rather than quietly shipping a re-resolution.
@@ -321,7 +322,7 @@ done
 for minor in $COMPILED_WHEEL_MINORS; do
     for arch in $COMPILED_WHEEL_ARCHES; do
         for probe in "pydantic_core/_pydantic_core" "rpds/rpds" "_cffi_backend"; do
-            if ! ls "$SITE_PACKAGES/${probe}".cpython-3"${minor}"-"${arch}"-linux-gnu.so >/dev/null 2>&1; then
+            if [ ! -f "$SITE_PACKAGES/${probe}.cpython-3${minor}-${arch}-linux-gnu.so" ]; then
                 echo "error: missing compiled extension ${probe} for Python 3.${minor}/${arch}" >&2
                 exit 1
             fi
@@ -332,18 +333,17 @@ done
 # presence would mean one architecture had overwritten the other - the exact
 # failure the .<arch> staging exists to prevent, and one that would otherwise
 # only show up as a wrong-architecture ImportError on half the installs).
+ABI3_PROBE="cryptography/hazmat/bindings/_rust.abi3.so"
 for arch in $COMPILED_WHEEL_ARCHES; do
-    for probe in "cryptography/hazmat/bindings/_rust.abi3.so"; do
-        if [ ! -f "$SITE_PACKAGES/${probe}.${arch}" ]; then
-            echo "error: missing abi3 extension ${probe} for ${arch}" >&2
-            exit 1
-        fi
-        if [ -e "$SITE_PACKAGES/${probe}" ]; then
-            echo "error: ${probe} exists un-suffixed - an architecture variant has overwritten another" >&2
-            exit 1
-        fi
-    done
+    if [ ! -f "$SITE_PACKAGES/${ABI3_PROBE}.${arch}" ]; then
+        echo "error: missing abi3 extension ${ABI3_PROBE} for ${arch}" >&2
+        exit 1
+    fi
 done
+if [ -e "$SITE_PACKAGES/${ABI3_PROBE}" ]; then
+    echo "error: ${ABI3_PROBE} exists un-suffixed - an architecture variant has overwritten another" >&2
+    exit 1
+fi
 # The per-minor python3.X -> python3 symlinks are deliberately NOT shipped in the
 # package; postinst creates them (and postrm removes them). If they were shipped,
 # they would exist during dpkg's post-unpack cleanup of the previous version's

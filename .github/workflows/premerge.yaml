@@ -182,7 +182,7 @@ jobs:
           for i in $(seq 1 60); do
             # Asked with the token, not /health: the server reports healthy before its first-run
             # setup has made the org and the token, and a test starting then fails on auth.
-            if curl -sf -H "Authorization: Token $token" "http://localhost:8087/api/v2/orgs?org=ci" | grep -q '"name": *"ci"'; then
+            if grep -q '"name": *"ci"' < <(curl -sf -H "Authorization: Token $token" "http://localhost:8087/api/v2/orgs?org=ci"); then
               echo "INFLUX2_TEST_TOKEN=$token" >> "$GITHUB_ENV"
               echo "InfluxDB 2 up after ${i}s"; exit 0
             fi
