@@ -73,10 +73,9 @@ dev = [
     # would exercise a path that does not exist. The certificate is generated per run rather
     # than committed - a private key in a fixture is a private key in the repository, whatever
     # it is for - and this is the only way to generate one without shelling out to openssl.
-    # It ships abi3 wheels, so one build serves every supported minor. To check a bump, run
-    # `pip download cryptography==<version> --only-binary=:all: --python-version 311` through
-    # 314, for manylinux x86_64 and aarch64. Without --only-binary a missing wheel is a silent
-    # source build against the local Rust toolchain, which proves nothing about the build hosts.
+    # It ships abi3 wheels, so one build serves every supported minor. The lock holds it at one
+    # version for this and the .deb alike, and tests/test_locked_wheels.py fails if that version
+    # lacks a manylinux wheel the .deb needs.
     "cryptography~=51.0.1",
     "types-PyYAML~=6.0.12",
     "types-requests~=2.33.0",
