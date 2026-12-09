@@ -95,7 +95,9 @@ echo "Building venv payload from $REPO_ROOT ..."
 # --no-deps so nothing outside the lock can be resolved in. --locked fails the build if
 # uv.lock no longer matches pyproject.toml, rather than quietly shipping a re-resolution.
 # Which of the lock's per-Python forks is installed is decided by the build interpreter's
-# version, as it was when pip resolved here.
+# version. Accepted limitation, still open: built on 3.11 or later, the shared venv gets
+# versions that require 3.11 (starlette, uvicorn, httpx2 and others), so on a 3.10 target
+# the optional MCP server cannot import; the collectors are unaffected.
 LOCKED_REQUIREMENTS="$BUILD_DIR/requirements.locked.txt"
 uv export --project "$REPO_ROOT" --locked --no-dev --no-emit-project \
     --format requirements.txt --quiet -o "$LOCKED_REQUIREMENTS"

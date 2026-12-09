@@ -26,9 +26,10 @@ dependencies = [
     # rpds-py (pulled in via mcp -> jsonschema -> referencing) switched to CalVer and
     # dropped Python 3.10 wheels in 2026.x; the packaged .deb ships one shared venv for
     # 3.10-3.14, so hold it to the last release with compiled wheels for every supported
-    # minor. The lock does not replace this hold: it records one resolution, and this range is
-    # what decides which versions a re-lock may choose. build-deb.sh's compiled-wheel-matrix step fails the build if coverage regresses, so a
-    # bump that breaks this is caught pre-merge, not on a target machine.
+    # minor. The lock does not replace this hold: it records one resolution, and this range
+    # decides which versions a re-lock may choose. build-deb.sh's compiled-wheel-matrix step
+    # fails the build if coverage regresses, so a bump that breaks this is caught pre-merge,
+    # not on a target machine.
     "rpds-py~=0.30.0",
     # The PID itself. Pure Python (simple_pid-2.0.1-py3-none-any.whl), so unlike rpds-py above
     # it needs no compiled-wheel matrix: one wheel serves every supported minor and both
@@ -80,21 +81,18 @@ dev = [
     # would exercise a path that does not exist. The certificate is generated per run rather
     # than committed - a private key in a fixture is a private key in the repository, whatever
     # it is for - and this is the only way to generate one without shelling out to openssl.
-    # abi3 wheels, so one build serves every supported minor: verified with
-    # `pip download cryptography~=51.0.1 --only-binary=:all: --python-version 310` through 314,
-    # for manylinux x86_64 and aarch64, which resolve to cp39-abi3 and cp311-abi3 wheels. The
-    # --only-binary matters: without it a missing wheel is a silent source build against the
-    # local Rust toolchain, which succeeds here and tells you nothing about the build hosts.
-    # Held at 50 rather than the 49 that first carried the fix, because two advisories against
-    # 48 landed in one week and the later release is the one less likely to need this again.
+    # It ships abi3 wheels, so one build serves every supported minor. To check a bump, run
+    # `pip download cryptography==<version> --only-binary=:all: --python-version 310` through
+    # 314, for manylinux x86_64 and aarch64. Without --only-binary a missing wheel is a silent
+    # source build against the local Rust toolchain, which proves nothing about the build hosts.
     "cryptography~=51.0.1",
     "types-PyYAML~=6.0.12",
     "types-requests~=2.33.0",
 ]
 
 [tool.uv]
-# A floor, not a pin: CI and the .deb build install the newest uv that satisfies it (setup-uv
-# reads this), and a developer's own uv only has to be new enough to read the lock.
+# A floor, not a pin: uv refuses to run below it, so every environment that installs from the
+# lock reads it with a uv at least this new.
 required-version = ">=0.13.13"
 
 [tool.black]
