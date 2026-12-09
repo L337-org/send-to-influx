@@ -409,8 +409,9 @@ stream_out=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settin
 stream_err=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-bad-settings.yaml 2>&1 >/dev/null || true)
 [ -z "$stream_out" ] || fail "diagnostics reached stdout on the installed package: $stream_out"
 grep -q "Configuration error" <<<"$stream_err" || fail "diagnostics did not reach stderr on the installed package"
-grep -q "Configuration OK" < <(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-good-settings.yaml 2>/dev/null) \
-    || fail "the --check-config verdict is not on stdout on the installed package"
+good_out=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-good-settings.yaml 2>/dev/null) \
+    || fail "--check-config failed on a valid config on the installed package"
+grep -q "Configuration OK" <<<"$good_out" || fail "the --check-config verdict is not on stdout on the installed package"
 rm -f /tmp/ci-bad-settings.yaml /tmp/ci-good-settings.yaml
 pass "installed package: diagnostics on stderr, the --check-config verdict on stdout"
 [ -f "$SETTINGS" ] || fail "settings.yaml not created"
