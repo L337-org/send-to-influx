@@ -654,6 +654,12 @@ class TestTheReadingCheapestToHold:
         found to well within the readings first tried, and not the reading the room is at."""
         assert hold(heater(), reading=0.0, penalty=below(-2.0123, 1.0)) == pytest.approx(-2.0123, abs=1e-9)
 
+    @pytest.mark.parametrize("kink", [-9.0, -12.0, -30.0, -1e6])
+    def test_a_penalty_s_kink_beyond_the_readings_first_tried_still_bounds_them(self, kink):
+        """The first readings tried reach 8 below where the room settles; a margin further below
+        than that is still found, rather than the ties taken to run without end."""
+        assert hold(heater(), reading=0.0, penalty=below(kink, 1.0)) == pytest.approx(kink, rel=1e-9)
+
     def test_where_nothing_bounds_the_side_it_falls_to_it_stays_nearest_the_reading(self):
         """No floor and no penalty: every reading from where the room settles down costs nothing,
         without end, so the nearest of them."""

@@ -1163,13 +1163,41 @@ class TestTheReadingCheapestToHold:
         outlook = self.outlook()
         assert outlook.setpoint is not None and math.isfinite(outlook.setpoint)
 
-    def test_a_device_held_by_its_minimum_does_not_move_it(self):
-        """What is cheapest to hold does not change because a heater must stay off for a few
-        minutes more, though the plan's first step does."""
-        free = self.outlook(states={"far": False, "near": False})
-        held = self.outlook(frozenset({"far"}), {"far": False, "near": False})
+    def test_a_device_held_by_its_minimum_moves_no_step_s_target(self, monkeypatch):
+        """Each step's target is worked out with every rung on the ladder, so a heater that must
+        stay off for a few minutes more gives each step it is asked about the same target, though
+        the plan's first step changes."""
+
+        def targets(*args, **kwargs):
+            seen = {}
+
+            def recording(model, step, reading, drift):
+                seen[step.start] = planner_module.cheapest_hold(model, step, reading, drift)
+                return seen[step.start]
+
+            monkeypatch.setattr(lookahead, "cheapest_hold", recording)
+            return self.outlook(*args, **kwargs), seen
+
+        free, free_targets = targets(states={"far": False, "near": False})
+        held, held_targets = targets(frozenset({"far"}), {"far": False, "near": False})
         assert held.plan.steps[0].option != free.plan.steps[0].option
-        assert held.setpoint == pytest.approx(free.setpoint)
+        assert held_targets
+        for start, target in held_targets.items():
+            assert target == free_targets[start]
+
+    def test_a_device_held_by_its_minimum_can_stop_the_heat_now_and_so_the_target_ahead(self):
+        """At 10 at 20:00, a floor of 12 from 21:00 needs heat from now, and the setpoint is 12.
+        With the heater the first rung runs held off by its minimum, nothing can run this cycle,
+        so the setpoint is this half-hour's floor of 8: what runs now chooses the targets."""
+        raised = self.raised(1260, 1320)
+        bindings = {**BINDINGS, "inside": 10.0}
+        free = raised.outlook(10.0, bindings, NOW, outside_forecast(), states={"far": False, "near": False})
+        held = raised.outlook(
+            10.0, bindings, NOW, outside_forecast(), frozen=frozenset({"far"}), states={"far": False, "near": False}
+        )
+        assert free.plan.steps[0].option.rung > 0 and held.plan.steps[0].option.rung == 0
+        assert free.setpoint == pytest.approx(12.0)
+        assert held.setpoint == pytest.approx(8.0)
 
     def test_it_is_worked_out_with_the_model_planned_with(self, monkeypatch):
         """The bias-corrected model, as the plan is, and the first step's limits moved in by the

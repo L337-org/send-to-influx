@@ -1159,13 +1159,13 @@ class ControlProcess:
         bias estimate, so the plan made now is made with the model corrected by it.
 
         **The setpoint recorded for a planned cycle is where the plan wants the reading**
-        (:func:`~toinflux.planner.cheapest_hold`): the target the plan works toward, as
+        (``Lookahead._setpoint``): the target the devices running now work toward, as
         ``pid.setpoint`` is the PID's. **``predicted`` is the reading the plan intends by the end
         of this cycle**: its predicted reading at the end of its first step, which is a cycle
         long, so the next cycle's ``input`` can be read against it. Beside them go what the plan
-        expects over its whole horizon: ``shortfall``, the reading-hours outside its limits,
-        ``shortfall_in``, how long until that first happens, ``plan_cost``, and ``plan_penalty``
-        where the plan has a penalty.
+        expects over its whole horizon: ``plan_cost``; ``plan_penalty`` where the plan has a
+        penalty; and where it has a ``lower`` or ``upper``, ``shortfall``, the reading-hours
+        outside them, ``shortfall_in``, how long until that first happens, and ``backoff``.
 
         Args:
             bindings (dict): this cycle's bindings

@@ -879,9 +879,9 @@ def _outside(reading, step):
 #: the cost is still falling at its edge.
 HOLD_WIDENINGS = 12
 
-#: How many times the setpoint's search halves the gap around the edge of the readings that cost
-#: the least, from one grid spacing down to well below any sensor's resolution.
-EDGE_HALVINGS = 40
+#: The most times the setpoint's search halves the gap around the edge of the readings that cost
+#: the least: enough to take the widest gap :data:`HOLD_WIDENINGS` allows down to rounding.
+EDGE_HALVINGS = 100
 
 
 @dataclass(frozen=True)
@@ -993,7 +993,10 @@ class _Holding:
 
         Readings that all cost the least, such as every one a heater need not heat that carries no
         penalty, are one choice to the plan, and the edge it would let the reading fall to is the
-        target. Where that side runs to the end of the grid nothing bounds it, and ``found`` stands.
+        target. **Where the ties run to the end of the grid, the search carries on past it**,
+        each reading tried fourfold further out, up to :data:`HOLD_WIDENINGS` times, since a
+        penalty's kink may lie further below where the room settles than the grid reached. Only
+        where they still tie there does nothing bound that side, and ``found`` stands.
 
         Args:
             found (float): the best reading found
@@ -1006,24 +1009,57 @@ class _Holding:
         best = self.key(found)
         if best is None:
             return found
+        bracket = self._bracket(found, best, grid, drift)
+        return found if bracket is None else self._halve(*bracket, best)
+
+    def _bracket(self, found, best, grid, drift):
+        """Return the last reading that ties with the best and the first past it that does not.
+
+        Args:
+            found (float): the best reading found
+            best (tuple): its key
+            grid (list): the readings searched, lowest first
+            drift (int): which way the devices push, 1 or -1
+
+        Returns:
+            tuple or None: (tied, beyond); None where every reading tried ties
+        """
         tied = found
         for candidate in sorted((x for x in grid if drift * (found - x) > 0), key=lambda x: drift * (found - x)):
             if not self._ties(candidate, best):
-                break
+                return tied, candidate
             tied = candidate
-        else:
-            return found
-        # Between the last reading that ties and the first that does not, halved until the gap
-        # is rounding: a penalty's kink, such as a margin below the dew point, lies there.
-        beyond = candidate
+        reach = (grid[-1] - grid[0]) or max(1.0, abs(found))
+        for _ in range(HOLD_WIDENINGS):
+            candidate = tied - drift * reach
+            if not self._ties(candidate, best):
+                return tied, candidate
+            tied, reach = candidate, reach * 4
+        return None
+
+    def _halve(self, tied, beyond, best):
+        """Return where the readings that tie with the best end, between one that does and one that does not.
+
+        Halved until the gap is rounding: a penalty's kink, such as a margin below the dew point,
+        lies there. A limit or a place an option settles the reading there is the edge exactly,
+        rather than the last halving short of it.
+
+        Args:
+            tied (float): a reading that ties
+            beyond (float): one past it that does not
+            best (tuple): the best reading's key
+
+        Returns:
+            float: the edge
+        """
         for _ in range(EDGE_HALVINGS):
+            if abs(beyond - tied) <= 1e-12 * max(1.0, abs(tied)):
+                break
             middle = (tied + beyond) / 2
             if self._ties(middle, best):
                 tied = middle
             else:
                 beyond = middle
-        # A limit or a place an option settles the reading there is the edge exactly, rather than
-        # the last halving short of it.
         marks = [limit for limit in (self.step.lower, self.step.upper) if limit is not None]
         if self.settles:
             marks.extend(self.places.values())

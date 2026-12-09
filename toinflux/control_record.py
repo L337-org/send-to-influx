@@ -167,8 +167,8 @@ class ControlRecord(DataHandler):
             "plan.penalty plus the plan.cost price times the power that would hold it, from the model with its "
             "bias, keeping the plan's limits as backoff moved them first, and of readings that cost the same "
             "the lowest for a heater. While the plan runs its devices, the most demanding such target from now "
-            "until it next starts them, so it stands above input while a heater runs; otherwise the one for "
-            "now. Its target, as the rule is the PID's; "
+            "until it next starts them, so it usually stands above input while a heater runs; otherwise the "
+            "one for now. Its target, as the rule is the PID's; "
             "shortfall says when it cannot get there, and predicted where it expects to be by the end of the "
             "cycle.",
         },

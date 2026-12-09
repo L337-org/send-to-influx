@@ -82,8 +82,8 @@ On a planned cycle, `setpoint` is now where the plan wants the reading, whether 
 there: the reading that would cost least to hold, its `penalty` plus its `cost` price times the
 power that would hold it, keeping the plan's limits first and, of readings that cost the same, the
 lowest for a heater. While the plan runs its devices it is the most demanding of those targets
-until it next starts them, so it stands above the room while a heater runs and below it while
-none does. It is the plan's target, as `pid.setpoint` is the PID's, and the same kind of figure
+until it next starts them, so it usually stands above the room while a heater runs and below it
+while none does; `CONTROLS.md` describes when it does not. It is the plan's target, as `pid.setpoint` is the PID's, and the same kind of figure
 every cycle. In 7.1
 it was the lowest the plan was content to let the reading go on some cycles and where it intended
 to hold it on others, so nothing said which. `predicted`, removed in 7.1, is written again on
