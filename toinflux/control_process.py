@@ -1249,8 +1249,7 @@ class ControlProcess:
         self._problems.cleared("plan", "Control %r is planning again, so its plan drives the devices", self.name)
         fields["planned"] = True
         fields["estimate"] = estimate
-        fields["backoff"] = backoff
-        self._record_plan(fields, outlook.plan)
+        self._record_plan(fields, outlook.plan, backoff)
         # How much of its allowance planning took, reads included, so a plan close to running out
         # of time shows before one does.
         fields["planning_share"] = (time.monotonic() - began) / allowance if allowance > 0 else 0.0
@@ -1287,14 +1286,19 @@ class ControlProcess:
                 "setpoint_unbounded", "Control %r has a cheapest reading to aim for again", self.name
             )
 
-    def _record_plan(self, fields, plan) -> None:
+    def _record_plan(self, fields, plan, backoff) -> None:
         """Add what the plan expects over its horizon to the cycle's fields, and log a change in it.
 
         Args:
             fields (dict): the fields for this cycle's point, added to in place
             plan (Plan): this cycle's plan
+            backoff (float): how far this cycle moved the plan's limits in
         """
-        fields["shortfall"] = plan.excursion
+        # Both say something only about limits, so a plan priced by a penalty alone leaves them
+        # out rather than writing a 0 and a distance that moves nothing.
+        if self.lookahead.lower is not None or self.lookahead.upper is not None:
+            fields["backoff"] = backoff
+            fields["shortfall"] = plan.excursion
         fields["plan_cost"] = plan.cost
         if any(planned.step.penalty is not None for planned in plan.steps):
             fields["plan_penalty"] = plan.penalty

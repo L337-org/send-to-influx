@@ -819,19 +819,26 @@ to. This is what must not change and why.
 - **Each controller's terms are recorded only on the cycles it decides.** A planned cycle has
   no PID terms or gains (`StepTerms` carries None, and `ControlRecord.write()` leaves them out),
   since a shadow PID's numbers beside a level it did not choose would mislead anyone tuning it.
-  It records `model_bias`, `estimate` and `backoff`, `planning_share` (the share of its allowance
+  It records `model_bias`, `estimate` and `backoff` (with a limit), `planning_share` (the share of its allowance
   planning took), and `rule_setpoint`, what the PID would aim for. A rule that cannot be evaluated leaves
   `rule_setpoint` out and is said once, rather than failing a cycle the plan decides.
 - **A planned cycle's setpoint is where the plan wants the reading, whatever it can do now**
   (`planner.cheapest_hold()`), as `pid.setpoint` is: the reading cheapest to hold, limits first,
-  costed with every rung so no gate, cap or held device moves it. `shortfall` says it is out of
-  reach; `predicted` (`Plan.next_reading`) is where the reading will get to. Neither is chased:
-  the plan commands a level. **Rejected:** only readings the devices can hold, which recorded an
+  costed with every rung so no gate, cap or held device moves it; ties go to the edge the devices
+  push from, so a warm-enough room sits above it. While the plan pushes, the most demanding
+  step target until it next pushes (`Lookahead._setpoint()`), so the setpoint rises above the
+  reading when heat is bought for an hour ahead. `shortfall` says it is out of reach;
+  `predicted` (`Plan.next_reading`) is where the reading will get to. Neither is chased: the plan
+  commands a level. **Rejected:** only readings the devices can hold, which recorded an
   unreachable floor as full power's reach; no setpoint where there is no answer, which reads as
   unchanged; `predicted` in its place, two meanings in one field; 7.1's target, a permission on
-  some cycles and a prediction on others. With them go `shortfall`, `shortfall_in` (a lead, since
-  InfluxQL cannot subtract `time`), `plan_cost`, `plan_penalty` and a log line when a shortfall
-  starts or stops. Only `pid.starting_output` reads `setpoint`; `output.max_level` may not.
+  some cycles and a prediction on others; the first step's target alone, which sat below the room
+  while heating for a clearer hour; ties to the nearest reading, which followed the room all day;
+  a per-step target in `control_plan`, which shows the aim only beside a graph of the future.
+  With them go `shortfall`, `shortfall_in` (a lead, since InfluxQL cannot subtract `time`),
+  `plan_cost`, `plan_penalty` and a log line when a shortfall starts or stops; `shortfall` and
+  `backoff` only with a limit. Only `pid.starting_output` reads `setpoint`; `output.max_level`
+  may not.
 - **Before a stretch the devices are left unchanged through, the plan's rung for it is
   commanded.** `Lookahead.level_to_leave()` gives the level of the rung the step before the first
   holding one chose, where that is the present step, or where the next cycle will not act

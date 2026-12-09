@@ -80,14 +80,18 @@ query on its `setpoint`. Nothing needs doing for a control to keep working.
 
 On a planned cycle, `setpoint` is now where the plan wants the reading, whether or not it can get
 there: the reading that would cost least to hold, its `penalty` plus its `cost` price times the
-power that would hold it, keeping the plan's limits first. It is the plan's target, as
-`pid.setpoint` is the PID's, and the same kind of figure every cycle. In 7.1
+power that would hold it, keeping the plan's limits first and, of readings that cost the same, the
+lowest for a heater. While the plan runs its devices it is the most demanding of those targets
+until it next starts them, so it stands above the room while a heater runs and below it while
+none does. It is the plan's target, as `pid.setpoint` is the PID's, and the same kind of figure
+every cycle. In 7.1
 it was the lowest the plan was content to let the reading go on some cycles and where it intended
 to hold it on others, so nothing said which. `predicted`, removed in 7.1, is written again on
 planned cycles: the reading the plan intends by the end of the cycle, as in 7.0, which the next
 cycle's `input` can be read against. New fields on planned cycles say what the plan expects over
 its horizon: `shortfall`, how far outside its limits in reading-hours, `shortfall_in`, how long
-until then, and `plan_cost`. The log says when a plan starts or stops expecting a shortfall.
+until then, and `plan_cost`. `shortfall` and `backoff` are written only for a plan with a
+`lower` or `upper`, since without one they say nothing. The log says when a plan starts or stops expecting a shortfall.
 
 **What happens if you do nothing:** a panel on `setpoint` for a planned control shows where the
 plan wants the reading from the upgrade on: for a heater against a floor with no penalty, the

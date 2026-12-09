@@ -60,6 +60,7 @@ from toinflux.planner import (
     Step,
     cheapest_hold,
     draw,
+    drift_of,
     forecast_change,
     forecast_reach,
     forecast_spacing,
@@ -378,13 +379,8 @@ class Lookahead:
                 steps[index], lower=following.lower, upper=following.upper, limits=following.limits
             )
         planning_model = self.model if model is None else model
-        # **Where the control wants the reading, whatever it may do now**: the first step's terms
-        # with every rung on the ladder, so not narrowed by a gate or cap, by what can be left in
-        # place, or by a device inside its minimum. A heater the gate keeps off above 5 does not
-        # make holding 6 free, and one that must stay on two more minutes does not move the target.
-        target = cheapest_hold(
-            planning_model, dataclasses.replace(steps[0], options=self._rungs(cycle=True), allowed=None), reading
-        )
+        # The setpoint is worked out from the steps before they are narrowed below.
+        aimed = tuple(steps)
         # The step that chooses for a stretch the devices are left in chooses only what can be left
         # in place: a mix of two stages that switch something is time-shared within each cycle,
         # so after the last one the devices sit at one stage or the other, never the mix.
@@ -412,6 +408,7 @@ class Lookahead:
             commitment=self._commitment(states, remaining),
             **kwargs,
         )
+        target = self._setpoint(planning_model, aimed, plan, reading)
         return Outlook(
             plan=plan,
             sources=tuple(sources),
@@ -421,6 +418,60 @@ class Lookahead:
             setpoint=target.reading,
             setpoint_unbounded=target.unbounded,
         )
+
+    def _setpoint(self, model, steps, plan, reading):
+        """Return where the control wants the reading: the target its devices are running for.
+
+        **Each step's target is the reading cheapest to hold under that step's conditions**
+        (:func:`~toinflux.planner.cheapest_hold`), with every rung on the ladder, so not narrowed
+        by a gate or cap, by what can be left in place, or by a device inside its minimum. A
+        heater the gate keeps off above 5 does not make holding 6 free, and one that must stay on
+        two more minutes does not move the target.
+
+        **Where the plan runs its devices now, the most demanding target from now until it next
+        starts them again**: heat bought now is for the steps it runs over and those it carries
+        the reading through after, up to where the next heat is bought. So the setpoint stands
+        past the reading while the plan pushes, even where the push is for a colder hour ahead
+        than this one. Where the plan runs nothing now, this step's target alone: nothing now is
+        working towards a later one. Where the devices push both ways, so "running" has no one
+        direction, likewise this step's alone.
+
+        Args:
+            model (PlantModel): the model planned with
+            steps (tuple): the Steps, before the plan's narrowing
+            plan (Plan): the plan made from them
+            reading (float): the reading now
+
+        Returns:
+            Target: the setpoint, and whether its search found a cheapest reading
+
+        Raises:
+            PlanningError: where a step's target cannot be worked out
+        """
+        drift = drift_of(model)
+        rungs = self._rungs(cycle=True)
+
+        def target(index):
+            whole = dataclasses.replace(steps[index], options=rungs, allowed=None)
+            return cheapest_hold(model, whole, reading, drift)
+
+        def pushes(index):
+            # Further the devices' way than the ladder's least push under the same inputs.
+            planned = plan.steps[index]
+            if planned.option.rung is None:
+                return False
+            inputs = planned.step.inputs
+            least = min(drift * model.rate(0.0, option.outputs, inputs) for option in rungs)
+            return drift * model.rate(0.0, planned.option.outputs, inputs) > least + 1e-12
+
+        if not drift or not pushes(0):
+            return target(0)
+        end = 1
+        while end < len(plan.steps) and pushes(end):
+            end += 1
+        while end < len(plan.steps) and not pushes(end):
+            end += 1
+        return max((target(index) for index in range(end)), key=lambda found: drift * found.reading)
 
     def _commitment(self, states, remaining):
         """Return what the devices are committed to now, for the plan's one-cycle steps.
