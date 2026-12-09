@@ -816,12 +816,13 @@ to. This is what must not change and why.
   digests only a document that validates, since a hand-edited one can hold mixed key types the
   digest cannot sort. The bias half is passed on beside it as `plan.model_bias`, judged against
   `bias_fingerprint()` as the control judges it.
-- **Each controller's terms are recorded only on the cycles it decides.** A planned cycle has
-  no PID terms or gains (`StepTerms` carries None, and `ControlRecord.write()` leaves them out),
-  since a shadow PID's numbers beside a level it did not choose would mislead anyone tuning it.
-  It records `model_bias`, `estimate` and `backoff` (with a limit), `planning_share` (the share of its allowance
-  planning took), and `rule_setpoint`, what the PID would aim for. A rule that cannot be evaluated leaves
-  `rule_setpoint` out and is said once, rather than failing a cycle the plan decides.
+- **Each controller's terms are recorded only on the cycles it decides.** A planned cycle has no
+  PID terms or gains (`StepTerms` carries None, and `ControlRecord.write()` leaves them out),
+  since a shadow PID's numbers beside a level it did not choose would mislead anyone tuning it. It
+  records `model_bias`, `estimate` and `backoff` (with a limit), `planning_share` (the share of
+  its allowance planning took), and `rule_setpoint`, what the PID would aim for. A rule that
+  cannot be evaluated leaves `rule_setpoint` out and is said once, rather than failing a cycle the
+  plan decides.
 - **A planned cycle's setpoint is where the plan wants the reading, whatever it can do now**
   (`planner.cheapest_hold()`), as `pid.setpoint` is: the reading cheapest to hold, limits first,
   costed with every rung so no gate, cap or held device moves it; ties go to the edge the devices

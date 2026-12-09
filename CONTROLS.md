@@ -1975,7 +1975,8 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
   actually told to do. It should hover around zero; a step in it is something the model does not
   know about, such as a door left open.
 * **`estimate`** and **`backoff`**, on a planned cycle, are where the plan took the reading to be
-  and how far it moves its limits in, the latter only where it has a `lower` or `upper`: see [When the reading is noisy](#when-the-reading-is-noisy).
+  and how far it moves its limits in, the latter only where it has a `lower` or `upper`: see [When
+  the reading is noisy](#when-the-reading-is-noisy).
 * **`planned`** says which cycles the plan decided. A control often false is not planning, and
   `get_control_state` says why. **`planning_share`** creeping towards 1 says it soon will not:
   a shorter `horizon_hours` or a longer `step_minutes` plans faster.
