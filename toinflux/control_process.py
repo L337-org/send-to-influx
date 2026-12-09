@@ -489,8 +489,8 @@ def _timings(began, read, ended, allowance):
 
     Returns:
         str: the reads' and the planning's seconds against the allowance, and what to look at:
-        InfluxDB where the reads took most of it, since a smaller plan reads much the same, and
-        the plan's size where the planning did
+        InfluxDB where the reads took most of it, since they cover every lead the source
+        collects whatever the plan's size, and the plan's size where the planning did
     """
     reads = (ended if read is None else read) - began
     planning = ended - began - reads
