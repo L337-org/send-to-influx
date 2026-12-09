@@ -65,7 +65,8 @@ _FILE_RE = re.compile(r"(?P<process>.+)\.log(?:\.(?P<backup>\d+))?")
 
 #: Every level name this project logs at, to its number. Its own table rather than
 #: ``logging.getLevelName``, whose name-to-number direction is deprecated, and rather than
-#: ``logging.getLevelNamesMapping``, which 3.10 lacks.
+#: ``logging.getLevelNamesMapping``, which adds aliases (``WARN``, ``FATAL``) and ``NOTSET``
+#: that ``read_logs`` would then offer a caller as levels it can filter on.
 LEVELS = {
     "DEBUG": logging.DEBUG,
     "INFO": logging.INFO,

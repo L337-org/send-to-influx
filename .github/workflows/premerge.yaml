@@ -57,27 +57,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python environment
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
-          # Caches pip's downloads, not the installed environment, so every job still
-          # installs from the current requirements; it only stops every job fetching the
-          # same wheels from PyPI.
-          cache: pip
-          cache-dependency-path: |
-            requirements*.txt
-            pyproject.toml
+          # Creates .venv and puts its bin/ on PATH, so the steps below run its tools.
+          activate-environment: true
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+        # --locked: a uv.lock that no longer matches pyproject.toml fails the job instead of
+        # being silently re-resolved.
+        run: uv sync --locked
 
       - name: Run pytest with coverage
         # `-n auto` is one worker per core. pytest-cov combines the workers' data, so the
@@ -108,19 +103,17 @@ jobs:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python environment
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
-          cache: pip
-          cache-dependency-path: |
-            requirements*.txt
-            pyproject.toml
+          # Creates .venv and puts its bin/ on PATH, so the steps below run its tools.
+          activate-environment: true
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+        # --locked: a uv.lock that no longer matches pyproject.toml fails the job instead of
+        # being silently re-resolved.
+        run: uv sync --locked
 
       # Runs the broker as a container rather than installing it with apt. The apt route
       # wedged a run for 12+ minutes on `apt-get update` against an unresponsive mirror, with
@@ -220,19 +213,17 @@ jobs:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python environment
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.10"
-          cache: pip
-          cache-dependency-path: |
-            requirements*.txt
-            pyproject.toml
+          python-version: "3.11"
+          # Creates .venv and puts its bin/ on PATH, so the steps below run its tools.
+          activate-environment: true
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+        # --locked: a uv.lock that no longer matches pyproject.toml fails the job instead of
+        # being silently re-resolved.
+        run: uv sync --locked
 
       - name: Run flake8
         run: flake8
@@ -250,19 +241,17 @@ jobs:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python environment
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.10"
-          cache: pip
-          cache-dependency-path: |
-            requirements*.txt
-            pyproject.toml
+          python-version: "3.11"
+          # Creates .venv and puts its bin/ on PATH, so the steps below run its tools.
+          activate-environment: true
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+        # --locked: a uv.lock that no longer matches pyproject.toml fails the job instead of
+        # being silently re-resolved.
+        run: uv sync --locked
 
       - name: Run mypy
         run: mypy toinflux sendtoinflux.py
@@ -279,6 +268,11 @@ jobs:
     steps:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # No Python from it: build-deb.sh builds the venv from /usr/bin/python3, the interpreter
+      # the target has. uv only installs the locked dependencies into it.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Build .deb package
         run: packaging/deb/build-deb.sh
@@ -303,19 +297,17 @@ jobs:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python environment
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.10"
-          cache: pip
-          cache-dependency-path: |
-            requirements*.txt
-            pyproject.toml
+          python-version: "3.11"
+          # Creates .venv and puts its bin/ on PATH, so the steps below run its tools.
+          activate-environment: true
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+        # --locked: a uv.lock that no longer matches pyproject.toml fails the job instead of
+        # being silently re-resolved.
+        run: uv sync --locked
 
       - name: Run pytest
         # Without the closed-loop nights: they test what the planner decides, which does not

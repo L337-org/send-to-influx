@@ -13,8 +13,21 @@ description = "Collect smart-home and energy device metrics into InfluxDB, with 
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE.md"]
-requires-python = ">=3.10"
-dynamic = ["dependencies"]
+requires-python = ">=3.11"
+# Ranges, not pins: uv.lock records the exact versions everything is built and tested with, and
+# these say which versions a re-lock may move to.
+dependencies = [
+    "requests~=2.34.2",
+    "urllib3~=2.8.0",
+    "pyyaml~=6.0.4",
+    "speedtest-cli~=2.1.3",
+    "paho-mqtt~=2.2.0",
+    "mcp~=2.3.0",
+    # The PID itself. Pure Python (simple_pid-2.0.1-py3-none-any.whl), so unlike mcp's compiled
+    # dependencies it needs no compiled-wheel matrix: one wheel serves every supported minor and both
+    # architectures the .deb is built for.
+    "simple-pid~=2.0.1",
+]
 
 [project.urls]
 Homepage = "https://github.com/L337-org/send-to-influx"
@@ -29,8 +42,42 @@ py-modules = ["sendtoinflux"]
 [tool.setuptools.packages.find]
 include = ["toinflux*"]
 
-[tool.setuptools.dynamic]
-dependencies = { file = ["requirements.txt"] }
+# Installed by `uv sync` alongside the package itself, which it installs editable.
+[dependency-groups]
+dev = [
+    "black~=26.10.1",
+    "flake8~=7.4.1",
+    "flake8-bugbear~=26.10.27",
+    "flake8-black~=0.5.0",
+    # Docstring rules (pydocstyle). Installing this turns D on by default, which is why the
+    # convention, the decorator exemption and the backlog ignore-list all land in tox.ini in
+    # the same change - without them this pin alone would fail CI on the whole existing backlog.
+    "flake8-docstrings~=1.7.0",
+    # Docstring/signature agreement (pydoclint). pydocstyle only checks the sections a docstring
+    # chose to write, so a function that documents no parameters at all passes it entirely. This
+    # is the check that closes that, and it registers as a flake8 plugin, so it runs in the job
+    # that already gates.
+    "pydoclint~=0.12.0",
+    "pytest~=9.2.0",
+    "pytest-cov~=7.1.0",
+    # Runs the suite across the runner's cores in CI (`-n auto`). Not in addopts, so a local
+    # `pytest` stays serial and a single test still runs in-process under a debugger.
+    "pytest-xdist~=3.8.0",
+    "mypy~=2.4.1",
+    # For the SPDX licence-list check in tests/test_repo_hygiene.py. pytest already pulls
+    # packaging in, but only at >=22, and packaging.licenses arrived in 24.2 - so a floor
+    # that actually has the module is declared here rather than inherited by luck.
+    "packaging~=26.4.0",
+    # The test harness generates its stub Hue bridge's TLS certificate with it, per run.
+    "cryptography~=51.0.1",
+    "types-PyYAML~=6.0.12",
+    "types-requests~=2.33.0",
+]
+
+[tool.uv]
+# A floor, not a pin: uv refuses to run below it, so every environment that installs from the
+# lock reads it with a uv at least this new.
+required-version = ">=0.13.13"
 
 [tool.black]
 line-length = 120
@@ -38,9 +85,9 @@ line-length = 120
 # target from the syntax it finds and the interpreter running it - on this machine it inferred
 # py315 while running on 3.14, warning on every invocation - so "formatted correctly" could
 # differ between a developer's machine and CI, which is the one thing a formatter must not do.
-# py310 also guarantees the output stays parseable on every version the project supports, which
-# requires-python and the .deb's PYTHON_MIN_SUPPORTED_MINOR both put at 3.10.
-target-version = ["py310"]
+# py311 also guarantees the output stays parseable on every version the project supports, which
+# requires-python and the .deb's PYTHON_MIN_SUPPORTED_MINOR both put at 3.11.
+target-version = ["py311"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

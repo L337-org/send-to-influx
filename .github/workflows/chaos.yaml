@@ -51,15 +51,17 @@ jobs:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python environment
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: '3.13'
+          # Creates .venv and puts its bin/ on PATH, so the steps below run its tools.
+          activate-environment: true
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+        # --locked: a uv.lock that no longer matches pyproject.toml fails the job instead of
+        # being silently re-resolved.
+        run: uv sync --locked
 
       - name: Run the chaos scenarios
         env:
@@ -85,15 +87,17 @@ jobs:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python environment
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: '3.13'
+          # Creates .venv and puts its bin/ on PATH, so the steps below run its tools.
+          activate-environment: true
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+        # --locked: a uv.lock that no longer matches pyproject.toml fails the job instead of
+        # being silently re-resolved.
+        run: uv sync --locked
 
       - name: Run the planned controls' nights at full length
         env:

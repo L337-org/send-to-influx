@@ -265,17 +265,16 @@ genuinely new one. When it is, do all of these in the same change:
 
 ## Local development
 
-On Intel macOS, installing dev dependencies builds `cryptography` (pulled in transitively via
-`mcp` -> `pyjwt[crypto]`) from source, since it has shipped no `x86_64`/`universal2` macOS wheel
-since 49.0.0 - this needs Rust and OpenSSL 3.x installed first: `brew install rust openssl@3`.
-Apple Silicon and Linux are unaffected; this is a permanent upstream change, not something to
-work around by pinning `cryptography` here.
+Where a dependency publishes no wheel for your platform, uv builds it from source. If that build
+fails for want of Rust or OpenSSL, install them first (on macOS: `brew install rust openssl@3`).
 
 ```bash
-# Setup (creates .venv, installs runtime + dev deps, editable-installs the package itself
-# so __version__ resolves to something other than "0.0.0-dev")
-python -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
+# Setup (creates .venv, installs the locked runtime + dev deps, editable-installs the package
+# itself so __version__ resolves to something other than "0.0.0-dev")
+uv sync
+
+# After changing a dependency range or the version in pyproject.toml - commit uv.lock with it
+uv lock
 
 # Run the app
 .venv/bin/python sendtoinflux.py --source hue --print   # print parsed data instead of sending it
@@ -297,7 +296,7 @@ python -m venv .venv
 CI (`.github/workflows/premerge.yaml`) runs on every push and pull request, and must pass before
 merging:
 
-- `pytest` (with coverage), matrixed across Python 3.10-3.14.
+- `pytest` (with coverage), matrixed across Python 3.11-3.14.
 - `flake8` - max line length 120, max complexity 10.
 - `mypy` - permissive config (see `pyproject.toml`'s `[tool.mypy]`); doesn't require exhaustive
   type-hint coverage, but shouldn't introduce new errors.

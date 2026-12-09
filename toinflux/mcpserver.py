@@ -476,7 +476,7 @@ def build_mcp_server(settings, settings_file=None, supervisor=None):
     except ImportError as exc:
         raise ConfigError(
             f"The MCP server is enabled but the 'mcp' package could not be imported ({render_external(exc)}). "
-            "On a source checkout, run: .venv/bin/pip install -r requirements.txt"
+            "On a source checkout, run: uv sync"
         ) from exc
 
     mcp_settings = settings["mcp"]

@@ -414,7 +414,7 @@ class TestToolDescriptionsDiscriminate:
 class TestTheSurfaceIsVersionIndependent:
     """The same bytes on every supported Python, and nothing bypassing the registrar.
 
-    CPython 3.13 strips a docstring's leading indentation at compile time and 3.10-3.12
+    CPython 3.13 strips a docstring's leading indentation at compile time and 3.11-3.12
     do not, while the SDK advertises ``fn.__doc__`` verbatim - so before
     ``register_tool()`` existed, the older half of the supported range shipped every
     continuation line with eight leading spaces on it, 1,272 bytes of whitespace across
@@ -425,7 +425,7 @@ class TestTheSurfaceIsVersionIndependent:
     def test_every_advertised_description_is_already_normalised(self, surface):
         # cleandoc is idempotent, so a correctly registered description equals its own
         # cleandoc - and an un-dedented one does not, because a common margin is exactly
-        # what cleandoc removes. Real on 3.10-3.12, trivially true on 3.13+.
+        # what cleandoc removes. Real on 3.11-3.12, trivially true on 3.13+.
         #
         # Deliberately not "no line starts with whitespace": the bullet lists in
         # query_history and get_data_range wrap with a two-space hanging indent, which is

@@ -22,6 +22,7 @@ import ast
 import os
 import re
 import subprocess
+import tomllib
 from collections import Counter
 from pathlib import Path
 
@@ -157,7 +158,7 @@ def test_at_least_one_file_is_searched():
         "postrm",
         "config",
         "pyproject.toml",
-        "requirements.txt",
+        "uv.lock",
         "CODEOWNERS",
         "send-to-influx.rsyslog",
         "send-to-influx.logrotate",
@@ -222,33 +223,39 @@ def _workflow_jobs():
             yield relative, name, job
 
 
+def _pyproject():
+    """The parsed ``pyproject.toml``.
+
+    Returns:
+        dict: the document as ``tomllib`` reads it
+    """
+    with open(REPO_ROOT / "pyproject.toml", "rb") as handle:
+        return tomllib.load(handle)
+
+
 def _declared_minimum_pythons():
     """The minimum supported Python minor, as each place that declares it states it.
 
-    Read with regexes rather than a TOML parser on purpose: ``tomllib`` is stdlib only from
-    3.11, and the suite runs on 3.10 in CI. Each pattern asserts it matched, so a file
-    reshuffled beyond their reach fails loudly instead of quietly checking nothing.
+    Each lookup asserts it found something, so a file reshuffled beyond its reach fails loudly
+    instead of quietly checking nothing.
 
     Returns:
         dict: ``{source description: minor version}``
     """
     found = {}
 
-    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    # Capture the whole specifier, then find the floor inside it. Matching the minor directly
-    # against the closing quote would reject the perfectly ordinary ">=3.10,<4" - and would do
-    # so as "could not find requires-python", sending the reader hunting for a line that is
-    # plainly there. The floor is whatever `>=` or `~=` states; an upper bound is not a floor.
-    requires = re.search(r'^requires-python\s*=\s*"([^"]*)"', pyproject, re.M)
+    pyproject = _pyproject()
+    requires = pyproject.get("project", {}).get("requires-python")
     assert requires, "could not find requires-python in pyproject.toml"
-    floor = re.search(r"(?:>=|~=)\s*3\.(\d+)", requires.group(1))
-    assert floor, f"requires-python is {requires.group(1)!r}, which states no 3.x lower bound"
+    # The floor is whatever `>=` or `~=` states; an upper bound such as "<4" is not a floor.
+    floor = re.search(r"(?:>=|~=)\s*3\.(\d+)", requires)
+    assert floor, f"requires-python is {requires!r}, which states no 3.x lower bound"
     found["pyproject requires-python"] = int(floor.group(1))
 
-    targets = re.search(r"^target-version\s*=\s*\[([^\]]*)\]", pyproject, re.M)
+    targets = pyproject.get("tool", {}).get("black", {}).get("target-version")
     assert targets, "could not find [tool.black] target-version in pyproject.toml"
-    minors = [int(m) for m in re.findall(r'"py3(\d+)"', targets.group(1))]
-    assert minors, f"target-version {targets.group(1)!r} names no py3XX version"
+    minors = [int(m.group(1)) for m in map(re.compile(r"py3(\d+)").fullmatch, targets) if m]
+    assert minors, f"target-version {targets!r} names no py3XX version"
     found["black target-version"] = min(minors)
 
     build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
@@ -423,22 +430,18 @@ def test_the_declared_licence_agrees_across_the_project():
     existed: the modules said "MIT License" while pyproject pointed at a file, so neither
     stated a machine-readable identifier and no single value was authoritative.
 
-    Read with a regex rather than ``tomllib`` for the same reason as the Python floor above:
-    ``tomllib`` is stdlib only from 3.11 and the suite runs on 3.10 in CI.
-
     A relicence now has to touch both places or fail here, which is the whole point - the
     licence a package advertises and the licence its source claims disagreeing is the one
     outcome worth a test.
     """
     from packaging.licenses import canonicalize_license_expression
 
-    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    declared = re.search(r'^license\s*=\s*"([^"]*)"', pyproject, re.M)
-    assert declared, (
+    declared = _pyproject().get("project", {}).get("license")
+    assert isinstance(declared, str), (
         "could not find a string `license` in pyproject.toml. PEP 639 deprecated the table "
         "forms, so a `license = { file = ... }` here is the thing to fix rather than this test"
     )
-    packaged = canonicalize_license_expression(declared.group(1))
+    packaged = canonicalize_license_expression(declared)
 
     disagreeing = {}
     for path in _modules_that_carry_a_header():
@@ -756,21 +759,52 @@ def test_every_documented_constant_matches_its_source():
     assert not stale, "documented figures no longer match their source:\n  " + "\n  ".join(stale)
 
 
-def test_the_documented_rpds_py_hold_matches_requirements():
-    """Two documents restate the `rpds-py` hold; `requirements.txt` owns it.
+def test_the_lock_gives_every_runtime_package_one_version():
+    """The .deb's one venv serves every supported Python, so the lock must not fork it.
 
-    The hold exists so a wheel version cannot drop a Python minor the .deb supports, so a
-    document naming the wrong one misleads a reader about which minors can still be built -
-    the one question the hold exists to answer.
+    uv resolves for every Python in requires-python and may lock a package at a different
+    version for each, which is fine for a venv built per interpreter. The .deb is not: its
+    venv is built once, by whichever interpreter the build host has, and installed on every
+    supported minor. A forked runtime package would let the build host decide which version
+    every target gets - which is how a package built on 3.12 once shipped versions needing
+    3.11 to targets the package still accepted on 3.10. Dev dependencies may fork freely.
+
+    The walk follows dependency edges, and the extras an edge asks for (``pyjwt[crypto]`` is
+    how ``cryptography`` arrives), without evaluating markers, so it may count a package only
+    some platforms install; that errs towards failing, never towards silence.
     """
-    requirements = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
-    pin = re.search(r"^rpds-py(~=[\d.]+)", requirements, re.M)
-    assert pin, "could not find the rpds-py pin in requirements.txt"
-    for relative in ("architecture/mcp-server.md", "architecture/packaging.md"):
-        text = re.sub(r"\s+", " ", (REPO_ROOT / relative).read_text(encoding="utf-8"))
-        assert (
-            pin.group(1) in text
-        ), f"{relative} does not state the rpds-py hold {pin.group(1)!r} from requirements.txt"
+    with open(REPO_ROOT / "uv.lock", "rb") as handle:
+        lock = tomllib.load(handle)
+    versions = {}
+    # name -> (plain dependency edges, {extra: edges}); each edge is (name, extras it asks for)
+    graph = {}
+    for package in lock["package"]:
+        versions.setdefault(package["name"], set()).add(package["version"])
+        plain, extras = graph.setdefault(package["name"], (set(), {}))
+        plain.update((dep["name"], tuple(dep.get("extra", ()))) for dep in package.get("dependencies", ()))
+        for extra, deps in package.get("optional-dependencies", {}).items():
+            extras.setdefault(extra, set()).update((dep["name"], tuple(dep.get("extra", ()))) for dep in deps)
+    project = _pyproject()["project"]["name"]
+    assert project in graph, f"uv.lock has no entry for {project!r} - is it the lock for this project?"
+    seen, pending = set(), [(project, ())]
+    while pending:
+        node = pending.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        name, wanted = node
+        plain, extras = graph.get(name, (set(), {}))
+        pending.extend(plain)
+        for extra in wanted:
+            pending.extend(extras.get(extra, ()))
+    runtime = {name for name, _ in seen}
+    forked = {name: sorted(versions[name]) for name in runtime if len(versions[name]) > 1}
+    assert not forked, (
+        "uv.lock locks these runtime packages at more than one version, by Python version, so "
+        "the .deb would ship whichever the build host's interpreter picks. Cap them in "
+        "pyproject.toml at a version every supported Python can use:\n  "
+        + "\n  ".join(f"{name}: {', '.join(found)}" for name, found in sorted(forked.items()))
+    )
 
 
 def test_every_dynamic_tag_value_in_a_header_is_escaped():

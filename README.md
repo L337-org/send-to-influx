@@ -378,11 +378,11 @@ Running the script
   - Change the permissions of the file, e.g. `chmod 600 settings.yaml`, so that it's not readable 
   by other users
   - Fill in the values for your devices and InfluxDB
-- Install runtime requirements with `pip install -r requirements.txt`
-  - On Intel macOS, this builds `cryptography` (a transitive dependency via the `mcp` package)
-    from source, since it has shipped no `x86_64`/`universal2` macOS wheel since 49.0.0 - install
-    Rust and OpenSSL 3.x first: `brew install rust openssl@3`. Apple Silicon and Linux are
-    unaffected.
+- Install the runtime requirements with [uv](https://docs.astral.sh/uv/): `uv sync --no-dev`,
+  then run the script as `.venv/bin/python sendtoinflux.py`
+  - Where a dependency publishes no wheel for your platform, uv builds it from source. If that
+    build fails for want of Rust or OpenSSL, install them first (on macOS:
+    `brew install rust openssl@3`).
 - Leave the script running in a screen session and sit back and watch the data roll in.
 
 Alternatively, see [Using the .deb package](#using-the-deb-package) below for a
@@ -532,7 +532,8 @@ L337-org projects' GitHub Releases (new releases appear there within the hour).
 The package is architecture-independent (`all`) - the app and its dependencies are pure Python,
 and any optional compiled accelerators (e.g. PyYAML's) are stripped from the bundled venv at build
 time in favour of their pure-Python fallbacks - so it can be built on any Debian/Ubuntu machine
-(the script requires `/usr/bin/python3` and `dpkg-deb`) and installed on any Debian/Ubuntu
+(the script requires `/usr/bin/python3` at 3.11 or later, `dpkg-deb` and [uv](https://docs.astral.sh/uv/), which
+installs the exact dependency versions in `uv.lock`) and installed on any Debian/Ubuntu
 architecture, including arm64 (e.g. Raspberry Pi). CI builds the package once, as a release does,
 installs it on an arm64 runner on every push/PR and runs `packaging/deb/test-packaging.sh` against
 it - a scenario suite covering upgrade over the latest published release, a fresh debconf-seeded
@@ -547,9 +548,9 @@ A venv's `site-packages` normally lives under `lib/pythonX.Y/`, named after the 
 of the interpreter that created it - which would otherwise tie an installable target to whatever
 Python version happened to be on the build host (e.g. GitHub's CI runner image) rather than
 whatever the *install target* actually has, and those two drift out of sync over time. Since
-everything in the venv is pure Python (see above), `build-deb.sh` symlinks every minor from 3.10
+everything in the venv is pure Python (see above), `build-deb.sh` symlinks every minor from 3.11
 through 3.30's `lib/pythonX.Y` to the one that was actually populated, and declares a matching
-`python3 (>= 3.10), python3 (<< 3.31)` dependency, so the package installs correctly regardless of
+`python3 (>= 3.11), python3 (<< 3.31)` dependency, so the package installs correctly regardless of
 which minor in that range the target's `/usr/bin/python3` happens to be (the upper bound keeps the
 dependency and the symlink range from silently drifting apart - both are bumped together if Python
 ever gets close to 3.30).

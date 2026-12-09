@@ -4,9 +4,8 @@ Manages secrets in systemd-creds for the packaged .deb/systemd install, and make
 direct edits to settings.yaml alongside them.
 
 Only meaningful on a systemd host with systemd-creds (systemd >= 250) - not a
-requirement of the base package, since that would make the whole package
-uninstallable on currently-supported platforms whose systemd is just under that
-(e.g. Ubuntu 22.04/jammy ships 249). Checked at runtime instead; see
+requirement of the base package, since it gates one opt-in feature and the
+collectors run without it. Checked at runtime instead; see
 _require_systemd_creds().
 """
 
