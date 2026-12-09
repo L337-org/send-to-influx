@@ -380,8 +380,9 @@ Running the script
   - Fill in the values for your devices and InfluxDB
 - Install the runtime requirements with [uv](https://docs.astral.sh/uv/): `uv sync --no-dev`,
   then run the script as `.venv/bin/python sendtoinflux.py`
-  - Where a dependency publishes no wheel for your platform, uv builds it from source. On Intel
-    macOS that currently needs Rust and OpenSSL 3.x: `brew install rust openssl@3`.
+  - Where a dependency publishes no wheel for your platform, uv builds it from source. If that
+    build fails for want of Rust or OpenSSL, install them first (on macOS:
+    `brew install rust openssl@3`).
 - Leave the script running in a screen session and sit back and watch the data roll in.
 
 Alternatively, see [Using the .deb package](#using-the-deb-package) below for a

@@ -265,8 +265,8 @@ genuinely new one. When it is, do all of these in the same change:
 
 ## Local development
 
-Where a dependency publishes no wheel for your platform, uv builds it from source. On Intel
-macOS that currently needs Rust and OpenSSL 3.x: `brew install rust openssl@3`.
+Where a dependency publishes no wheel for your platform, uv builds it from source. If that build
+fails for want of Rust or OpenSSL, install them first (on macOS: `brew install rust openssl@3`).
 
 ```bash
 # Setup (creates .venv, installs the locked runtime + dev deps, editable-installs the package
