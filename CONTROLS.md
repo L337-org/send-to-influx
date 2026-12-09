@@ -1706,6 +1706,9 @@ targets below.
 next starts them again**: heat bought now is for the steps it runs over and those it coasts
 through after. So the setpoint stands above the room while a heater runs, even where the heat is
 for a colder or clearer hour ahead. While it runs nothing, the setpoint is the target for now.
+The plan decides all its heat together and records no hour a run is for, so where it heats now
+and tops up shortly before the hour that needs it, the setpoint during the first run stops at
+the top-up and can read the target for now; during the top-up it reads the hour's.
 
 So a heater with a floor and no penalty has its floor plus `backoff` as its setpoint, out of
 reach or not, wherever the room settles unheated; with a penalty, it is where the penalty and the
