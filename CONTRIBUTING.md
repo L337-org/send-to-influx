@@ -265,11 +265,8 @@ genuinely new one. When it is, do all of these in the same change:
 
 ## Local development
 
-On Intel macOS, installing dev dependencies builds `cryptography` (pulled in transitively via
-`mcp` -> `pyjwt[crypto]`) from source, since it has shipped no `x86_64`/`universal2` macOS wheel
-since 49.0.0 - this needs Rust and OpenSSL 3.x installed first: `brew install rust openssl@3`.
-Apple Silicon and Linux are unaffected; this is a permanent upstream change, not something to
-work around by pinning `cryptography` here.
+Where a dependency publishes no wheel for your platform, uv builds it from source. On Intel
+macOS that currently needs Rust and OpenSSL 3.x: `brew install rust openssl@3`.
 
 ```bash
 # Setup (creates .venv, installs the locked runtime + dev deps, editable-installs the package
