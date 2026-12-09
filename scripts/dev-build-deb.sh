@@ -128,7 +128,7 @@ if [ "$MODE" = container ]; then
         '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -q >/dev/null
-            apt-get install -yq python3 python3-venv python3-pip >/dev/null
+            apt-get install -yq python3 python3-venv >/dev/null
             # uv into a venv of its own, at the floor pyproject.toml sets, so the container
             # build meets the same floor as every other install from the lock.
             UV_FLOOR="$(sed -n "s/^required-version = \"\(.*\)\"/\1/p" /src/pyproject.toml)"

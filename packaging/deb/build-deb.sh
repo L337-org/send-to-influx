@@ -94,10 +94,9 @@ echo "Building venv payload from $REPO_ROOT ..."
 # Exactly the locked runtime dependencies, hash-checked, and then the package itself with
 # --no-deps so nothing outside the lock can be resolved in. --locked fails the build if
 # uv.lock no longer matches pyproject.toml, rather than quietly shipping a re-resolution.
-# Which of the lock's per-Python forks is installed is decided by the build interpreter's
-# version. Accepted limitation, still open: built on 3.11 or later, the shared venv gets
-# versions that require 3.11 (starlette, uvicorn, httpx2 and others), so on a 3.10 target
-# the optional MCP server cannot import; the collectors are unaffected.
+# The one venv serves every supported minor, so the lock must give each runtime package a
+# single version across them: tests/test_repo_hygiene.py fails if it ever forks one by Python
+# version, since the build interpreter would then decide which version every target gets.
 LOCKED_REQUIREMENTS="$BUILD_DIR/requirements.locked.txt"
 uv export --project "$REPO_ROOT" --locked --no-dev --no-emit-project \
     --format requirements.txt --quiet -o "$LOCKED_REQUIREMENTS"
@@ -154,7 +153,7 @@ find "$PKG_ROOT/opt/send-to-influx/venv/lib" -type f \( -name "*.so" -o -name "*
 # happens to match whatever GitHub's CI runner image ships *at build time*, which drifts
 # out of sync with real target systems (confirmed in practice: built against 3.12,
 # rejected on a target running 3.13). Since everything left in the venv after the
-# .so-stripping above is pure Python (no version-specific compiled ABI code), any 3.10+
+# .so-stripping above is pure Python (no version-specific compiled ABI code), any supported
 # interpreter can safely use the exact same site-packages - the only thing tying it to
 # one minor is the directory name. Symlink every other plausible minor to the real one so
 # apt can use a plain floor (Depends: below) instead of a brittle exact-version pin.
@@ -164,7 +163,7 @@ find "$PKG_ROOT/opt/send-to-influx/venv/lib" -type f \( -name "*.so" -o -name "*
 # site-packages failure this change exists to prevent, just at a higher version number.
 PYTHON_MAJOR_MINOR="$("$PKG_ROOT/opt/send-to-influx/venv/bin/python" -c \
     'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-PYTHON_MIN_SUPPORTED_MINOR=10
+PYTHON_MIN_SUPPORTED_MINOR=11
 PYTHON_MAX_SUPPORTED_MINOR=30
 VENV_LIB_DIR="$PKG_ROOT/opt/send-to-influx/venv/lib"
 # Read the version from the venv while its site-packages is still at the path the
@@ -213,15 +212,16 @@ mv "$VENV_LIB_DIR/python${PYTHON_MAJOR_MINOR}" "$VENV_LIB_DIR/python3"
 # for pure-Python code), compiled wheels can only exist for released CPythons.
 # On a target running a newer minor the collectors still work; only the opt-in
 # MCP server would fail to import until a rebuilt package ships newer wheels.
-# The pip download below pins each package to the exact version the lock
-# installed into the venv, so the .so and its pure-Python half can never disagree - and
-# fails the build (deliberately) if that version doesn't cover every minor
-# here, which is why pyproject.toml holds rpds-py to a version that does.
+# locked_wheels.py takes each package's wheels at the exact version the lock installed
+# into the venv, from the URLs uv.lock records, and refuses any whose sha256 or size
+# differs from the lock - so the .so and its pure-Python half can never disagree, and
+# every byte that ships is one the lock vouches for. It fails the build (deliberately)
+# if that version has no wheel for a minor or architecture here.
 #
 # Two shapes of wheel need handling, and they are NOT interchangeable:
 #   - COMPILED_WHEEL_PACKAGES build a separate wheel per CPython minor, and their
 #     .so filename carries both the minor and the architecture
-#     (_cffi_backend.cpython-310-aarch64-linux-gnu.so), so every variant can be
+#     (_cffi_backend.cpython-311-aarch64-linux-gnu.so), so every variant can be
 #     dropped into one directory and coexist. That is the mechanism this whole
 #     step relies on.
 #   - COMPILED_WHEEL_ABI3_PACKAGES build one wheel for all minors via the stable
@@ -233,26 +233,22 @@ mv "$VENV_LIB_DIR/python${PYTHON_MAJOR_MINOR}" "$VENV_LIB_DIR/python3"
 #     the host - see the block below and the matching one in postinst.
 COMPILED_WHEEL_PACKAGES="pydantic-core rpds-py cffi"
 COMPILED_WHEEL_ABI3_PACKAGES="cryptography"
-COMPILED_WHEEL_MINORS="10 11 12 13 14"
-COMPILED_WHEEL_PLATFORMS="manylinux2014_x86_64 manylinux2014_aarch64"
+COMPILED_WHEEL_MINORS="11 12 13 14"
+COMPILED_WHEEL_ARCHES="x86_64 aarch64"
 WHEEL_DIR="$BUILD_DIR/compiled-wheels"
 SITE_PACKAGES="$VENV_LIB_DIR/python3/site-packages"
 mkdir -p "$WHEEL_DIR"
-# The downloads run via the BUILD HOST's pip, not the staged venv's: the shebang
-# rewrite near the top of this script already re-pointed every venv/bin script
-# (pip included) at the final /opt install path, which doesn't exist at build
-# time - and the venv's site-packages has just been renamed out from under its
-# own interpreter anyway. `pip download` never touches the host environment, so
-# Debian/Ubuntu's externally-managed-environment guard doesn't apply to it.
-if ! "$BUILD_PYTHON" -m pip --version >/dev/null 2>&1; then
-    echo "error: pip for $BUILD_PYTHON is required for the compiled-wheel matrix" >&2
-    echo "(on Debian/Ubuntu: apt-get install python3-pip)" >&2
-    exit 1
-fi
+# Run by the BUILD HOST's interpreter, not the staged venv's: the shebang rewrite near the
+# top of this script already re-pointed every venv/bin script at the final /opt install
+# path, and the venv's site-packages has just been renamed out from under its own
+# interpreter anyway. -I keeps the repository off sys.path; it needs only the stdlib.
+fetch_locked_wheels() {
+    "$BUILD_PYTHON" -I "$REPO_ROOT/packaging/deb/locked_wheels.py" --lock "$REPO_ROOT/uv.lock" "$@" >/dev/null
+}
 for pkg in $COMPILED_WHEEL_PACKAGES; do
     # Resolve the exact version installed into the venv (the locked one) from its .dist-info
     # directory name (e.g. pydantic_core-2.47.0.dist-info) - the staged venv's
-    # own pip can no longer run to be asked (see above).
+    # own interpreter can no longer run to be asked (see above).
     dist_name="${pkg//-/_}"
     info_dir="$(find "$SITE_PACKAGES" -maxdepth 1 -type d -name "${dist_name}-*.dist-info" | head -n 1)"
     if [ -z "$info_dir" ]; then
@@ -262,13 +258,12 @@ for pkg in $COMPILED_WHEEL_PACKAGES; do
     ver="$(basename "$info_dir")"
     ver="${ver#"${dist_name}"-}"
     ver="${ver%.dist-info}"
+    minor_args=()
     for minor in $COMPILED_WHEEL_MINORS; do
-        for plat in $COMPILED_WHEEL_PLATFORMS; do
-            "$BUILD_PYTHON" -m pip download "$pkg==$ver" \
-                --only-binary=:all: --no-deps --quiet \
-                --python-version "3.$minor" --implementation cp --platform "$plat" \
-                -d "$WHEEL_DIR"
-        done
+        minor_args+=(--minor "$minor")
+    done
+    for arch in $COMPILED_WHEEL_ARCHES; do
+        fetch_locked_wheels --package "$pkg" --version "$ver" --arch "$arch" "${minor_args[@]}" --dest "$WHEEL_DIR"
     done
 done
 EXTRACT_DIR="$BUILD_DIR/compiled-wheels-extracted"
@@ -303,24 +298,12 @@ for pkg in $COMPILED_WHEEL_ABI3_PACKAGES; do
     ver="$(basename "$info_dir")"
     ver="${ver#"${dist_name}"-}"
     ver="${ver%.dist-info}"
-    for plat in $COMPILED_WHEEL_PLATFORMS; do
-        # Spelled out rather than derived from the tag: "${plat##*_}" looks right
-        # but strips to the LAST underscore, so manylinux2014_x86_64 yields "64".
-        # An unknown platform must fail the build, not stage a mis-named file that
-        # postinst would then never link.
-        case "$plat" in
-            *_x86_64) arch=x86_64 ;;
-            *_aarch64) arch=aarch64 ;;
-            *) echo "error: cannot determine architecture for platform tag $plat" >&2; exit 1 ;;
-        esac
+    for arch in $COMPILED_WHEEL_ARCHES; do
         rm -rf "$ABI3_WHEEL_DIR"
         mkdir -p "$ABI3_WHEEL_DIR"
-        # --python-version is still required for the resolve even though the wheel
-        # serves every minor; the floor of the supported range is the right probe.
-        "$BUILD_PYTHON" -m pip download "$pkg==$ver" \
-            --only-binary=:all: --no-deps --quiet \
-            --python-version "3.$PYTHON_MIN_SUPPORTED_MINOR" --implementation cp --platform "$plat" \
-            -d "$ABI3_WHEEL_DIR"
+        # The floor of the supported range: the wheel must serve every minor from there up.
+        fetch_locked_wheels --package "$pkg" --version "$ver" --arch "$arch" \
+            --abi3 --floor "$PYTHON_MIN_SUPPORTED_MINOR" --dest "$ABI3_WHEEL_DIR"
         rm -rf "$EXTRACT_DIR"
         mkdir -p "$EXTRACT_DIR"
         for whl in "$ABI3_WHEEL_DIR"/*.whl; do
@@ -336,7 +319,7 @@ done
 # Fail the build if the matrix came out incomplete - a runtime ImportError on
 # some target's minor/arch combination is far harder to diagnose than this.
 for minor in $COMPILED_WHEEL_MINORS; do
-    for arch in x86_64 aarch64; do
+    for arch in $COMPILED_WHEEL_ARCHES; do
         for probe in "pydantic_core/_pydantic_core" "rpds/rpds" "_cffi_backend"; do
             if ! ls "$SITE_PACKAGES/${probe}".cpython-3"${minor}"-"${arch}"-linux-gnu.so >/dev/null 2>&1; then
                 echo "error: missing compiled extension ${probe} for Python 3.${minor}/${arch}" >&2
@@ -349,7 +332,7 @@ done
 # presence would mean one architecture had overwritten the other - the exact
 # failure the .<arch> staging exists to prevent, and one that would otherwise
 # only show up as a wrong-architecture ImportError on half the installs).
-for arch in x86_64 aarch64; do
+for arch in $COMPILED_WHEEL_ARCHES; do
     for probe in "cryptography/hazmat/bindings/_rust.abi3.so"; do
         if [ ! -f "$SITE_PACKAGES/${probe}.${arch}" ]; then
             echo "error: missing abi3 extension ${probe} for ${arch}" >&2

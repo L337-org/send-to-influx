@@ -299,7 +299,7 @@ uv lock
 CI (`.github/workflows/premerge.yaml`) runs on every push and pull request, and must pass before
 merging:
 
-- `pytest` (with coverage), matrixed across Python 3.10-3.14.
+- `pytest` (with coverage), matrixed across Python 3.11-3.14.
 - `flake8` - max line length 120, max complexity 10.
 - `mypy` - permissive config (see `pyproject.toml`'s `[tool.mypy]`); doesn't require exhaustive
   type-hint coverage, but shouldn't introduce new errors.

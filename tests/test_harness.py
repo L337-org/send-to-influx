@@ -129,7 +129,7 @@ class TestTheStubBridgeIsABridge:
         ],
     )
     def test_only_the_disconnect_family_is_swallowed(self, bridge, exception, silent, capfd):
-        """Which exception a vanished peer produces depends on the Python version: 3.10-3.12
+        """Which exception a vanished peer produces depends on the Python version: 3.11-3.12
         raise SSLEOFError, which is not a ConnectionError, while 3.13 and later raise
         ConnectionResetError. Filtering on ConnectionError alone was silent on the two
         versions this was written on and noisy on the three older ones. Asserted directly

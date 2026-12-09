@@ -6,6 +6,21 @@ optional with a safe default.
 
 ## 7.1 to 7.2
 
+### Python 3.10 is no longer supported
+
+**Who this affects:** anyone running send-to-influx on Python 3.10, which includes the `.deb` on
+Ubuntu 22.04 (jammy), whose `python3` is 3.10.
+
+The package now needs `python3 (>= 3.11)`, and a source checkout needs Python 3.11 or later. The
+MCP server already could not start on 3.10 from the 7.1 package, because libraries it needs had
+moved to 3.11; the collectors still ran.
+
+**What happens if you do nothing:** on Ubuntu 22.04, apt keeps 7.1 installed and offers no newer
+version, so the service keeps running 7.1.
+
+**What to do:** to keep receiving updates, move to a release with Python 3.11 or later, such as
+Ubuntu 24.04 or Debian 12, and install the package there.
+
 ### The zappi's plug status is explained, and a control's rule can read it
 
 **Who this affects:** anyone with a zappi. Nothing needs doing for anything to keep working.

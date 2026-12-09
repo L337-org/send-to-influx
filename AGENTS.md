@@ -206,7 +206,7 @@ disabled capability is not registered at all rather than registered-and-refusing
   `@server.resource()` directly. Both re-raise a `ToInfluxError` as the SDK's
   `ToolError`/`ResourceError`; without that the SDK treats it as a crash and the caller is told only
   `Error executing tool <name>` or `Error reading resource <uri>`. `register_tool()` additionally
-  dedents the docstring - 3.13+ strips indentation at compile time and 3.10-3.12 do not, so a direct
+  dedents the docstring - 3.13+ strips indentation at compile time and 3.11-3.12 do not, so a direct
   registration advertises ~1.2 KB of leading whitespace on the older half of the supported range.
   `_register_resource()` does not dedent, because every resource passes `description=` explicitly;
   a resource that ever relies on its docstring instead needs the same `cleandoc` treatment.

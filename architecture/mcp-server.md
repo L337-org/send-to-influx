@@ -98,9 +98,8 @@ deliberately the empty string, because empty-means-disabled is the block's enabl
 Import the `mcp` SDK only inside `toinflux/mcpserver.py`, lazily and gated on `mcp_enabled()`, like
 `paho-mqtt` in the MQTT transport. Unlike paho it is **not** pure Python: its chain needs
 `pydantic_core`, `rpds-py`, `cffi` and `cryptography`, all compiled with no fallback, which is what
-the packaging section's compiled-wheel matrix exists for. `rpds-py` is held to `~=0.30.0` in
-`pyproject.toml` because the 2026.x CalVer releases dropped Python 3.10 wheels; the build fails
-loudly if coverage regresses.
+the packaging section's compiled-wheel matrix exists for; the build fails loudly if a locked
+version lacks a wheel for a supported minor or architecture.
 
 ## Write tools (`toinflux/mcp_write.py`, `register_write_tools()`)
 
@@ -940,9 +939,9 @@ designed that way - the reasoning belongs here, where a person loads it, not on 
 `register_tool()` in `toinflux/mcp_common.py` exists for a version trap the budget guard caught on
 its first CI run.
 
-CPython 3.13 strips a docstring's leading indentation at compile time; 3.10-3.12 do not, and the SDK
+CPython 3.13 strips a docstring's leading indentation at compile time; 3.11-3.12 do not, and the SDK
 advertises `fn.__doc__` verbatim (`func_doc = description or fn.__doc__ or ""`). So on the older half
-of the supported range - which the `.deb` explicitly allows with `Depends: python3 (>= 3.10)` -
+of the supported range - which the `.deb` explicitly allows with `Depends: python3 (>= 3.11)` -
 every continuation line of every tool description reached the model carrying eight leading spaces.
 Measured on the surface as it stood when this was found: **14,569 bytes advertised on 3.12 against
 13,297 on 3.14**, the 1,272-byte difference being pure whitespace, paid for on every session and
@@ -952,13 +951,13 @@ not the figures.
 
 `register_tool()` passes `description=inspect.cleandoc(fn.__doc__)`, so every supported version
 advertises the same bytes. Two guards, because one cannot do it: the *effect* is asserted - no
-advertised description carries an indented line - which is real on 3.10-3.12 and trivially true on
+advertised description carries an indented line - which is real on 3.11-3.12 and trivially true on
 3.13+; and the *source* is asserted - `@server.tool(` appears in no `toinflux/mcp*.py` module, discovered
 by glob rather than named, because a hand-kept list is one somebody forgets to extend - which is the
 only check that fails on the machine where the mistake is made.
 
 Verified by simulation as well as by CI at the time: re-indenting each 3.14 description the way
-3.10-3.12 present it and pushing it back through `cleandoc` reproduced `query_history` at exactly the
+3.11-3.12 present it and pushing it back through `cleandoc` reproduced `query_history` at exactly the
 2,209 bytes CI reported, and returned every tool description to byte-identical. That description is
 shorter now, so the figure will not reproduce - the method is the point, and it is what the guards
 above run on every version.

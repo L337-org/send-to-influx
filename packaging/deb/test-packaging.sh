@@ -260,10 +260,17 @@ else
         echo "$LAST_UPGRADE_OUTPUT" | grep -q "unable to delete old directory" \
             && { echo "$LAST_UPGRADE_OUTPUT" | grep -c "unable to delete"; fail "release upgrade printed stale-directory warnings"; }
         [ -d /opt/send-to-influx/venv/lib/python3 ] || fail "venv site-packages not at the version-independent path"
-        for m in 10 12 30; do
+        # The floor, read from the package's own Depends: so raising it needs no edit here,
+        # a minor in between, and the ceiling - and the minor below the floor must be gone,
+        # since preinst's venv deletion is what clears a link the old release made.
+        floor=$(dpkg-deb -f "$DEB" Depends | sed -n 's/.*python3 (>= 3\.\([0-9]*\)).*/\1/p')
+        [ -n "$floor" ] || fail "could not read the python3 floor from the package's Depends:"
+        for m in "$floor" $((floor + 1)) 30; do
             [ "$(readlink "/opt/send-to-influx/venv/lib/python3.$m")" = python3 ] \
                 || fail "venv lib/python3.$m is not a symlink to python3"
         done
+        [ ! -e "/opt/send-to-influx/venv/lib/python3.$((floor - 1))" ] && [ ! -L "/opt/send-to-influx/venv/lib/python3.$((floor - 1))" ] \
+            || fail "venv lib/python3.$((floor - 1)), below the python3 floor, survived the upgrade"
         if [ "$CREDS_WORK" = 1 ]; then
             [ -e "$CREDSTORE/hue-user.cred" ] || fail "stored credential lost across release upgrade"
         fi

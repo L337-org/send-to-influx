@@ -52,10 +52,10 @@ def register_tool(server, **kwargs):
 
     The one registration entry point for every MCP tool, read or write, and the
     reason it exists is a version difference that would otherwise ship silently.
-    CPython 3.13 strips a docstring's leading indentation at compile time; 3.10-3.12
+    CPython 3.13 strips a docstring's leading indentation at compile time; 3.11-3.12
     do not, and the SDK advertises ``fn.__doc__`` verbatim (``func_doc = description
     or fn.__doc__ or ""``). So on the older half of the supported range - which the
-    packaged ``.deb`` explicitly allows, ``Depends: python3 (>= 3.10)`` - every
+    packaged ``.deb`` explicitly allows, ``Depends: python3 (>= 3.11)`` - every
     continuation line of every tool description reached the model with eight leading
     spaces on it: measured at 1,272 bytes of pure whitespace across the surface,
     paid for on every session that loads it, and invisible to anyone developing on

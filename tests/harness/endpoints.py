@@ -45,7 +45,7 @@ from tests.harness.certificates import write_self_signed
 
 #: What "the client went away" looks like, which is not one exception type. The TLS ones
 #: are not ConnectionErrors, and which of them a dead peer produces depends on the Python
-#: version: 3.10-3.12 raise SSLEOFError where 3.13 and later raise ConnectionResetError.
+#: version: 3.11-3.12 raise SSLEOFError where 3.13 and later raise ConnectionResetError.
 DISCONNECTED = (ConnectionError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
 
 #: How often a stub's ``serve_forever`` loop checks for ``shutdown()``. ``shutdown()`` blocks
@@ -216,7 +216,7 @@ class _Server(http.server.ThreadingHTTPServer):
         than a noisy one.
 
         ``SSLEOFError`` is in that family and is not a ``ConnectionError``: a peer that
-        vanishes mid-TLS raises it on Python 3.10 to 3.12, while 3.13 and later map the
+        vanishes mid-TLS raises it on Python 3.11 to 3.12, while 3.13 and later map the
         same event onto ``ConnectionResetError``. Filtering on ``ConnectionError`` alone
         was therefore silent on the two versions this was written on and noisy on the three
         older ones - which is exactly what CI reported. Not ``SSLError`` wholesale, because
