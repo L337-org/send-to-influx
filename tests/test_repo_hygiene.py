@@ -157,7 +157,7 @@ def test_at_least_one_file_is_searched():
         "postrm",
         "config",
         "pyproject.toml",
-        "requirements.txt",
+        "uv.lock",
         "CODEOWNERS",
         "send-to-influx.rsyslog",
         "send-to-influx.logrotate",
@@ -756,21 +756,19 @@ def test_every_documented_constant_matches_its_source():
     assert not stale, "documented figures no longer match their source:\n  " + "\n  ".join(stale)
 
 
-def test_the_documented_rpds_py_hold_matches_requirements():
-    """Two documents restate the `rpds-py` hold; `requirements.txt` owns it.
+def test_the_documented_rpds_py_hold_matches_pyproject():
+    """Two documents restate the `rpds-py` hold; `pyproject.toml` owns it.
 
     The hold exists so a wheel version cannot drop a Python minor the .deb supports, so a
     document naming the wrong one misleads a reader about which minors can still be built -
     the one question the hold exists to answer.
     """
-    requirements = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
-    pin = re.search(r"^rpds-py(~=[\d.]+)", requirements, re.M)
-    assert pin, "could not find the rpds-py pin in requirements.txt"
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    pin = re.search(r'^\s*"rpds-py(~=[\d.]+)"', pyproject, re.M)
+    assert pin, "could not find the rpds-py pin in pyproject.toml's dependencies"
     for relative in ("architecture/mcp-server.md", "architecture/packaging.md"):
         text = re.sub(r"\s+", " ", (REPO_ROOT / relative).read_text(encoding="utf-8"))
-        assert (
-            pin.group(1) in text
-        ), f"{relative} does not state the rpds-py hold {pin.group(1)!r} from requirements.txt"
+        assert pin.group(1) in text, f"{relative} does not state the rpds-py hold {pin.group(1)!r} from pyproject.toml"
 
 
 def test_every_dynamic_tag_value_in_a_header_is_escaped():

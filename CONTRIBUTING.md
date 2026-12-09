@@ -272,10 +272,12 @@ Apple Silicon and Linux are unaffected; this is a permanent upstream change, not
 work around by pinning `cryptography` here.
 
 ```bash
-# Setup (creates .venv, installs runtime + dev deps, editable-installs the package itself
-# so __version__ resolves to something other than "0.0.0-dev")
-python -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
+# Setup (creates .venv, installs the locked runtime + dev deps, editable-installs the package
+# itself so __version__ resolves to something other than "0.0.0-dev")
+uv sync
+
+# After changing a dependency range or the version in pyproject.toml - commit uv.lock with it
+uv lock
 
 # Run the app
 .venv/bin/python sendtoinflux.py --source hue --print   # print parsed data instead of sending it

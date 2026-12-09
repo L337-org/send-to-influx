@@ -24,8 +24,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-# Refuse to build from a tree containing a stale build/ directory. `pip install
-# "$REPO_ROOT"` runs setuptools' build_py, which copies package sources into
+# Refuse to build from a tree containing a stale build/ directory. Installing
+# "$REPO_ROOT" runs setuptools' build_py, which copies package sources into
 # build/lib and SKIPS any file already there that looks newer - so a leftover
 # build/ silently ships the code it holds instead of the code in the tree. Not
 # hypothetical: a locally-built package shipped pre-Nuki library code under a 4.4
@@ -37,7 +37,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 #
 # Deliberately NOT checking *.egg-info: it holds only metadata (PKG-INFO,
 # entry_points.txt, ...) and no source copies, so it cannot shadow anything - and
-# it legitimately exists in CI, where the test job's `pip install -e .` creates it
+# it legitimately exists in CI, where the test job's editable install (`uv sync`) creates it
 # in the same workspace the .deb is then built from.
 if [ -e "$REPO_ROOT/build" ] && [ "${ALLOW_STALE_BUILD_DIR:-0}" != "1" ]; then
     echo "error: stale Python build directory: $REPO_ROOT/build" >&2
@@ -79,12 +79,34 @@ trap cleanup EXIT
 mkdir -p "$PKG_ROOT/DEBIAN" "$PKG_ROOT/opt/send-to-influx" "$PKG_ROOT/usr/share/send-to-influx" \
     "$PKG_ROOT/etc/send-to-influx" "$PKG_ROOT/lib/systemd/system" "$PKG_ROOT/usr/sbin"
 
+if ! command -v uv >/dev/null 2>&1; then
+    echo "error: uv is required to build the package: the dependencies are installed from" >&2
+    echo "uv.lock, so the .deb ships exactly the versions CI tested. Install it from" >&2
+    echo "https://docs.astral.sh/uv/getting-started/installation/ and re-run." >&2
+    exit 1
+fi
+
 echo "Building venv payload from $REPO_ROOT ..."
+# The venv comes from the system interpreter, never a uv-managed one: its bin/python3 is a
+# symlink to whatever created it, and only /usr/bin/python3 exists on the target (see above).
 "$BUILD_PYTHON" -m venv "$PKG_ROOT/opt/send-to-influx/venv"
 "$PKG_ROOT/opt/send-to-influx/venv/bin/pip" install --upgrade pip --quiet
-"$PKG_ROOT/opt/send-to-influx/venv/bin/pip" install "$REPO_ROOT" --quiet
+# Exactly the locked runtime dependencies, hash-checked, and then the package itself with
+# --no-deps so nothing outside the lock can be resolved in. --locked fails the build if
+# uv.lock no longer matches pyproject.toml, rather than quietly shipping a re-resolution.
+# Which of the lock's per-Python forks is installed is decided by the build interpreter's
+# version, as it was when pip resolved here.
+LOCKED_REQUIREMENTS="$BUILD_DIR/requirements.locked.txt"
+uv export --project "$REPO_ROOT" --locked --no-dev --no-emit-project \
+    --format requirements.txt --quiet -o "$LOCKED_REQUIREMENTS"
+# --link-mode=copy because uv otherwise links files from its cache, and nothing that ships
+# should share an inode with a cache the steps below would then be editing through.
+uv pip install --python "$PKG_ROOT/opt/send-to-influx/venv/bin/python" --link-mode=copy \
+    --require-hashes --no-deps --quiet -r "$LOCKED_REQUIREMENTS"
+uv pip install --python "$PKG_ROOT/opt/send-to-influx/venv/bin/python" --link-mode=copy \
+    --no-deps --quiet "$REPO_ROOT"
 
-# pip bakes the venv's *build-time* staging path (this script's mktemp -d, not
+# The installers bake the venv's *build-time* staging path (this script's mktemp -d, not
 # where the venv actually ends up once installed) into console-script shebangs
 # and venv/bin/activate*'s VIRTUAL_ENV - rewrite them to the real install path,
 # or the resulting .deb installs "successfully" but every entry point is
@@ -111,7 +133,7 @@ find "$VENV_STAGING_PATH/bin" -name "*.bak" -delete
 # have to create and clean up by hand outside dpkg's own file-list tracking.
 ln -s /opt/send-to-influx/venv/bin/send-to-influx-set-credential "$PKG_ROOT/usr/sbin/send-to-influx-set-credential"
 
-# Strip any compiled extensions pip's dependency resolution happened to pull
+# Strip any compiled extensions the dependency install happened to pull
 # in (e.g. PyYAML's / charset-normalizer's optional C accelerators) - those
 # have documented pure-Python fallbacks, and stripping them makes the package
 # architecture-independent regardless of what wheels were available on the
@@ -146,7 +168,7 @@ VENV_LIB_DIR="$PKG_ROOT/opt/send-to-influx/venv/lib"
 # Read the version from the venv while its site-packages is still at the path the
 # interpreter computes (lib/python<major.minor>/) - after the rename below it is not
 # on sys.path at all. Run it from a neutral cwd too: `python -c` puts the current
-# directory on sys.path, and pip regenerates a *.egg-info in the source tree during
+# directory on sys.path, and the build backend regenerates a *.egg-info in the source tree during
 # the install above, so running from the repo root would read the version out of
 # that source-tree artefact instead of out of what was actually installed into the
 # package. That masked this exact ordering bug (the lookup appeared to work while
@@ -180,7 +202,7 @@ mv "$VENV_LIB_DIR/python${PYTHON_MAJOR_MINOR}" "$VENV_LIB_DIR/python3"
 # than giving up Architecture: all, download the prebuilt manylinux wheels for
 # JUST these packages across the supported minors and both target architectures, and merge
 # only their compiled extensions into the shared site-packages (the pure-Python
-# half of each package is already installed by pip above). CPython imports only
+# half of each package is already installed from the lock above). CPython imports only
 # a .so whose filename carries its own exact ABI tag, so the variants coexist
 # with zero collision.
 #
@@ -189,10 +211,10 @@ mv "$VENV_LIB_DIR/python${PYTHON_MAJOR_MINOR}" "$VENV_LIB_DIR/python3"
 # for pure-Python code), compiled wheels can only exist for released CPythons.
 # On a target running a newer minor the collectors still work; only the opt-in
 # MCP server would fail to import until a rebuilt package ships newer wheels.
-# The pip download below pins each package to the exact version pip resolved
-# into the venv, so the .so and its pure-Python half can never disagree - and
+# The pip download below pins each package to the exact version the lock
+# installed into the venv, so the .so and its pure-Python half can never disagree - and
 # fails the build (deliberately) if that version doesn't cover every minor
-# here, which is why requirements.txt holds rpds-py to a version that does.
+# here, which is why pyproject.toml holds rpds-py to a version that does.
 #
 # Two shapes of wheel need handling, and they are NOT interchangeable:
 #   - COMPILED_WHEEL_PACKAGES build a separate wheel per CPython minor, and their
@@ -226,7 +248,7 @@ if ! "$BUILD_PYTHON" -m pip --version >/dev/null 2>&1; then
     exit 1
 fi
 for pkg in $COMPILED_WHEEL_PACKAGES; do
-    # Resolve the exact version pip installed into the venv from its .dist-info
+    # Resolve the exact version installed into the venv (the locked one) from its .dist-info
     # directory name (e.g. pydantic_core-2.47.0.dist-info) - the staged venv's
     # own pip can no longer run to be asked (see above).
     dist_name="${pkg//-/_}"

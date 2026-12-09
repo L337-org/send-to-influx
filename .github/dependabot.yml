@@ -3,7 +3,8 @@
 # a grouped one that fails is cheaper to bisect than that queue is to work through.
 version: 2
 updates:
-  - package-ecosystem: "pip"
+  # uv rather than pip: the dependencies live in pyproject.toml and are pinned by uv.lock.
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"

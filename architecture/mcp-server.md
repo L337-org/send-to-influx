@@ -99,7 +99,7 @@ Import the `mcp` SDK only inside `toinflux/mcpserver.py`, lazily and gated on `m
 `paho-mqtt` in the MQTT transport. Unlike paho it is **not** pure Python: its chain needs
 `pydantic_core`, `rpds-py`, `cffi` and `cryptography`, all compiled with no fallback, which is what
 the packaging section's compiled-wheel matrix exists for. `rpds-py` is held to `~=0.30.0` in
-requirements.txt because the 2026.x CalVer releases dropped Python 3.10 wheels; the build fails
+`pyproject.toml` because the 2026.x CalVer releases dropped Python 3.10 wheels; the build fails
 loudly if coverage regresses.
 
 ## Write tools (`toinflux/mcp_write.py`, `register_write_tools()`)

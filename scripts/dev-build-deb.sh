@@ -91,13 +91,20 @@ fi
 
 mkdir -p "$REPO_ROOT/dist"
 
-# Always build from a copy with pyproject.toml's version rewritten, never from
-# the work tree itself: build-deb.sh pip-installs the source and then reads the
-# version back out of the installed metadata, so patching the copy is what makes
+# Always build from a copy with the version rewritten, never from the work tree
+# itself: build-deb.sh installs the source and then reads the version back out of
+# the installed metadata, so patching the copy is what makes
 # `send-to-influx --version` agree with the package version - and doing it in a
-# copy means the work tree is never modified, even transiently.
-PATCH_PYPROJECT="import re,sys;p=sys.argv[1];s=open(p).read();open(p,'w').write(re.sub(r'^version = \".*\"',
-'version = \"'+sys.argv[2]+'\"',s,count=1,flags=re.M))"
+# copy means the work tree is never modified, even transiently. uv.lock records
+# the project's own version too, and build-deb.sh installs with --locked, so the
+# lock's entry is rewritten to match; each rewrite must hit exactly once, or the
+# build stops rather than going ahead with a version nobody asked for.
+PATCH_VERSION="import re,sys,pathlib
+d=pathlib.Path(sys.argv[1]);v=sys.argv[2]
+for name,pat in (('pyproject.toml',r'^version = \".*\"'),('uv.lock',r'(?<=^name = \"send-to-influx\"\n)version = \".*\"')):
+    f=d/name;s,n=re.subn(pat,'version = \"'+v+'\"',f.read_text(),count=1,flags=re.M)
+    n==1 or sys.exit(f'error: could not find the project version to rewrite in {name}')
+    f.write_text(s)"
 
 if [ "$MODE" = container ]; then
     ENGINE="$(find_engine)" || { echo "error: no container engine (docker/podman) found" >&2; exit 1; }
@@ -114,7 +121,7 @@ if [ "$MODE" = container ]; then
         -e "OUT_NAME=$OUT_NAME" \
         -e "PY_VERSION=$PY_VERSION" \
         -e "DEB_VERSION_OVERRIDE=$DEB_VERSION" \
-        -e "PATCH_PYPROJECT=$PATCH_PYPROJECT" \
+        -e "PATCH_VERSION=$PATCH_VERSION" \
         -e "HOST_UID=$(id -u)" \
         -e "HOST_GID=$(id -g)" \
         "$BUILD_IMAGE" bash -ec \
@@ -122,12 +129,19 @@ if [ "$MODE" = container ]; then
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -q >/dev/null
             apt-get install -yq python3 python3-venv python3-pip >/dev/null
+            # Debian has no uv package, so it comes from PyPI into a venv of its own, at the
+            # floor pyproject.toml sets - the same floor CI reads through setup-uv.
+            UV_FLOOR="$(sed -n "s/^required-version = \"\(.*\)\"/\1/p" /src/pyproject.toml)"
+            [ -n "$UV_FLOOR" ] || { echo "error: no [tool.uv] required-version in pyproject.toml" >&2; exit 1; }
+            python3 -m venv /opt/uv
+            /opt/uv/bin/pip install --quiet "uv$UV_FLOOR"
+            export PATH="/opt/uv/bin:$PATH"
             cp -r /src /build && cd /build
             # Stale setuptools output would be used in preference to the real
             # sources (build-deb.sh aborts if it sees any) - and .venv/.git are
             # just dead weight in the copy.
             rm -rf build *.egg-info dist .venv .git
-            python3 -c "$PATCH_PYPROJECT" pyproject.toml "$PY_VERSION"
+            python3 -c "$PATCH_VERSION" . "$PY_VERSION"
             bash packaging/deb/build-deb.sh "/out/$OUT_NAME"
             chown "$HOST_UID:$HOST_GID" "/out/$OUT_NAME"
         '
@@ -145,7 +159,7 @@ else
     # See the container branch above: stale setuptools output in the copy would be
     # shipped in preference to the actual sources.
     rm -rf "$BUILD_COPY/build" "$BUILD_COPY"/*.egg-info "$BUILD_COPY/dist" "$BUILD_COPY/.venv" "$BUILD_COPY/.git"
-    python3 -c "$PATCH_PYPROJECT" "$BUILD_COPY/pyproject.toml" "$PY_VERSION"
+    python3 -c "$PATCH_VERSION" "$BUILD_COPY" "$PY_VERSION"
     DEB_VERSION_OVERRIDE="$DEB_VERSION" "$BUILD_COPY/packaging/deb/build-deb.sh" "$REPO_ROOT/dist/$OUT_NAME"
 fi
 

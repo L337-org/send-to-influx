@@ -378,7 +378,8 @@ Running the script
   - Change the permissions of the file, e.g. `chmod 600 settings.yaml`, so that it's not readable 
   by other users
   - Fill in the values for your devices and InfluxDB
-- Install runtime requirements with `pip install -r requirements.txt`
+- Install the runtime requirements with [uv](https://docs.astral.sh/uv/): `uv sync --no-dev`,
+  then run the script as `.venv/bin/python sendtoinflux.py`
   - On Intel macOS, this builds `cryptography` (a transitive dependency via the `mcp` package)
     from source, since it has shipped no `x86_64`/`universal2` macOS wheel since 49.0.0 - install
     Rust and OpenSSL 3.x first: `brew install rust openssl@3`. Apple Silicon and Linux are
@@ -532,7 +533,8 @@ L337-org projects' GitHub Releases (new releases appear there within the hour).
 The package is architecture-independent (`all`) - the app and its dependencies are pure Python,
 and any optional compiled accelerators (e.g. PyYAML's) are stripped from the bundled venv at build
 time in favour of their pure-Python fallbacks - so it can be built on any Debian/Ubuntu machine
-(the script requires `/usr/bin/python3` and `dpkg-deb`) and installed on any Debian/Ubuntu
+(the script requires `/usr/bin/python3`, `dpkg-deb` and [uv](https://docs.astral.sh/uv/), which
+installs the exact dependency versions in `uv.lock`) and installed on any Debian/Ubuntu
 architecture, including arm64 (e.g. Raspberry Pi). CI builds the package once, as a release does,
 installs it on an arm64 runner on every push/PR and runs `packaging/deb/test-packaging.sh` against
 it - a scenario suite covering upgrade over the latest published release, a fresh debconf-seeded

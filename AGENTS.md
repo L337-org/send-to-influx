@@ -38,12 +38,12 @@ background.
 
 ## Commands
 
-All Python tooling must use the repo-local virtual environment (`.venv`), not system Python.
+All Python tooling must use the repo-local virtual environment (`.venv`, which `uv sync` creates), not system Python.
 
 ```bash
-# Setup
-python -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
+# Setup (uv.lock pins every dependency)
+uv sync
+uv lock                              # after changing a dependency or the version; commit uv.lock too
 
 # Tests
 .venv/bin/pytest -v                  # all tests
