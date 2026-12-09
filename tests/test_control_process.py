@@ -2214,7 +2214,8 @@ class TestACycleWithAPlan:
         assert float(fields["plan_cost"]) > 0.0
         assert not {"prediction_error", "p", "i", "d", "kp", "ki", "kd"} & set(fields)
         assert float(fields["model_bias"]) == 0.0
-        assert 0.0 <= float(fields["planning_share"]) < 1.0
+        # How long planning took is logged where it matters, not recorded every cycle.
+        assert "planning_share" not in fields
         assert (planning.controller.started_from, planning.controller.starting_integral) == ("plan", 1500.0)
 
     def test_an_expected_shortfall_is_logged_when_it_starts_and_when_it_ends_not_every_cycle(
@@ -2622,18 +2623,24 @@ class TestWhenNoPlanCanBeMade:
         self._assert_on_the_rule(influx)
 
     def test_a_reason_whose_numbers_move_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
-        """A plan out of time names how many steps it scored, which differs every cycle."""
-        from toinflux.planner import PlanningError
+        """A plan out of time names how many steps it scored and how long it took, which differ
+        every cycle."""
+        import toinflux.control_process as control_process
+        from toinflux.planner import PlanningTimeout
 
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
         counts = iter(range(1, 10))
 
         def slow(*args, **kwargs):
-            raise PlanningError(f"planning did not finish in time: {next(counts)} of 96 steps scored")
+            clock["now"] += 60 * control_process.PLANNING_SHARE + next(counts)
+            raise PlanningTimeout(f"planning did not finish in time: {next(counts)} of 96 steps scored")
 
         monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow)
         with caplog.at_level(logging.WARNING):
             self._run(state_directory, _planning(), cycles=3)
-        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+        said = [record for record in caplog.records if "cannot plan" in record.getMessage()]
+        assert len(said) == 1 and said[0].levelno == logging.ERROR
 
     def test_a_timeout_whose_address_moves_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
         """A connect timeout names the connection object's address, which differs every time."""
@@ -2695,6 +2702,83 @@ class TestWhenNoPlanCanBeMade:
         monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow_reads)
         self._run(state_directory, _planning())
         self._assert_on_the_rule(influx)
+
+    def test_a_plan_out_of_time_is_an_error_saying_where_the_time_went(
+        self, state_directory, influx, monkeypatch, caplog
+    ):
+        """Reads that take 16 of the 15 seconds a one-minute cycle allows: no plan, said at ERROR
+        once while it lasts, with the reads' and the planning's seconds and what to change."""
+        import toinflux.control_process as control_process
+
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
+
+        def slow_reads(*args, **kwargs):
+            clock["now"] += 60 * control_process.PLANNING_SHARE + 1
+            return {}
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow_reads)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning(), cycles=3)
+        self._assert_on_the_rule(influx)
+        said = [record for record in caplog.records if "cannot plan" in record.getMessage()]
+        assert len(said) == 1 and said[0].levelno == logging.ERROR
+        message = said[0].getMessage()
+        assert "did not finish in time" in message
+        assert "reading the stored forecasts from InfluxDB took 16.0 s and planning 0.0 s, of 15 s allowed" in message
+        assert "most of it was the reads, so look at how loaded InfluxDB is" in message
+        assert "plan.horizon_hours" not in message
+
+    def test_a_plan_that_cannot_be_made_for_another_reason_stays_a_warning(
+        self, state_directory, influx, monkeypatch, caplog
+    ):
+        def unreachable(*args, **kwargs):
+            raise SourceConnectionError("InfluxDB refused the connection")
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        with caplog.at_level(logging.WARNING):
+            self._run(state_directory, _planning())
+        (said,) = [record for record in caplog.records if "cannot plan" in record.getMessage()]
+        assert said.levelno == logging.WARNING and "allowed" not in said.getMessage()
+
+    def test_a_plan_close_to_its_allowance_is_warned_of_once_and_its_end_said(
+        self, state_directory, influx, monkeypatch, caplog
+    ):
+        """Reads taking three tenths of the allowance and planning half, for two cycles, and
+        nothing the third: the plans run, the warning comes once with where the time went and
+        the plan's size to change, and its end is said."""
+        import toinflux.control_process as control_process
+        from toinflux.lookahead import Lookahead
+
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
+        shares = iter([(0.3, 0.5), (0.3, 0.5), (0.0, 0.0)])
+        allowance = 60 * control_process.PLANNING_SHARE
+        planning = {}
+
+        def reads(*args, **kwargs):
+            reading, planning["share"] = next(shares)
+            clock["now"] += allowance * reading
+            return {}
+
+        outlook = Lookahead.outlook
+
+        def slow_outlook(self, *args, **kwargs):
+            clock["now"] += allowance * planning["share"]
+            return outlook(self, *args, **kwargs)
+
+        monkeypatch.setattr("toinflux.control_process.stored_forecasts", reads)
+        monkeypatch.setattr(Lookahead, "outlook", slow_outlook)
+        with caplog.at_level(logging.INFO):
+            self._run(state_directory, _planning(), cycles=3)
+        points = [_fields(point) for point in _recorded_points(influx)]
+        assert [point["planned"] for point in points] == ["true"] * 3
+        close = [record for record in caplog.records if "close to running out of time" in record.getMessage()]
+        assert len(close) == 1 and close[0].levelno == logging.WARNING
+        message = close[0].getMessage()
+        assert "reading the stored forecasts from InfluxDB took 4.5 s and planning 7.5 s, of 15 s allowed" in message
+        assert "most of it was the planning, and a shorter plan.horizon_hours or a longer plan.step_minutes" in message
+        assert any("plans well within its allowance again" in record.getMessage() for record in caplog.records)
 
     def test_planning_again_is_said_once(self, state_directory, influx, monkeypatch, caplog):
         outcomes = iter([SourceConnectionError("down"), {}, {}])
@@ -2786,7 +2870,7 @@ class TestThePlanHandsOverToThePID:
         with caplog.at_level(logging.INFO):
             process = self._run(state_directory, _planning(), [True], monkeypatch)
         (point,) = (_fields(point) for point in _recorded_points(influx))
-        assert point["planned"] == "false" and "p" in point and "planning_share" not in point
+        assert point["planned"] == "false" and "p" in point
         assert process.transitions.plan["planning"] is False
         assert "no level to command" in process.transitions.plan["reason"]
         assert any("no level to command" in record.getMessage() for record in caplog.records)
@@ -3134,8 +3218,7 @@ class TestADocumentInThe7_0Layout:
             influx (StubInflux): the database it records to
 
         Returns:
-            tuple: (every command each heater was sent, the cycle's recorded fields less
-            ``planning_share``, its plan lines)
+            tuple: (every command each heater was sent, the cycle's recorded fields, its plan lines)
         """
         bridge.clear()
         before_points, before_plan = len(_recorded_points(influx)), len(_plan_points(influx))
@@ -3147,9 +3230,7 @@ class TestADocumentInThe7_0Layout:
             process.close()
         commands = {name: [command.state for command in bridge.commanded(name)] for name in ("far", "near")}
         (point,) = _recorded_points(influx)[before_points:]
-        # Less the share of the cycle spent planning, which is wall-clock time and differs run to run.
-        fields = {key: value for key, value in _fields(point).items() if key != "planning_share"}
-        return commands, fields, _plan_points(influx)[before_plan:]
+        return commands, _fields(point), _plan_points(influx)[before_plan:]
 
     def test_it_runs_a_cycle_exactly_as_the_same_control_in_the_current_layout(
         self, state_directory, bridge, influx, caplog

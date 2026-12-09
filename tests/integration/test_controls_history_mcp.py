@@ -34,7 +34,6 @@ TUNING_FIELDS = ["input", "setpoint", "demand", "p", "i", "d", "delivered", "sta
 PLAN_FIELDS = [
     "planned",
     "model_bias",
-    "planning_share",
     "rule_setpoint",
     "predicted",
     "shortfall",
@@ -78,7 +77,6 @@ def recorded(tmp_path, influx_server, influx_database):
             plan = {
                 "planned": True,
                 "model_bias": -0.25,
-                "planning_share": 0.01,
                 "rule_setpoint": base + 1,
                 "predicted": base + 0.5,
                 "shortfall": 0.5,

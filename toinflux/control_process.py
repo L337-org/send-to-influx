@@ -58,7 +58,7 @@ from toinflux.general import (
 from toinflux.inputs import input_max_age, read_input, source_handler
 from toinflux.lookahead import PLAN_KEY, Lookahead, input_forecasts, is_look_ahead, stored_forecasts
 from toinflux.lookup import PUBLISHED_LEAD, value_at
-from toinflux.planner import PlanningError, drift_of
+from toinflux.planner import PlanningError, PlanningTimeout, drift_of
 from toinflux.plant_model import BiasEstimate, StateEstimate, bias_bound, bias_hours
 from toinflux.rules import RuleEvaluationError
 from toinflux.schedule import clock_reading, control_zone
@@ -77,6 +77,10 @@ RESUMABLE_CYCLES = 5
 #: window, give or take one forecast read's request timeout, since a read under way cannot be
 #: stopped. ``tests/test_planner.py::TestTiming`` prints what planning a day ahead takes.
 PLANNING_SHARE = 0.25
+
+#: How much of its allowance a plan may take before the log says it is close to running out:
+#: early enough that a growing horizon or a slowing machine is seen before a plan is lost.
+PLANNING_WARNING_SHARE = 0.75
 
 #: How far from when it was predicted for a reading may be and still be compared with the
 #: prediction, as a share of a cycle. A cycle late by more than this is not the one predicted.
@@ -472,6 +476,34 @@ def _command_each(targets, commanded, settings_file, enabled) -> None:
                 # As commanded, not coerced: a dimmer's 40 must be recorded as 40, or the
                 # log cannot tell it from the same lamp at 5 and its minimum means nothing.
                 commanded[key] = state
+
+
+def _timings(began, read, ended, allowance):
+    """Return where a cycle's planning time went, for a log line.
+
+    Args:
+        began (float): when planning began, on the monotonic clock
+        read (float or None): when the forecast reads finished; None where they did not
+        ended (float): when planning finished or stopped
+        allowance (float): the seconds planning may take
+
+    Returns:
+        str: the reads' and the planning's seconds against the allowance, and what to look at:
+        InfluxDB where the reads took most of it, since they cover every lead the source
+        collects whatever the plan's size, and the plan's size where the planning did
+    """
+    reads = (ended if read is None else read) - began
+    planning = ended - began - reads
+    if reads > planning:
+        remedy = "most of it was the reads, so look at how loaded InfluxDB is or the connection to it"
+    else:
+        remedy = (
+            "most of it was the planning, and a shorter plan.horizon_hours or a longer plan.step_minutes plans faster"
+        )
+    return (
+        f" (reading the stored forecasts from InfluxDB took {reads:.1f} s and planning {planning:.1f} s, of"
+        f" {allowance:.0f} s allowed; {remedy})"
+    )
 
 
 class ControlProcess:
@@ -1206,6 +1238,7 @@ class ControlProcess:
         allowance = self.cycle_seconds * PLANNING_SHARE
         began = time.monotonic()
         deadline = began + allowance
+        read = None
         try:
             forecasts = stored_forecasts(
                 self._session,
@@ -1217,6 +1250,7 @@ class ControlProcess:
                 deadline=deadline,
                 clock=time.monotonic,
             )
+            read = time.monotonic()
             backoff = self._backoff()
             outlook = self.lookahead.outlook(
                 estimate,
@@ -1233,7 +1267,11 @@ class ControlProcess:
                 backoff=backoff,
             )
         except (PlanningError, SourceConnectionError) as exc:
-            return self._cannot_plan(now, fields, render_external(exc))
+            # Out of time is the one reason said with where the time went, and louder.
+            late = isinstance(exc, PlanningTimeout)
+            return self._cannot_plan(
+                now, fields, render_external(exc), _timings(began, read, time.monotonic(), allowance) if late else ""
+            )
         level = self._planned_level(outlook, bindings, moment)
         if level is None:
             # Only a gate that reads the reading can lead here while this cycle acts: the plan
@@ -1250,9 +1288,7 @@ class ControlProcess:
         fields["planned"] = True
         fields["estimate"] = estimate
         self._record_plan(fields, outlook.plan, backoff)
-        # How much of its allowance planning took, reads included, so a plan close to running out
-        # of time shows before one does.
-        fields["planning_share"] = (time.monotonic() - began) / allowance if allowance > 0 else 0.0
+        self._note_planning_time(began, read, time.monotonic(), allowance)
         rule = self._rule_setpoint(bindings)
         if rule is not None:
             fields["rule_setpoint"] = rule
@@ -1260,6 +1296,30 @@ class ControlProcess:
         fields["predicted"] = outlook.plan.next_reading
         self._note_unbounded(outlook)
         return outlook.setpoint, fields, outlook, level
+
+    def _note_planning_time(self, began, read, ended, allowance) -> None:
+        """Say once, while it lasts, that planning is close to running out of its allowance.
+
+        Only said, not recorded: the time is of use only to someone acting on it, by planning
+        less or finding what is slow, and that someone is told here.
+
+        Args:
+            began (float): when planning began, on the monotonic clock
+            read (float or None): when the forecast reads finished
+            ended (float): when planning finished
+            allowance (float): the seconds planning may take
+        """
+        if allowance > 0 and ended - began >= allowance * PLANNING_WARNING_SHARE:
+            self._problems.report(
+                "planning_time",
+                logging.WARNING,
+                "Control %r is close to running out of time to plan, and will fall back to its PID if it does%s",
+                self.name,
+                _timings(began, read, ended, allowance),
+                identity="close",
+            )
+        else:
+            self._problems.cleared("planning_time", "Control %r plans well within its allowance again", self.name)
 
     def _note_unbounded(self, outlook) -> None:
         """Say once, while it lasts, that the plan's cost falls without end, so its setpoint is not a cheapest reading.
@@ -1374,7 +1434,7 @@ class ControlProcess:
         self._estimate = estimate
         return estimate
 
-    def _cannot_plan(self, now, fields, reason):
+    def _cannot_plan(self, now, fields, reason, timings=""):
         """Say that this cycle has no plan to drive the devices, and return what `_plan` returns.
 
         Tolerated, and said once per reason rather than every cycle: the PID carries on under its
@@ -1384,16 +1444,20 @@ class ControlProcess:
             now (float): unix seconds, the start of this cycle
             fields (dict): the plan's fields so far for this cycle's point
             reason (str): why, for the log and `get_control_state`
+            timings (str): where the time went, for a plan that ran out of it, which is said at
+                ERROR rather than WARNING: it never runs however good it would have been. Not
+                part of what makes the reason the same one
 
         Returns:
             tuple: (None, the fields, None, None)
         """
         self._problems.report(
             "plan",
-            logging.WARNING,
-            "Control %r cannot plan, so its PID drives the devices towards pid.setpoint: %s",
+            logging.ERROR if timings else logging.WARNING,
+            "Control %r cannot plan, so its PID drives the devices towards pid.setpoint: %s%s",
             self.name,
             reason,
+            timings,
             # The reason without what moves every cycle - addresses and durations, as for every
             # repeating problem, and the planner's own step times and counts - so a reason that
             # persists is said once, and a different one is said again.

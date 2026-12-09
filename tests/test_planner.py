@@ -841,11 +841,17 @@ class TestWhatItRefuses:
             make_plan(heater(), math.nan, steps(4, 1.0))
 
     def test_a_deadline_that_passes_says_how_far_it_got(self):
-        with pytest.raises(PlanningError, match="did not finish in time: 0 of 4 steps scored"):
+        with pytest.raises(planner.PlanningTimeout, match="did not finish in time: 0 of 4 steps scored"):
             make_plan(heater(), 5.0, steps(4, 1.0), deadline=-1, clock=lambda: 0)
         ticks = iter(range(100))
-        with pytest.raises(PlanningError, match="did not finish in time: 3 of 16 steps scored"):
+        with pytest.raises(planner.PlanningTimeout, match="did not finish in time: 3 of 16 steps scored"):
             make_plan(heater(), 5.0, steps(16, 1.0), deadline=2, clock=lambda: next(ticks))
+
+    def test_a_plan_with_a_penalty_that_runs_out_of_time_is_a_timeout(self):
+        """A penalty plans on the grid, which has its own deadline check."""
+        horizon = [dataclasses.replace(step, penalty=lambda reading: 0.0) for step in steps(4, 1.0)]
+        with pytest.raises(planner.PlanningTimeout, match="did not finish in time: 0 of 4 steps scored"):
+            make_plan(heater(), 5.0, horizon, deadline=-1, clock=lambda: 0)
 
     def test_a_price_or_a_limit_that_is_not_a_number(self):
         for field in ("price", "lower", "upper"):

@@ -145,7 +145,7 @@ class ControlRecord(DataHandler):
     MCP_DESCRIPTION = (
         "Each control loop's history, one point per cycle while it is acting: input against "
         "setpoint, the level asked for and the level delivered; on a cycle its PID decided, the demand's "
-        "P, I and D terms and the gains; on a cycle its plan decided, the model's bias and planning time. "
+        "P, I and D terms and the gains; on a cycle its plan decided, the model's bias and what the plan expects. "
         "Use it to tune a control's gains or check its model; get_control_devices summarises each device, "
         "for tuning its ladder."
     )
@@ -301,12 +301,6 @@ class ControlRecord(DataHandler):
             "whatever units cost prices. The plan chooses the least plan_cost plus plan_penalty among the "
             "plans that keep its limits. Written only where planned is true and the plan has a penalty.",
         },
-        "planning_share": {
-            "kind": "gauge",
-            "description": "How much of its allowance this cycle's planning took, reading the stored forecasts "
-            "included: 1 is all of it, at which planning gives up and the PID decides. Approaching 1 means a "
-            "shorter horizon or longer plan steps are wanted. Written only where planned is true.",
-        },
         "state": {
             "kind": "state",
             "description": "Whether the loop ran: 'active' where it did this cycle, 'fail_safe' where the "
@@ -344,9 +338,9 @@ class ControlRecord(DataHandler):
             delivered (float or None): the level the window's plan delivers, for an active point
             timestamp (int or None): the cycle's own time, in epoch seconds
             plan (dict or None): ``planned``; ``model_bias`` where the control has a model;
-                where a plan decided, ``estimate``, ``backoff``, ``planning_share`` and
-                ``rule_setpoint`` (where the rule could be evaluated); and where the last cycle
-                predicted this one, ``prediction_error``. None for a control without a plan
+                where a plan decided, ``estimate``, ``backoff`` and ``rule_setpoint`` (where the
+                rule could be evaluated); and where the last cycle predicted this one,
+                ``prediction_error``. None for a control without a plan
         """
         fields = {}
         if terms is not None:

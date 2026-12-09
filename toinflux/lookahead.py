@@ -57,6 +57,7 @@ from toinflux.planner import (
     Commitment,
     Option,
     PlanningError,
+    PlanningTimeout,
     Step,
     cheapest_hold,
     draw,
@@ -652,12 +653,14 @@ class Lookahead:
         except RuleEvaluationError as exc:
             raise PlanningError(f"at {when}: {render_external(exc)}") from exc
         inputs = {name: values[name] for name in self.model.inputs}
+        # Each bound once to this step's inputs, so the planner, which asks at many
+        # readings, works out only what the reading changes.
         pricing = None
         if self.cost_reads_reading:
-            pricing = _guarded(lambda reading: self.cost.evaluate(self._at(values, reading)), when)
+            pricing = _guarded(self.cost.bind(values, self.controlled).evaluate, when)
         penalty = None
         if self.penalty is not None:
-            penalty = _guarded(lambda reading: self.penalty.evaluate(self._at(values, reading)), when)
+            penalty = _guarded(self.penalty.bind(values, self.controlled).evaluate, when)
         made = functools.partial(
             Step, start, seconds, inputs, lower, upper, price, pricing=pricing, penalty=penalty, limits=limits
         )
@@ -1391,7 +1394,7 @@ def input_forecasts(session, settings, handler, name, spec, now, deadline=None, 
     series = {}
     for lead in leads:
         if deadline is not None and clock() > deadline:
-            raise PlanningError("reading the stored forecasts took longer than planning may take")
+            raise PlanningTimeout("reading the stored forecasts took longer than planning may take")
         published = lead == PUBLISHED_LEAD
         points = history_points(
             session,

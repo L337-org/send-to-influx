@@ -82,6 +82,14 @@ class PlanningError(ToInfluxError):
     """
 
 
+class PlanningTimeout(PlanningError):
+    """Planning ran past its allowance, reads included.
+
+    Apart from the other reasons because it is the one an operator acts on by changing the
+    plan's size, and is reported louder: a plan that cannot finish never runs.
+    """
+
+
 @dataclass(frozen=True)
 class Option:
     """One thing a control may do over a step.
@@ -761,7 +769,7 @@ def _grid_plan(model, reading, steps, bounds, points, deadline, clock):
     # are never chosen at, so their grids stay unscored.
     for first, last in reversed(blocks):
         if deadline is not None and clock() > deadline:
-            raise PlanningError(
+            raise PlanningTimeout(
                 f"planning did not finish in time: {len(steps) - 1 - last} of {len(steps)} steps scored"
             )
         here = grids[first]
@@ -1688,7 +1696,7 @@ def _on_time(deadline, clock, steps, last) -> None:
         PlanningError: where the deadline has passed
     """
     if deadline is not None and clock() > deadline:
-        raise PlanningError(f"planning did not finish in time: {len(steps) - 1 - last} of {len(steps)} steps scored")
+        raise PlanningTimeout(f"planning did not finish in time: {len(steps) - 1 - last} of {len(steps)} steps scored")
 
 
 def _terminal(model, steps, drift):

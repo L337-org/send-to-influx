@@ -453,7 +453,7 @@ this is how it is wired and what must not change.
   inputs can make the same field; every such name is an identifier, because a rule or the model
   reads it. **Only the steps on the plan's fixed boundaries are written**, so the one-cycle
   steps, whose starts move every cycle, add nothing. The `control` point carries `planned`,
-  `rule_setpoint`, `model_bias`, `estimate`, `backoff`, `planning_share` and
+  `rule_setpoint`, `model_bias`, `estimate`, `backoff` and
   `prediction_error`, from the plan fields
   `ControlProcess._plan()` returns; the setpoint the plan set is `setpoint`.
 
@@ -819,8 +819,10 @@ to. This is what must not change and why.
 - **Each controller's terms are recorded only on the cycles it decides.** A planned cycle has no
   PID terms or gains (`StepTerms` carries None, and `ControlRecord.write()` leaves them out),
   since a shadow PID's numbers beside a level it did not choose would mislead anyone tuning it. It
-  records `model_bias`, `estimate` and `backoff` (with a limit), `planning_share` (the share of
-  its allowance planning took), and `rule_setpoint`, what the PID would aim for. A rule that
+  records `model_bias`, `estimate` and `backoff` (with a limit), and `rule_setpoint`, what the
+  PID would aim for. How long planning took is logged, not recorded: a plan that runs out of its
+  allowance at ERROR, one past `PLANNING_WARNING_SHARE` of it at WARNING, each once while it
+  lasts with the reads' and the planning's seconds, since only someone acting on it needs it. A rule that
   cannot be evaluated leaves `rule_setpoint` out and is said once, rather than failing a cycle the
   plan decides.
 - **A planned cycle's setpoint is where the plan wants the reading, whatever it can do now**
@@ -918,8 +920,14 @@ looked like Python but bound differently would be worse than one that looked not
   so a fallback must not hide it. It subclasses `SourceConnectionError`, so the cycle fails and
   is retried rather than the control stopping. A `clock` input
   is answered in `gather()` from `schedule.clock_reading()`; a forecast field and a `difference`
-  are read in `inputs.read_input()`, the forecast never live. A `Rule.referenced` set existed for a while and nothing ever read it; it was removed
-  rather than left looking load-bearing.
+  are read in `inputs.read_input()`, the forecast never live. A `Rule.referenced` set existed
+  for a while and nothing ever read it; it was removed rather than left looking load-bearing.
+- **A planner binds a rule to a step's inputs once** (`Rule.bind()`), folding every part that
+  does not read the reading into its value, since it evaluates a penalty or price many
+  times per step. A part that fails to fold is kept to fail where and if the rule reaches it, so
+  the bound rule gives exactly the unbound one's value or error; `TestABoundRule` checks that
+  over generated rules. **Rejected:** compiling the folded tree to closures, a second
+  implementation of every operator's semantics to keep in step.
 
 Keep `RuleSyntaxError` and `RuleEvaluationError` distinct. `RuleSyntaxError` is a `ConfigError`:
 the rule is wrong and waiting will not fix it. `RuleEvaluationError` is not: the rule is fine and

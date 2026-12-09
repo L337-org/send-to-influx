@@ -1139,7 +1139,6 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `model_bias` | a control with a plan and a model: how far the model is off the plant, in the reading's units per hour - see [When the model is off](#when-the-model-is-off) |
 | `estimate` | where `planned` is true: where the plan took the reading to be - `input` filtered by `model.noise`, the same as `input` where the model has none - see [When the reading is noisy](#when-the-reading-is-noisy) |
 | `backoff` | where `planned` is true and the plan has a `lower` or `upper`: how far the plan moves its limits in, in the reading's units, where a `lower` and `upper` are no closer than twice it; closer, they meet in the middle - see [When the reading is noisy](#when-the-reading-is-noisy) |
-| `planning_share` | where `planned` is true: how much of its time allowance planning took, 1 being all of it |
 | `rule_setpoint` | where `planned` is true: what the `pid.setpoint` rule gave, which the PID would aim for were there no plan. Left out where `planned` is false, since `setpoint` is then the rule's |
 | `shortfall` | where `planned` is true and the plan has a `lower` or `upper`: how far outside its limits, moved in by `backoff`, the plan expects the reading to go over its whole horizon, in the reading's units times hours; 0 where it expects to keep them |
 | `shortfall_in` | where `shortfall` is above 0: how long from the cycle until the plan first expects the reading outside its limits, in seconds |
@@ -1978,8 +1977,10 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
   and how far it moves its limits in, the latter only where it has a `lower` or `upper`: see [When
   the reading is noisy](#when-the-reading-is-noisy).
 * **`planned`** says which cycles the plan decided. A control often false is not planning, and
-  `get_control_state` says why. **`planning_share`** creeping towards 1 says it soon will not:
-  a shorter `horizon_hours` or a longer `step_minutes` plans faster.
+  `get_control_state` says why. A plan that runs out of time is logged at ERROR, and one taking
+  three quarters of its time at WARNING, each saying how long reading the forecasts and planning
+  took and what to look at: InfluxDB where the reads took most of it, and otherwise the plan's
+  size, since a shorter `horizon_hours` or a longer `step_minutes` plans faster.
 * **`rule_setpoint`**, beside `setpoint` on a planned cycle, is what the `pid.setpoint` rule would
   set. Graphed together they show where the plan's target departs from what the PID would aim
   for; whether the plan helped is in the two points below.
