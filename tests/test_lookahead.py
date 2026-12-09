@@ -1021,13 +1021,13 @@ class TestStoredForecasts:
     def test_reads_stop_once_the_deadline_has_passed(self, reads):
         """Each read delays the window's first command; once the allowance is spent, no more."""
         ticks = iter([0.0, 10.0, 20.0])
-        with pytest.raises(PlanningError, match="took longer than planning may take"):
+        with pytest.raises(planner_module.PlanningTimeout, match="took longer than planning may take"):
             stored_forecasts(None, {}, Lookahead(heating()), NOW, frozenset(), deadline=5.0, clock=lambda: next(ticks))
         assert len(reads) == 1
 
     def test_a_deadline_without_a_clock_is_measured_on_the_monotonic_clock(self, reads):
         """The clock defaults as the planner's does, rather than being called as None."""
-        with pytest.raises(PlanningError, match="took longer than planning may take"):
+        with pytest.raises(planner_module.PlanningTimeout, match="took longer than planning may take"):
             stored_forecasts(None, {}, Lookahead(heating()), NOW, frozenset(), deadline=0.0)
 
     def test_the_clock_is_never_read(self, reads):

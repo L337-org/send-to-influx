@@ -863,7 +863,7 @@ class Rule:
         """Return this rule with every name but one fixed, to evaluate many times over that one.
 
         **Each part that does not read ``free`` is worked out once, here**, and stands as its
-        value from then on, so a planner asking for a penalty at thousands of readings under
+        value from then on, so a planner asking for a penalty at many readings under
         the same inputs walks only what the reading changes. A part that fails here is kept as
         written, not reported: the rule may never reach it, as in the branch ``if`` does not
         take, and where it does it fails then, as it would have unbound.

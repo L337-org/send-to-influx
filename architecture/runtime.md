@@ -923,11 +923,11 @@ looked like Python but bound differently would be worse than one that looked not
   are read in `inputs.read_input()`, the forecast never live. A `Rule.referenced` set existed
   for a while and nothing ever read it; it was removed rather than left looking load-bearing.
 - **A planner binds a rule to a step's inputs once** (`Rule.bind()`), folding every part that
-  does not read the reading into its value, since it evaluates a penalty or price thousands of
+  does not read the reading into its value, since it evaluates a penalty or price many
   times per step. A part that fails to fold is kept to fail where and if the rule reaches it, so
   the bound rule gives exactly the unbound one's value or error; `TestABoundRule` checks that
   over generated rules. **Rejected:** compiling the folded tree to closures, a second
-  implementation of every operator's semantics to keep in step, for under twice the speed again.
+  implementation of every operator's semantics to keep in step.
 
 Keep `RuleSyntaxError` and `RuleEvaluationError` distinct. `RuleSyntaxError` is a `ConfigError`:
 the rule is wrong and waiting will not fix it. `RuleEvaluationError` is not: the rule is fine and

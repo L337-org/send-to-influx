@@ -2623,18 +2623,24 @@ class TestWhenNoPlanCanBeMade:
         self._assert_on_the_rule(influx)
 
     def test_a_reason_whose_numbers_move_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
-        """A plan out of time names how many steps it scored, which differs every cycle."""
-        from toinflux.planner import PlanningError
+        """A plan out of time names how many steps it scored and how long it took, which differ
+        every cycle."""
+        import toinflux.control_process as control_process
+        from toinflux.planner import PlanningTimeout
 
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
         counts = iter(range(1, 10))
 
         def slow(*args, **kwargs):
-            raise PlanningError(f"planning did not finish in time: {next(counts)} of 96 steps scored")
+            clock["now"] += 60 * control_process.PLANNING_SHARE + next(counts)
+            raise PlanningTimeout(f"planning did not finish in time: {next(counts)} of 96 steps scored")
 
         monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow)
         with caplog.at_level(logging.WARNING):
             self._run(state_directory, _planning(), cycles=3)
-        assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
+        said = [record for record in caplog.records if "cannot plan" in record.getMessage()]
+        assert len(said) == 1 and said[0].levelno == logging.ERROR
 
     def test_a_timeout_whose_address_moves_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
         """A connect timeout names the connection object's address, which differs every time."""

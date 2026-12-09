@@ -653,7 +653,7 @@ class Lookahead:
         except RuleEvaluationError as exc:
             raise PlanningError(f"at {when}: {render_external(exc)}") from exc
         inputs = {name: values[name] for name in self.model.inputs}
-        # Each bound once to this step's inputs, so the planner, which asks at thousands of
+        # Each bound once to this step's inputs, so the planner, which asks at many
         # readings, works out only what the reading changes.
         pricing = None
         if self.cost_reads_reading:
