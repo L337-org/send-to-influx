@@ -2238,14 +2238,15 @@ class TestACycleWithAPlan:
         assert caplog.text.count(ended) == 1
 
     @pytest.mark.parametrize("inside", [24.0, 22.0])
-    def test_where_the_plan_runs_nothing_the_setpoint_is_where_the_room_settles_and_nothing_runs(
+    def test_where_the_plan_runs_nothing_the_setpoint_is_the_floor_below_the_room_and_nothing_runs(
         self, state_directory, influx, bridge, inside
     ):
         """A room that settles at 20 with nothing on, against a floor of 10: the plan runs
         nothing all night, so nothing runs, however high a pid.starting_output would have started
-        the PID. The setpoint recorded is where the room settles, the cheapest reading to hold and
-        the lowest it can hold, not the floor below it; predicted is where the room is expected to
-        drift by the end of the cycle, between where it is and where it settles."""
+        the PID. Every reading from the floor to where the room settles costs nothing to hold, and
+        the setpoint recorded is the lowest of them, the floor, below the room as nothing on says;
+        predicted is where the room is expected to drift by the end of the cycle, between where it
+        is and where it settles."""
         document = _planning(lower="10")
         document["model"]["constant"] = 20.0
         document["pid"]["starting_output"] = "1500"
@@ -2261,7 +2262,7 @@ class TestACycleWithAPlan:
             process.close()
         fields = _fields(_recorded_points(influx)[0])
         assert fields["planned"] == "true"
-        assert float(fields["setpoint"]) == pytest.approx(20.0)
+        assert float(fields["setpoint"]) == pytest.approx(10.0 + float(fields["backoff"]))
         assert 20.0 < float(fields["predicted"]) < inside
         assert float(fields["shortfall"]) == 0.0
         assert "shortfall_in" not in fields
@@ -2316,6 +2317,10 @@ class TestACycleWithAPlan:
         assert fields["planned"] == "true"
         assert bridge.energised() == {"far": True, "near": True}
         assert float(fields["plan_penalty"]) > 0.0 and float(fields["plan_cost"]) > 0.0
+        # Heating from 16 for 18: the setpoint stands above the room, as a heater on says.
+        assert float(fields["setpoint"]) == pytest.approx(18.0)
+        # With no limit there is nothing to fall short of or move in.
+        assert "shortfall" not in fields and "backoff" not in fields and "shortfall_in" not in fields
         steps = [_fields(line) for line in _plan_points(influx)]
         assert steps and all("penalty" in step for step in steps)
 

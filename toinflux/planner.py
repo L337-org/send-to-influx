@@ -879,6 +879,10 @@ def _outside(reading, step):
 #: the cost is still falling at its edge.
 HOLD_WIDENINGS = 12
 
+#: The most times the setpoint's search halves the gap around the edge of the readings that cost
+#: the least: enough to take the widest gap :data:`HOLD_WIDENINGS` allows down to rounding.
+EDGE_HALVINGS = 100
+
 
 @dataclass(frozen=True)
 class Target:
@@ -966,6 +970,104 @@ class _Holding:
         tolerance = 1e-9 * max(1.0, abs(least_cost))
         return min((x for cost, x in kept if cost <= least_cost + tolerance), key=lambda x: abs(x - self.reading))
 
+    def _ties(self, reading, best):
+        """Return whether a reading keeps the limits and costs as little as the best does.
+
+        Args:
+            reading (float): the reading
+            best (tuple): the best reading's key
+
+        Returns:
+            bool: True where it does; False where it could not be costed
+        """
+        found = self.key(reading)
+        if found is None:
+            return False
+        # Tighter than `best`'s: the edge is found by halving, and a looser tie would let it
+        # stop that much past a limit or a penalty's kink.
+        tolerance = 1e-12 * max(1.0, abs(best[1]))
+        return found[0] <= best[0] and found[1] <= best[1] + tolerance
+
+    def edge(self, found, grid, drift):
+        """Return the edge, on the side the devices push from, of the readings as cheap as one.
+
+        Readings that all cost the least, such as every one a heater need not heat that carries no
+        penalty, are one choice to the plan, and the edge it would let the reading fall to is the
+        target. **Where the ties run to the end of the grid, the search carries on past it**,
+        each reading tried fourfold further out, up to :data:`HOLD_WIDENINGS` times, since a
+        penalty's kink may lie further below where the room settles than the grid reached. Only
+        where they still tie there does nothing bound that side, and ``found`` stands.
+
+        Args:
+            found (float): the best reading found
+            grid (list): the readings searched, lowest first
+            drift (int): which way the devices push, 1 or -1
+
+        Returns:
+            float: the edge, or ``found`` where nothing bounds that side
+        """
+        best = self.key(found)
+        if best is None:
+            return found
+        bracket = self._bracket(found, best, grid, drift)
+        return found if bracket is None else self._halve(*bracket, best)
+
+    def _bracket(self, found, best, grid, drift):
+        """Return the last reading that ties with the best and the first past it that does not.
+
+        Args:
+            found (float): the best reading found
+            best (tuple): its key
+            grid (list): the readings searched, lowest first
+            drift (int): which way the devices push, 1 or -1
+
+        Returns:
+            tuple or None: (tied, beyond); None where every reading tried ties
+        """
+        tied = found
+        for candidate in sorted((x for x in grid if drift * (found - x) > 0), key=lambda x: drift * (found - x)):
+            if not self._ties(candidate, best):
+                return tied, candidate
+            tied = candidate
+        reach = (grid[-1] - grid[0]) or max(1.0, abs(found))
+        for _ in range(HOLD_WIDENINGS):
+            candidate = tied - drift * reach
+            if not self._ties(candidate, best):
+                return tied, candidate
+            tied, reach = candidate, reach * 4
+        return None
+
+    def _halve(self, tied, beyond, best):
+        """Return where the readings that tie with the best end, between one that does and one that does not.
+
+        Halved until the gap is rounding: a penalty's kink, such as a margin below the dew point,
+        lies there. A limit or a place an option settles the reading there is the edge exactly,
+        rather than the last halving short of it.
+
+        Args:
+            tied (float): a reading that ties
+            beyond (float): one past it that does not
+            best (tuple): the best reading's key
+
+        Returns:
+            float: the edge
+        """
+        for _ in range(EDGE_HALVINGS):
+            if abs(beyond - tied) <= 1e-12 * max(1.0, abs(tied)):
+                break
+            middle = (tied + beyond) / 2
+            if self._ties(middle, best):
+                tied = middle
+            else:
+                beyond = middle
+        marks = [limit for limit in (self.step.lower, self.step.upper) if limit is not None]
+        if self.settles:
+            marks.extend(self.places.values())
+        for mark in marks:
+            if abs(mark - tied) <= abs(beyond - tied) + 1e-9 and self._ties(mark, best):
+                return mark
+        return tied
+
 
 def _spread(low, high, points=GRID_POINTS):
     """Return readings spread evenly over a range, both ends included.
@@ -981,7 +1083,7 @@ def _spread(low, high, points=GRID_POINTS):
     return [low + (high - low) * index / (points - 1) for index in range(points)]
 
 
-def cheapest_hold(model, step, reading):
+def cheapest_hold(model, step, reading, drift=0):
     """Return the reading the control aims for: the one cheapest to hold, keeping the limits first.
 
     **The target, as ``pid.setpoint`` is the PID's: where the control would like the reading to
@@ -1003,9 +1105,12 @@ def cheapest_hold(model, step, reading):
     Nor does a reading past them cost less than the edge they reach, so a price below zero holds
     the target at that edge rather than sending it off past it.
 
-    Of all readings, those keeping the step's limits come first, then the cheapest, then the one
-    nearest the reading now. A reading whose price or penalty cannot be evaluated is passed over,
-    as the plan never aims for it.
+    Of all readings, those keeping the step's limits come first, then the cheapest. **Among
+    readings that cost the same, the edge on the side the devices push from** (``drift``): the
+    lowest a heater need not heat, so a room warm enough sits above its target rather than the
+    target following the room. Where nothing bounds that side, or the devices push both ways, the
+    one nearest the reading now. A reading whose price or penalty cannot be evaluated is passed
+    over, as the plan never aims for it.
 
     The penalty is arbitrary, so it is read on :data:`GRID_POINTS` readings across a span
     holding the reading now, the limits and where each option settles, and the span is widened
@@ -1018,6 +1123,7 @@ def cheapest_hold(model, step, reading):
         step (Step): the first step: its inputs, limits, price and penalty, and every option the
             ladder has
         reading (float): the reading now
+        drift (int): which way the devices push, from :func:`drift_of`
 
     Returns:
         Target: the reading, and whether the search found a cheapest one
@@ -1048,6 +1154,8 @@ def cheapest_hold(model, step, reading):
     for _ in range(2):
         found = holding.best(set(_spread(found - spacing, found + spacing)) | {found})
         spacing *= 2 / (GRID_POINTS - 1)
+    if drift and not at_edge:
+        found = holding.edge(found, grid, drift)
     return Target(reading=found, unbounded=at_edge)
 
 

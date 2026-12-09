@@ -559,9 +559,11 @@ class TestAPenaltyOnTheReading:
 
 
 def hold(model, reading=4.0, lower=None, upper=None, price=1.0, penalty=None, options=(OFF, ON), inputs=None, **kw):
-    """Return the reading cheapest to hold over a quarter-hour step with these terms."""
+    """Return the reading cheapest to hold over a quarter-hour step with these terms, ties going
+    the way the control's own would, by which way the model's devices push."""
     step = steps(1, price, lower=lower, upper=upper, inputs=inputs, options=options)[0]
-    target = planner.cheapest_hold(model, dataclasses.replace(step, penalty=penalty, **kw), reading)
+    step = dataclasses.replace(step, penalty=penalty, **kw)
+    target = planner.cheapest_hold(model, step, reading, planner.drift_of(model))
     assert not target.unbounded
     return target.reading
 
@@ -583,9 +585,18 @@ class TestTheReadingCheapestToHold:
         assert hold(heater(), lower=5.0) == pytest.approx(5.0)
         assert hold(heater(), lower=5.0123) == 5.0123
 
-    def test_a_floor_below_where_the_room_settles_unheated_leaves_it_there(self):
-        """Below 0 cannot be held, so the cheapest reading is where the room goes with nothing on."""
-        assert hold(heater(), lower=-3.0) == pytest.approx(0.0)
+    def test_a_floor_below_where_the_room_settles_unheated_is_still_the_target(self):
+        """Nothing below 0 can be held, but nothing down to the floor costs anything either, and
+        of readings that cost the same a heater's target is the lowest: the room above its target
+        says it is warm enough, where a target at 0 would say it is exactly where it should be."""
+        assert hold(heater(), lower=-3.0) == -3.0
+        assert hold(heater(), lower=-3.0, reading=-1.0) == -3.0
+
+    def test_without_the_push_direction_it_stays_nearest_the_reading(self):
+        """Devices pushing both ways have no side to fall to, so the nearest of the readings that
+        cost the same, which within reach of none of the options is where the room settles."""
+        step = steps(1, 1.0, lower=-3.0, options=(OFF, ON))[0]
+        assert planner.cheapest_hold(heater(), step, 4.0).reading == pytest.approx(0.0)
 
     def test_a_penalty_s_kink_between_the_readings_first_tried_is_found(self):
         """A penalty from 6.0123 down, worth heating against: the first readings tried are a
@@ -629,10 +640,30 @@ class TestTheReadingCheapestToHold:
         nothing on does, and the nearest wins."""
         assert hold(heater(), reading=-5.0, price=-1.0, upper=-2.0) == pytest.approx(-5.0)
 
-    def test_of_readings_that_cost_the_same_the_one_nearest_the_reading_now_wins(self):
-        """Free power and no penalty: everything within the band ties."""
-        assert hold(heater(), reading=3.0, lower=2.0, upper=7.0, price=0.0) == pytest.approx(3.0)
-        assert hold(heater(), reading=30.0, lower=2.0, upper=7.0, price=0.0) == pytest.approx(7.0)
+    def test_of_readings_that_cost_the_same_a_heater_s_is_the_lowest(self):
+        """Free power and no penalty: everything within the band ties, and a heater's target is
+        the edge it would let the reading fall to, wherever the reading is."""
+        assert hold(heater(), reading=3.0, lower=2.0, upper=7.0, price=0.0) == 2.0
+        assert hold(heater(), reading=30.0, lower=2.0, upper=7.0, price=0.0) == 2.0
+
+    def test_of_readings_that_cost_the_same_a_cooler_s_is_the_highest(self):
+        assert hold(cooler(), reading=3.0, lower=2.0, upper=7.0, price=0.0) == 7.0
+
+    def test_a_penalty_s_kink_bounds_the_readings_that_cost_nothing(self):
+        """Warmer than a margin needs, and the heater not worth running: the target is the margin,
+        found to well within the readings first tried, and not the reading the room is at."""
+        assert hold(heater(), reading=0.0, penalty=below(-2.0123, 1.0)) == pytest.approx(-2.0123, abs=1e-9)
+
+    @pytest.mark.parametrize("kink", [-9.0, -12.0, -30.0, -1e6])
+    def test_a_penalty_s_kink_beyond_the_readings_first_tried_still_bounds_them(self, kink):
+        """The first readings tried reach 8 below where the room settles; a margin further below
+        than that is still found, rather than the ties taken to run without end."""
+        assert hold(heater(), reading=0.0, penalty=below(kink, 1.0)) == pytest.approx(kink, rel=1e-9)
+
+    def test_where_nothing_bounds_the_side_it_falls_to_it_stays_nearest_the_reading(self):
+        """No floor and no penalty: every reading from where the room settles down costs nothing,
+        without end, so the nearest of them."""
+        assert hold(heater(), reading=-2.0, upper=7.0) == pytest.approx(-2.0)
 
     def test_power_better_used_than_not_holds_the_highest_reading_the_limits_allow(self):
         """And with no ceiling, the highest the devices can hold: a reading past them is no
@@ -642,9 +673,11 @@ class TestTheReadingCheapestToHold:
 
     def test_the_inputs_move_where_the_room_settles(self):
         """Losing heat toward the outside, at 5: unheated it settles at 5, and anything above
-        that costs heat, so from 8 that is the target whatever lower floor it has."""
+        that costs heat; with no floor nothing bounds the readings below, so from 8 the nearest
+        free one, where it settles."""
         model = PlantModel(constant=0.0, self_rate=-0.25, devices={"unit": 2.0}, inputs={"outside": 0.25})
-        assert hold(model, reading=8.0, lower=-10.0, inputs={"outside": 5.0}) == pytest.approx(5.0)
+        assert hold(model, reading=8.0, inputs={"outside": 5.0}) == pytest.approx(5.0)
+        assert hold(model, reading=8.0, inputs={"outside": 7.0}) == pytest.approx(7.0)
 
     def test_below_where_it_settles_unheated_every_reading_is_free_so_it_stays_where_it_is(self):
         """Colder than it settles at with nothing on, nothing it could do would cost less, so no

@@ -1151,8 +1151,8 @@ class TestThePlanOffersOnlyWhatTheDevicesCanDo:
 
 class TestTheReadingCheapestToHold:
     """The outlook's setpoint, which a planned cycle records: worked out by
-    :func:`~toinflux.planner.cheapest_hold` from the first step's terms with every rung on the
-    ladder, whatever the control may run now."""
+    :func:`~toinflux.planner.cheapest_hold` from each step's terms with every rung on the
+    ladder, whatever the control may run now, over the steps the devices running now are for."""
 
     def outlook(self, frozen=frozenset(), states=None, reading=6.0, **kwargs):
         planning = Lookahead(heating())
@@ -1163,21 +1163,49 @@ class TestTheReadingCheapestToHold:
         outlook = self.outlook()
         assert outlook.setpoint is not None and math.isfinite(outlook.setpoint)
 
-    def test_a_device_held_by_its_minimum_does_not_move_it(self):
-        """What is cheapest to hold does not change because a heater must stay off for a few
-        minutes more, though the plan's first step does."""
-        free = self.outlook(states={"far": False, "near": False})
-        held = self.outlook(frozenset({"far"}), {"far": False, "near": False})
+    def test_a_device_held_by_its_minimum_moves_no_step_s_target(self, monkeypatch):
+        """Each step's target is worked out with every rung on the ladder, so a heater that must
+        stay off for a few minutes more gives each step it is asked about the same target, though
+        the plan's first step changes."""
+
+        def targets(*args, **kwargs):
+            seen = {}
+
+            def recording(model, step, reading, drift):
+                seen[step.start] = planner_module.cheapest_hold(model, step, reading, drift)
+                return seen[step.start]
+
+            monkeypatch.setattr(lookahead, "cheapest_hold", recording)
+            return self.outlook(*args, **kwargs), seen
+
+        free, free_targets = targets(states={"far": False, "near": False})
+        held, held_targets = targets(frozenset({"far"}), {"far": False, "near": False})
         assert held.plan.steps[0].option != free.plan.steps[0].option
-        assert held.setpoint == free.setpoint
+        assert held_targets
+        for start, target in held_targets.items():
+            assert target == free_targets[start]
+
+    def test_a_device_held_by_its_minimum_can_stop_the_heat_now_and_so_the_target_ahead(self):
+        """At 10 at 20:00, a floor of 12 from 21:00 needs heat from now, and the setpoint is 12.
+        With the heater the first rung runs held off by its minimum, nothing can run this cycle,
+        so the setpoint is this half-hour's floor of 8: what runs now chooses the targets."""
+        raised = self.raised(1260, 1320)
+        bindings = {**BINDINGS, "inside": 10.0}
+        free = raised.outlook(10.0, bindings, NOW, outside_forecast(), states={"far": False, "near": False})
+        held = raised.outlook(
+            10.0, bindings, NOW, outside_forecast(), frozen=frozenset({"far"}), states={"far": False, "near": False}
+        )
+        assert free.plan.steps[0].option.rung > 0 and held.plan.steps[0].option.rung == 0
+        assert free.setpoint == pytest.approx(12.0)
+        assert held.setpoint == pytest.approx(8.0)
 
     def test_it_is_worked_out_with_the_model_planned_with(self, monkeypatch):
         """The bias-corrected model, as the plan is, and the first step's limits moved in by the
         backoff."""
         seen = []
 
-        def recording(model, step, reading):
-            seen.append((model, step))
+        def recording(model, step, reading, drift):
+            seen.append((model, step, drift))
             return planner_module.Target(reading=1.0)
 
         monkeypatch.setattr(lookahead, "cheapest_hold", recording)
@@ -1185,9 +1213,11 @@ class TestTheReadingCheapestToHold:
         corrected = dataclasses.replace(plain, constant=plain.constant - 0.5)
         outlook = self.outlook(model=corrected, backoff=0.25)
         assert outlook.setpoint == 1.0
-        ((model, step),) = seen
-        assert model is corrected
-        assert step.lower == pytest.approx(step.limits[0] + 0.25)
+        assert seen
+        for model, step, drift in seen:
+            assert model is corrected
+            assert drift == 1
+            assert step.lower == pytest.approx(step.limits[0] + 0.25)
 
     @pytest.mark.parametrize(
         "changes",
@@ -1204,7 +1234,7 @@ class TestTheReadingCheapestToHold:
         readings it cannot reach look free to hold."""
         seen = []
 
-        def recording(model, step, reading):
+        def recording(model, step, reading, drift):
             seen.append(step)
             return planner_module.Target(reading=1.0)
 
@@ -1216,6 +1246,62 @@ class TestTheReadingCheapestToHold:
             document["output"]["max_level"] = changes["output_max_level"]
         planning = Lookahead(document)
         planning.outlook(6.0, {**BINDINGS, "inside": 6.0}, NOW, outside_forecast())
-        (step,) = seen
-        assert step.allowed is None
-        assert step.options == planning._rungs(cycle=True)
+        assert seen
+        for step in seen:
+            assert step.allowed is None
+            assert step.options == planning._rungs(cycle=True)
+
+    @staticmethod
+    def raised(start, end):
+        """A room that settles at 10 unheated, with a floor of 8 except 12 from ``start`` to
+        ``end`` minutes into the day: heat is dear all evening, and full heat settles it at 13.2."""
+        document = heating()
+        document["model"]["constant"] = 5.4
+        document["plan"]["lower"] = f"if(time >= {start} and time < {end}, 12, floor)"
+        return Lookahead(document)
+
+    def test_while_the_plan_heats_for_a_colder_hour_ahead_the_setpoint_is_that_hour_s(self):
+        """At 10 at 20:00, a floor of 12 from 21:00 needs heat from now: this half-hour's own
+        target is its floor of 8, below the room, but the heat running now is for 12, and that
+        is the setpoint, above the room as a heater on says."""
+        outlook = self.raised(1260, 1320).outlook(10.0, {**BINDINGS, "inside": 10.0}, NOW, outside_forecast())
+        assert outlook.plan.steps[0].option.rung > 0
+        assert outlook.setpoint == pytest.approx(12.0)
+
+    def test_while_the_plan_runs_nothing_the_setpoint_is_this_step_s(self):
+        """The same floor of 12 at 23:00, too far off to heat for yet: nothing runs now, so the
+        setpoint is now's floor, below the room, though the plan will heat for 12 later."""
+        outlook = self.raised(1380, 1440).outlook(10.0, {**BINDINGS, "inside": 10.0}, NOW, outside_forecast())
+        assert outlook.plan.steps[0].option.rung == 0
+        assert any(planned.option.rung > 0 for planned in outlook.plan.steps)
+        assert outlook.setpoint == pytest.approx(8.0)
+
+    def test_heat_bought_now_for_an_hour_it_coasts_through_is_for_that_hour(self):
+        """Heat cheap only until 20:15 and a floor of 12 at 20:45, in a room a little below it:
+        the plan heats now and coasts through 20:45, so the heat running now is for 12, though
+        no step it runs over has that floor."""
+        document = heating()
+        document["model"]["constant"] = 6.75
+        document["plan"]["lower"] = "if(time >= 1245 and time < 1260, 12, floor)"
+        document["plan"]["cost"] = "if(time < 1215, 1, 100)"
+        outlook = Lookahead(document).outlook(11.5, {**BINDINGS, "inside": 11.5}, NOW, outside_forecast())
+        rungs = [planned.option.rung for planned in outlook.plan.steps]
+        assert rungs[0] > 0
+        first_off = rungs.index(0)
+        assert all(rung == 0 for rung in rungs[first_off:])
+        starts = [planned.step.start for planned in outlook.plan.steps]
+        assert starts[first_off] < NOW + 3600
+        assert outlook.setpoint == pytest.approx(12.0)
+
+    def test_heat_running_now_is_not_for_a_hour_after_the_plan_next_heats(self):
+        """Heating now for 12 at 21:00, and a floor of 13 at 03:00 the plan heats again for in
+        the cheap hours: that later heat is bought then, so the setpoint now is 12, not 13."""
+        document = heating()
+        document["model"]["constant"] = 5.4
+        document["plan"]["lower"] = "if(time >= 1260 and time < 1320, 12, if(time >= 180 and time < 240, 13, floor))"
+        outlook = Lookahead(document).outlook(10.0, {**BINDINGS, "inside": 10.0}, NOW, outside_forecast())
+        rungs = [planned.option.rung for planned in outlook.plan.steps]
+        assert rungs[0] > 0
+        first_off = rungs.index(0)
+        assert any(rung > 0 for rung in rungs[first_off:])
+        assert outlook.setpoint == pytest.approx(12.0)

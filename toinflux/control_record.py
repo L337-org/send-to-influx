@@ -165,7 +165,10 @@ class ControlRecord(DataHandler):
             "pid.setpoint rule as evaluated, which the PID works to bring input to. Where planned is true, the "
             "reading the plan wants, whether or not it can get there: the one that would cost least to hold, "
             "plan.penalty plus the plan.cost price times the power that would hold it, from the model with its "
-            "bias, keeping the plan's limits as backoff moved them first. Its target, as the rule is the PID's; "
+            "bias, keeping the plan's limits as backoff moved them first, and of readings that cost the same "
+            "the lowest for a heater. While the plan runs its devices, the most demanding such target from now "
+            "until it next starts them, so it usually stands above input while a heater runs; otherwise the "
+            "one for now. Its target, as the rule is the PID's; "
             "shortfall says when it cannot get there, and predicted where it expects to be by the end of the "
             "cycle.",
         },
@@ -267,14 +270,14 @@ class ControlRecord(DataHandler):
             "be from estimate: twice the uncertainty a cycle on, from model.noise, plus any miss model_bias "
             "has not yet absorbed where the plant is doing worse than the model. The plan keeps lower plus "
             "this, and upper less it; where they are closer than twice this, they meet in the middle "
-            "instead. Written only where planned is true.",
+            "instead. Written only where planned is true and the plan has a plan.lower or plan.upper.",
         },
         "shortfall": {
             "kind": "gauge",
             "description": "How far outside its limits the plan expects input to go over its whole horizon, in "
             "input's units times hours, against the limits moved in by backoff: 0 where it expects to keep "
             "them. Above 0, the plan is spending to make the miss as small as it can, which may be hours "
-            "ahead. Written only where planned is true.",
+            "ahead. Written only where planned is true and the plan has a plan.lower or plan.upper.",
         },
         "shortfall_in": {
             "unit": "s",

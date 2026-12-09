@@ -1138,10 +1138,10 @@ Every control then writes one point per cycle to the `control` measurement, tagg
 | `prediction_error` | a control with a plan and a model: how far the model, corrected by `model_bias`, missed - see [Judging whether it helps](#judging-whether-it-helps) |
 | `model_bias` | a control with a plan and a model: how far the model is off the plant, in the reading's units per hour - see [When the model is off](#when-the-model-is-off) |
 | `estimate` | where `planned` is true: where the plan took the reading to be - `input` filtered by `model.noise`, the same as `input` where the model has none - see [When the reading is noisy](#when-the-reading-is-noisy) |
-| `backoff` | where `planned` is true: how far the plan moves its limits in, in the reading's units, where a `lower` and `upper` are no closer than twice it; closer, they meet in the middle - see [When the reading is noisy](#when-the-reading-is-noisy) |
+| `backoff` | where `planned` is true and the plan has a `lower` or `upper`: how far the plan moves its limits in, in the reading's units, where a `lower` and `upper` are no closer than twice it; closer, they meet in the middle - see [When the reading is noisy](#when-the-reading-is-noisy) |
 | `planning_share` | where `planned` is true: how much of its time allowance planning took, 1 being all of it |
 | `rule_setpoint` | where `planned` is true: what the `pid.setpoint` rule gave, which the PID would aim for were there no plan. Left out where `planned` is false, since `setpoint` is then the rule's |
-| `shortfall` | where `planned` is true: how far outside its limits, moved in by `backoff`, the plan expects the reading to go over its whole horizon, in the reading's units times hours; 0 where it expects to keep them |
+| `shortfall` | where `planned` is true and the plan has a `lower` or `upper`: how far outside its limits, moved in by `backoff`, the plan expects the reading to go over its whole horizon, in the reading's units times hours; 0 where it expects to keep them |
 | `shortfall_in` | where `shortfall` is above 0: how long from the cycle until the plan first expects the reading outside its limits, in seconds |
 | `plan_cost` | where `planned` is true: what the plan expects to spend over its whole horizon, in whatever units `cost` prices; any penalty is apart |
 | `plan_penalty` | where `planned` is true and the plan has a `penalty`: what the plan expects the penalty to come to over its whole horizon, in the same units |
@@ -1691,22 +1691,34 @@ worked out approximately, as one with a `penalty` always is (see the accepted li
 
 **The setpoint recorded on a planned cycle is where the plan wants the reading**, as
 `pid.setpoint` is where the PID wants it: whether or not the devices can take it there now. That
-they cannot is what `shortfall` says, and where the reading will get to is `predicted`. The
-setpoint is the reading that would cost least to hold: the `penalty` on it plus the `cost` price
-times the least power that would hold it there, from the model, its bias and this cycle's inputs.
-Readings inside the limits (moved in by `backoff`) come first; of readings that cost the same, the
-nearest to `estimate`, where the plan takes the reading to be. Readings out of the devices' reach
-are costed as if they could reach them. A gate or `max_level` does not move it, nor a device held
-by its minimum: they limit what the control may do now, not where it wants to be.
+they cannot is what `shortfall` says, and where the reading will get to is `predicted`. Each
+step's target is the reading that would cost least to hold under that step's conditions: the
+`penalty` on it plus the `cost` price times the least power that would hold it there, from the
+model, its bias and the step's inputs. Readings inside the limits (moved in by `backoff`) come
+first; of readings that cost the same, the lowest for a heater (the highest for a cooler), so a
+room warm enough sits above its target rather than the target following the room. Readings out
+of the devices' reach are costed as if they could reach them. A gate or `max_level` does not move
+a step's target, nor a device held by its minimum: they limit what the control may do now, not
+where it wants to be. They can only decide whether anything runs now, which is what chooses the
+targets below.
 
-So a heater with a floor and no penalty has its floor plus `backoff` as its setpoint, out of reach
-or not, or where the room settles unheated when that is higher; with a penalty, it is where the
-penalty and the cost of heating balance. With nothing to choose between readings, as below where
-the room settles unheated, it is `estimate`. Where the model's `self` is zero the room settles
-nowhere, every reading costs the same to hold, and the limits and penalty alone choose. A
-`penalty` or negative price that rewards the reading further and further out with no limit on
-that side has no cheapest reading: the setpoint is then where the search stopped, and the log
-says so once, naming the fix.
+**While the plan runs its devices, the setpoint is the most demanding target from now until it
+next starts them again**: heat bought now is for the steps it runs over and those it coasts
+through after. So the setpoint stands above the room while a heater runs, even where the heat is
+for a colder or clearer hour ahead. While it runs nothing, the setpoint is the target for now.
+The plan decides all its heat together and records no hour a run is for, so where it heats now
+and tops up shortly before the hour that needs it, the setpoint during the first run stops at
+the top-up and can read the target for now; during the top-up it reads the hour's.
+
+So a heater with a floor and no penalty has its floor plus `backoff` as its setpoint, out of
+reach or not, wherever the room settles unheated; with a penalty, it is where the penalty and the
+cost of heating balance, such as the edge of a margin above the dew point. With nothing bounding
+the readings that cost the same, as with no floor or penalty below where the room settles
+unheated, it is the nearest of them to `estimate`, as it is where the devices push both ways.
+Where the model's `self` is zero the room settles nowhere, every reading costs the same to hold,
+and the limits and penalty alone choose. A `penalty` or negative price that rewards the reading
+further and further out with no limit on that side has no cheapest reading: the setpoint is then
+where the search stopped, and the log says so once, naming the fix.
 
 **`predicted` is the reading the plan intends by the end of the cycle**: its own prediction, from
 where it takes the reading to be (`estimate`) and the level it commands. It means the same thing
@@ -1963,7 +1975,8 @@ it resumes - not every cycle. `get_control_state` reports the current reason too
   actually told to do. It should hover around zero; a step in it is something the model does not
   know about, such as a door left open.
 * **`estimate`** and **`backoff`**, on a planned cycle, are where the plan took the reading to be
-  and how far it moves its limits in: see [When the reading is noisy](#when-the-reading-is-noisy).
+  and how far it moves its limits in, the latter only where it has a `lower` or `upper`: see [When
+  the reading is noisy](#when-the-reading-is-noisy).
 * **`planned`** says which cycles the plan decided. A control often false is not planning, and
   `get_control_state` says why. **`planning_share`** creeping towards 1 says it soon will not:
   a shorter `horizon_hours` or a longer `step_minutes` plans faster.
