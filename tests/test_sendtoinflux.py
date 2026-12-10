@@ -1,6 +1,7 @@
 """Unit tests for sendtoinflux (signal_handler, main, helper functions)."""
 
 import argparse
+import calendar
 import contextlib
 import itertools
 import json
@@ -9,6 +10,7 @@ import signal
 import sys
 import threading
 import time
+import zoneinfo
 from types import MethodType, SimpleNamespace
 from unittest.mock import ANY, MagicMock, patch
 import pytest
@@ -18,6 +20,7 @@ import toinflux.logs
 import toinflux.writer
 from toinflux.controls import controls_enabled
 from toinflux.exceptions import ConfigError, SourceConnectionError
+from toinflux.general import next_collection_time
 from toinflux.speedtest import Speedtest
 from toinflux.influx import DataHandler, InfluxWriteError
 from toinflux.writer import InfluxWriter
@@ -608,6 +611,7 @@ class TestHelpers:
     def test_create_source_worker_stops_permanently_on_config_error(self):
         """create_source_worker adds the source to stopped_sources and returns (no retry) on ConfigError."""
         handler = MagicMock(STREAMING=False, instance=None)
+        handler.source_settings = {"interval": 60}
         handler.get_data.side_effect = ConfigError("bad config")
         args = SimpleNamespace(print=False, dump=False, settings=None)
         stopped_sources = set()
@@ -682,6 +686,7 @@ class TestStallDetection:
         created, or the watchdog would flag a source as stalled while it's still
         in its intentional initial delay, before it's ever had a chance to run."""
         handler = MagicMock(STREAMING=False, instance=None)
+        handler.source_settings = {"interval": 60}
         last_activity = {}
         large_start_delay = sendtoinflux.STALL_WARNING_SECONDS * 2
         with (
@@ -737,6 +742,7 @@ class TestStallDetection:
         exception (not ConfigError, which stops the worker permanently and is excluded
         from stall-checking entirely via stopped_sources)."""
         handler = MagicMock(STREAMING=False, instance=None)
+        handler.source_settings = {"interval": 60}
         handler.get_data.side_effect = SourceConnectionError("connection reset")
         last_activity = {}
         clock = itertools.count(1000.0, 1.0)
@@ -757,6 +763,7 @@ class TestStallDetection:
         don't care about stall detection (e.g. other tests exercising retry logic
         in isolation) are unaffected."""
         handler = MagicMock(STREAMING=False, instance=None)
+        handler.source_settings = {"interval": 60}
         handler.get_data.side_effect = ConfigError("bad config")
         with (
             patch("sendtoinflux.toinflux.get_class", return_value=handler),
@@ -3187,3 +3194,250 @@ class TestCollectingSidePoints:
         handler.get_forecast.return_value = []
         sendtoinflux.collect_source_data("octopus", SimpleNamespace(print=False), handler)
         assert order == ["reading", "side"]
+
+
+#: A summer Monday at 11:00 UTC, which is 12:00 in London.
+_JUNE_NOON = calendar.timegm((2026, 6, 1, 11, 0, 0))
+
+#: 03:17 BST the next morning, and the morning after: 02:17 UTC.
+_NEXT_0317 = calendar.timegm((2026, 6, 2, 2, 17, 0))
+_FOLLOWING_0317 = calendar.timegm((2026, 6, 3, 2, 17, 0))
+
+
+def _in_london(earliest, at):
+    """Return ``next_collection_time`` in London, so a test does not depend on the CI zone.
+
+    Args:
+        earliest (float): the epoch time the interval has passed at
+        at (str or None): the ``at`` setting
+
+    Returns:
+        float: the epoch time to collect at
+    """
+    return next_collection_time(earliest, at, zoneinfo.ZoneInfo("Europe/London"))
+
+
+def _scheduled_handler(at, interval=82800):
+    """Return a polled handler whose settings name a time of day.
+
+    Args:
+        at (str or None): the ``at`` setting, or None to leave it out
+        interval (int): the interval
+
+    Returns:
+        MagicMock: the handler
+    """
+    handler = MagicMock(STREAMING=False, instance=None)
+    handler.source_settings = {"interval": interval} if at is None else {"interval": interval, "at": at}
+    handler.get_data.return_value = {"download": 1}
+    return handler
+
+
+class TestCollectingAtATimeOfDay:
+    """A polled source with ``at`` waits for that local time once its interval has passed."""
+
+    ARGS = SimpleNamespace(print=False, dump=False, settings=None)
+
+    def _run_worker(self, handler, sleeps, last_activity=None, start_delay=0):
+        """Run the multi-source worker until the sleeps run out, recording each sleep.
+
+        Args:
+            handler (MagicMock): the handler get_class returns
+            sleeps (int): how many sleeps to allow before stopping the worker
+            last_activity (dict or None): the watchdog's stamp map
+            start_delay (int): the worker's stagger
+
+        Returns:
+            list: what each sleep was asked for, in order
+        """
+        asked = []
+
+        def sleep(seconds):
+            asked.append(seconds)
+            if len(asked) > sleeps:
+                raise KeyboardInterrupt
+
+        with (
+            patch("sendtoinflux.toinflux.get_class", return_value=handler),
+            patch("sendtoinflux.time.time", return_value=_JUNE_NOON),
+            patch("sendtoinflux.time.sleep", side_effect=sleep),
+            patch("sendtoinflux.next_collection_time", side_effect=_in_london),
+            patch("sendtoinflux.send_heartbeat"),
+        ):
+            worker = sendtoinflux.create_source_worker(
+                ("speedtest", None), start_delay, self.ARGS, set(), last_activity
+            )
+            with pytest.raises(KeyboardInterrupt):
+                worker()
+        return asked
+
+    def test_startup_waits_for_the_time_of_day(self):
+        handler = _scheduled_handler("03:17")
+        asked = self._run_worker(handler, sleeps=0)
+        assert asked == [_NEXT_0317 - _JUNE_NOON]
+        handler.get_data.assert_not_called()
+
+    def test_the_wait_for_the_first_collection_is_logged(self, caplog):
+        """A wait of most of a day otherwise looks exactly like a hang."""
+        handler = _scheduled_handler("03:17")
+        handler.worker_label = "speedtest"
+        with caplog.at_level("INFO"):
+            self._run_worker(handler, sleeps=0)
+        assert (
+            f"'speedtest' collects at '03:17' local time; the first collection is at "
+            f"{sendtoinflux._local_time(_NEXT_0317)}"
+        ) in caplog.text
+
+    def test_minutes_past_the_hour_wait_for_that_minute(self):
+        asked = self._run_worker(_scheduled_handler("*:05", interval=3000), sleeps=0)
+        assert asked == [5 * 60]
+
+    def test_the_next_collection_is_the_next_slot_once_the_interval_has_passed(self):
+        """Collected at the slot, then armed interval seconds after it started: 82800 seconds
+        after 03:17 is 02:17, so the next is 03:17 the following morning."""
+        handler = _scheduled_handler("03:17")
+        # Noon when the worker schedules its first collection, the slot from then on.
+        times = iter([_JUNE_NOON])
+        asked = []
+
+        def sleep(seconds):
+            asked.append(seconds)
+            if len(asked) > 1:
+                raise KeyboardInterrupt
+
+        with (
+            patch("sendtoinflux.toinflux.get_class", return_value=handler),
+            patch("sendtoinflux.time.time", side_effect=lambda: next(times, _NEXT_0317)),
+            patch("sendtoinflux.time.sleep", side_effect=sleep),
+            patch("sendtoinflux.next_collection_time", side_effect=_in_london),
+            patch("sendtoinflux.send_heartbeat"),
+        ):
+            worker = sendtoinflux.create_source_worker(("speedtest", None), 0, self.ARGS, set())
+            with pytest.raises(KeyboardInterrupt):
+                worker()
+        handler.get_data.assert_called_once()
+        assert asked[1] == _FOLLOWING_0317 - _NEXT_0317
+
+    @pytest.mark.parametrize("interval,expected", [(86400, 2 * 86400), (82800, 86400)])
+    def test_the_interval_counts_from_when_the_collection_started(self, interval, expected):
+        """A collection starts a moment after its slot, so an interval of exactly a day arms
+        the next one just after the following slot, and it collects every other day."""
+        handler = _scheduled_handler("03:17", interval=interval)
+        times = iter([_JUNE_NOON])
+        asked = []
+
+        def sleep(seconds):
+            asked.append(seconds)
+            if len(asked) > 1:
+                raise KeyboardInterrupt
+
+        with (
+            patch("sendtoinflux.toinflux.get_class", return_value=handler),
+            patch("sendtoinflux.time.time", side_effect=lambda: next(times, _NEXT_0317 + 1)),
+            patch("sendtoinflux.time.sleep", side_effect=sleep),
+            patch("sendtoinflux.next_collection_time", side_effect=_in_london),
+            patch("sendtoinflux.send_heartbeat"),
+        ):
+            worker = sendtoinflux.create_source_worker(("speedtest", None), 0, self.ARGS, set())
+            with pytest.raises(KeyboardInterrupt):
+                worker()
+        assert asked[1] == _NEXT_0317 + expected - (_NEXT_0317 + 1)
+
+    def test_the_watchdog_counts_from_the_next_slot_after_a_collection(self):
+        handler = _scheduled_handler("03:17")
+        last_activity = {}
+        times = iter([_JUNE_NOON])
+        asked = []
+
+        def sleep(seconds):
+            asked.append(seconds)
+            if len(asked) > 1:
+                raise KeyboardInterrupt
+
+        with (
+            patch("sendtoinflux.toinflux.get_class", return_value=handler),
+            patch("sendtoinflux.time.time", side_effect=lambda: next(times, _NEXT_0317)),
+            patch("sendtoinflux.time.sleep", side_effect=sleep),
+            patch("sendtoinflux.next_collection_time", side_effect=_in_london),
+            patch("sendtoinflux.send_heartbeat"),
+        ):
+            worker = sendtoinflux.create_source_worker(("speedtest", None), 0, self.ARGS, set(), last_activity)
+            with pytest.raises(KeyboardInterrupt):
+                worker()
+        assert last_activity[("speedtest", None)] == _FOLLOWING_0317
+
+    def test_a_failure_is_retried_with_backoff_not_at_the_next_slot(self):
+        handler = _scheduled_handler("03:17")
+        handler.get_data.side_effect = SourceConnectionError("speedtest server unreachable")
+        asked = self._run_worker(handler, sleeps=2)
+        assert asked[0] == _NEXT_0317 - _JUNE_NOON
+        assert asked[1:] == [sendtoinflux.get_backoff_delay(1), sendtoinflux.get_backoff_delay(2)]
+
+    @pytest.mark.parametrize("at", [None, "*"])
+    def test_without_a_time_of_day_collection_is_as_it_always_was(self, at):
+        """At startup, after the stagger, and then every interval from the last scheduled time."""
+        handler = _scheduled_handler(at, interval=300)
+        asked = self._run_worker(handler, sleeps=1, start_delay=20)
+        assert asked == [20, 320]
+        handler.get_data.assert_called_once()
+
+    def test_the_watchdog_counts_a_wait_for_the_slot_as_progress(self):
+        last_activity = {}
+        self._run_worker(_scheduled_handler("03:17"), sleeps=0, last_activity=last_activity)
+        assert last_activity[("speedtest", None)] == _NEXT_0317
+        settings = {"speedtest": {"interval": 82800, "at": "03:17"}}
+        stalled = set()
+        with patch("sendtoinflux.time.time", return_value=_NEXT_0317 - 60):
+            sendtoinflux.check_for_stalled_sources([("speedtest", None)], set(), last_activity, stalled, settings)
+        assert stalled == set()
+
+    def test_the_watchdog_still_flags_a_collection_that_hangs(self, caplog):
+        last_activity = {}
+        self._run_worker(_scheduled_handler("03:17"), sleeps=0, last_activity=last_activity)
+        threshold = 82800 * sendtoinflux.STALL_INTERVAL_MULTIPLIER
+        settings = {"speedtest": {"interval": 82800, "at": "03:17"}}
+        stalled = set()
+        with caplog.at_level("CRITICAL"), patch("sendtoinflux.time.time", return_value=_NEXT_0317 + threshold + 1):
+            sendtoinflux.check_for_stalled_sources([("speedtest", None)], set(), last_activity, stalled, settings)
+        assert stalled == {("speedtest", None)}
+        assert "'speedtest' has not completed a cycle" in caplog.text
+
+    def test_the_single_worker_waits_for_the_time_of_day_too(self):
+        handler = _scheduled_handler("03:17")
+        handler.get_data.side_effect = KeyboardInterrupt
+        asked = []
+        with (
+            patch("sendtoinflux.toinflux.get_class", return_value=handler),
+            patch("sendtoinflux.time.time", return_value=_JUNE_NOON),
+            patch("sendtoinflux.time.sleep", side_effect=asked.append),
+            patch("sendtoinflux.next_collection_time", side_effect=_in_london),
+        ):
+            with pytest.raises(KeyboardInterrupt):
+                sendtoinflux.run_one_worker(("speedtest", None), self.ARGS)
+        assert asked == [_NEXT_0317 - _JUNE_NOON]
+
+    def test_check_config_refuses_a_malformed_time(self, tmp_path, capsys):
+        """End to end through the real validation, as an operator meets it."""
+        settings_path = tmp_path / "settings.yaml"
+        settings_path.write_text("""
+sources:
+  - "speedtest"
+influx:
+  url: "http://influx.example.com:8086"
+  user: "u"
+  password: "p"
+speedtest:
+  db: speedtest_db
+  interval: 82800
+  at: 23:59
+""")
+        with (
+            patch("sendtoinflux.signal.signal"),
+            patch("sendtoinflux.sys.argv", ["sendtoinflux", "--check-config", "--settings", str(settings_path)]),
+        ):
+            with pytest.raises(SystemExit) as caught:
+                sendtoinflux.main()
+        assert caught.value.code == 1
+        assert 'speedtest.at must be quoted, as one of "*", "*:MM" or "HH:MM" in local time (got 1439)' in (
+            capsys.readouterr().err
+        )

@@ -19,7 +19,16 @@ from importlib.metadata import version, PackageNotFoundError
 import toinflux
 import toinflux.logs
 import toinflux.writer
-from toinflux.general import STANDING_REPEAT_SECONDS, RepeatingProblem, enabled_sources, listed_sources, render_values
+from toinflux.general import (
+    COLLECT_AT_KEY,
+    STANDING_REPEAT_SECONDS,
+    RepeatingProblem,
+    enabled_sources,
+    listed_sources,
+    next_collection_time,
+    render_values,
+    streams,
+)
 from toinflux.influx import InfluxWriteError, escape_key_or_tag_value, worker_label
 from toinflux.exceptions import ConfigError, NotPublishedError, SourceConnectionError
 from toinflux.control_record import log_record_destination
@@ -443,8 +452,8 @@ def maybe_send_heartbeat(args, data_handler, source, ok, consecutive_failures):
         send_heartbeat(data_handler, source, ok=ok, consecutive_failures=consecutive_failures)
 
 
-def _stamp_activity(last_activity, unit):
-    """Stamp ``last_activity[unit]`` with the current time for the stall watchdog.
+def _stamp_activity(last_activity, unit, until=None):
+    """Stamp ``last_activity[unit]`` for the stall watchdog with the time it last made progress.
 
     Does nothing when stall detection is not in use, which is when ``last_activity`` is
     None.
@@ -455,9 +464,84 @@ def _stamp_activity(last_activity, unit):
     Args:
         last_activity (dict or None): the shared stamp map, or None when stall detection is off
         unit (tuple): the ``(source, instance)`` work unit to stamp
+        until (float or None): a later time to stamp instead, when the worker is waiting for
+            a time of day: waiting is progress, so the watchdog counts from the end of the wait
     """
     if last_activity is not None:
-        last_activity[unit] = time.time()
+        last_activity[unit] = time.time() if until is None else max(time.time(), until)
+
+
+def _collect_at(data_handler):
+    """Return a source's ``at`` setting, or None when it collects as soon as its interval passes.
+
+    ``*`` is returned as None too, so a caller tests one value for "no time of day".
+
+    Args:
+        data_handler (DataHandler): the source's handler, whose settings name it
+
+    Returns:
+        str or None: the setting, such as ``"03:17"`` or ``"*:05"``
+    """
+    at = data_handler.source_settings.get(COLLECT_AT_KEY)
+    return None if at == "*" else at
+
+
+def _next_update(data_handler, next_update, started, interval):
+    """Return when a polled source collects next, after a collection that succeeded.
+
+    Without a time of day this is ``next_update + interval``: the schedule is kept from the
+    last scheduled time, so a slow collection does not drift it.
+    With one, the interval is counted from when the collection started, and the source then
+    waits for the next matching local time.
+
+    Args:
+        data_handler (DataHandler): the source's handler, whose settings name the time of day
+        next_update (float): when the collection just made was scheduled
+        started (float): when it actually started
+        interval (int or float): the source's interval
+
+    Returns:
+        float: the epoch time of the next collection
+    """
+    at = _collect_at(data_handler)
+    if at is None:
+        return next_update + interval
+    following = next_collection_time(started + interval, at)
+    logging.debug("'%s' next collects at %s", data_handler.worker_label, _local_time(following))
+    return following
+
+
+def _first_collection(label, data_handler, earliest):
+    """Return when a source with a time of day collects first, and say so in the log.
+
+    At INFO, because the wait can be most of a day and otherwise looks exactly like a hang:
+    the journal is the only place an operator restarting the service, or one who took ``at``
+    for UTC, can see when the collection will come.
+
+    Args:
+        label (str): the worker's display label
+        data_handler (DataHandler): the source's handler, whose settings name the time of day
+        earliest (float): when the worker could first collect, after its stagger
+
+    Returns:
+        float: the epoch time of the first collection
+    """
+    at = _collect_at(data_handler)
+    when = next_collection_time(earliest, at)
+    logging.info("'%s' collects at %r local time; the first collection is at %s", label, at, _local_time(when))
+    return when
+
+
+def _local_time(when):
+    """Return an epoch time as local ``YYYY-MM-DD HH:MM:SS ZONE`` for a log line.
+
+    Args:
+        when (float): seconds since the epoch
+
+    Returns:
+        str: the local time
+    """
+    return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(when))
 
 
 def _should_stream(data_handler):
@@ -477,7 +561,7 @@ def _should_stream(data_handler):
     Returns:
         bool: True to take the streaming path, False to poll on the timer
     """
-    return bool(data_handler.STREAMING) and getattr(data_handler, "STREAM_TOPIC_FILTER", None) is not None
+    return streams(data_handler)
 
 
 def create_source_worker(unit, source_start_delay, args, stopped_sources, last_activity=None):
@@ -517,10 +601,18 @@ def create_source_worker(unit, source_start_delay, args, stopped_sources, last_a
             # worker as stalled while it's still in its intentional initial
             # delay, before it's ever had a chance to run.
             last_activity[unit] = next_update
+        scheduled = False
         while True:
             try:
                 if data_handler is None:
                     data_handler = toinflux.get_class(source, args.settings, instance=instance)
+                    if not scheduled and _collect_at(data_handler) is not None:
+                        # The first collection waits for the time of day, not only the stagger:
+                        # a restart is not a reason to collect off schedule. Once only, because a
+                        # retry after a failure keeps its backoff rather than losing a whole slot.
+                        next_update = _first_collection(label, data_handler, next_update)
+                        _stamp_activity(last_activity, unit, until=next_update)
+                    scheduled = True
                 sleep_time = max(0, next_update - time.time())
                 time.sleep(sleep_time)
                 if _should_stream(data_handler):
@@ -532,11 +624,12 @@ def create_source_worker(unit, source_start_delay, args, stopped_sources, last_a
                         source, args, data_handler, SHUTDOWN, on_activity=lambda: _stamp_activity(last_activity, unit)
                     )
                     return
+                started = time.time()
                 interval = collect_source_data(source, args, data_handler)
-                next_update += interval
+                next_update = _next_update(data_handler, next_update, started, interval)
                 failure_count = 0
                 maybe_send_heartbeat(args, data_handler, source, ok=True, consecutive_failures=0)
-                _stamp_activity(last_activity, unit)
+                _stamp_activity(last_activity, unit, until=None if _collect_at(data_handler) is None else next_update)
             except ConfigError as exc:
                 logging.critical("'%s' has a configuration problem and will not be retried: %r", label, exc)
                 maybe_send_heartbeat(args, data_handler, source, ok=False, consecutive_failures=failure_count + 1)
@@ -1209,10 +1302,17 @@ def run_one_worker(unit, args) -> None:
 
     failure_count = 0
     next_update = time.time()
+    scheduled = False
     while True:
         try:
             if data_handler is None:
                 data_handler = toinflux.get_class(source, args.settings, instance=instance)
+                if not scheduled and _collect_at(data_handler) is not None:
+                    # As in the multi-source worker: the first collection waits for the time of
+                    # day, and only the first, so a retry keeps its backoff.
+                    next_update = _first_collection(label, data_handler, next_update)
+                    time.sleep(max(0, next_update - time.time()))
+                scheduled = True
             if _should_stream(data_handler):
                 # Blocks until shutdown, streaming points as they arrive. On a signal the
                 # handler sets SHUTDOWN and raises SystemExit on this thread, which unwinds
@@ -1220,8 +1320,9 @@ def run_one_worker(unit, args) -> None:
                 # failure at startup raises and is handled by the backoff branch below.
                 stream_source_data(source, args, data_handler, SHUTDOWN)
                 return
+            started = time.time()
             interval = collect_source_data(source, args, data_handler)
-            next_update += interval
+            next_update = _next_update(data_handler, next_update, started, interval)
 
             failure_count = 0
             maybe_send_heartbeat(args, data_handler, source, ok=True, consecutive_failures=0)

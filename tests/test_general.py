@@ -1,10 +1,19 @@
 """Unit tests for toinflux.general (load_settings, get_class)."""
 
+import calendar
 import logging
+import math
+import re
 from logging.handlers import RotatingFileHandler
 import io
 import os
 import tempfile
+import datetime
+import subprocess
+import sys
+import textwrap
+import time
+import zoneinfo
 from pathlib import Path
 from unittest.mock import patch
 import pytest
@@ -23,6 +32,8 @@ from toinflux.general import (
     load_settings,
     mcp_block_errors,
     mcp_enabled,
+    next_collection_time,
+    parse_collect_at,
     parse_mcp_bind_address,
     render_external,
     render_values,
@@ -1719,3 +1730,229 @@ class TestSideMeasurementSwitches:
             ("octopus", "planned_dispatch_revisions"),
             ("octopus", "completed_dispatches"),
         ]
+
+
+#: Clocks go forward at 01:00 UTC on 29 March 2026 and back at 01:00 UTC on 25 October.
+LONDON = zoneinfo.ZoneInfo("Europe/London")
+
+
+def _utc(text):
+    """Return the epoch time of a UTC ``YYYY-MM-DD HH:MM``.
+
+    Args:
+        text (str): the UTC time
+
+    Returns:
+        int: seconds since the epoch
+    """
+    return calendar.timegm(time.strptime(text, "%Y-%m-%d %H:%M"))
+
+
+def _london(when):
+    """Return an epoch time as London ``YYYY-MM-DD HH:MM ZONE``, which is what a failure shows.
+
+    Args:
+        when (float): seconds since the epoch
+
+    Returns:
+        str: the local time and zone abbreviation
+    """
+    return datetime.datetime.fromtimestamp(when, LONDON).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def _next(earliest, at):
+    """Return ``next_collection_time`` in London, as London time.
+
+    Args:
+        earliest (float): the epoch time the interval has passed at
+        at (str): the ``at`` setting
+
+    Returns:
+        str: the collection's London time
+    """
+    return _london(next_collection_time(earliest, at, LONDON))
+
+
+class TestParsingAt:
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            (None, None),
+            ("*", None),
+            ("*:05", (None, 5)),
+            ("*:00", (None, 0)),
+            ("03:17", (3, 17)),
+            ("3:17", (3, 17)),
+            ("00:00", (0, 0)),
+            ("23:59", (23, 59)),
+        ],
+    )
+    def test_every_accepted_form(self, value, expected):
+        assert parse_collect_at(value) == expected
+
+    @pytest.mark.parametrize(
+        "value", ["24:00", "03:60", "*:60", "3:7", "03:17:00", "03-17", "**", "", " 03:17", "03:17\n"]
+    )
+    def test_anything_else_is_refused_naming_the_accepted_forms(self, value):
+        with pytest.raises(ConfigError) as caught:
+            parse_collect_at(value)
+        assert '"*", "*:MM" or "HH:MM"' in str(caught.value)
+        assert repr(value) in str(caught.value)
+
+    def test_an_unquoted_time_is_refused_with_the_reason(self):
+        """PyYAML reads an unquoted 23:59 as the base-60 integer 1439, and 03:17 as a string
+        only because of its leading zero, so the number is what a forgotten quote produces."""
+        value = yaml.safe_load("at: 23:59")["at"]
+        assert value == 1439
+        with pytest.raises(ConfigError, match="must be quoted.*got 1439.*unquoted time such as 23:59"):
+            parse_collect_at(value)
+
+
+class TestValidatingAt:
+    def test_a_bad_value_fails_validation_naming_the_setting(self, sample_settings):
+        sample_settings["speedtest"]["at"] = "25:00"
+        with pytest.raises(ConfigError, match=r"speedtest\.at must be one of \"\*\", \"\*:MM\" or \"HH:MM\""):
+            validate_settings(sample_settings)
+
+    def test_every_good_value_passes(self, sample_settings):
+        for value in ("*", "*:05", "03:17"):
+            sample_settings["speedtest"]["at"] = value
+            validate_settings(sample_settings)
+
+    def test_a_streaming_source_is_refused_it(self, sample_settings):
+        """A streaming source's points are written as messages arrive; its interval paces
+        only a health probe, so a time of day would schedule nothing anybody could see."""
+        sample_settings["nuki"] = {"db": "nuki_db", "interval": 300, "at": "03:17"}
+        sample_settings["mqtt"] = {"broker_host": "mqtt.example.com"}
+        with pytest.raises(ConfigError, match=r"nuki\.at is not supported: nuki streams its readings over MQTT"):
+            validate_settings(sample_settings, source="nuki")
+
+    def test_a_streaming_source_may_say_star(self, sample_settings):
+        """Refused for the same reason, since a source that never collects on a timer cannot
+        be scheduled whichever value is written."""
+        sample_settings["nuki"] = {"db": "nuki_db", "interval": 300, "at": "*"}
+        sample_settings["mqtt"] = {"broker_host": "mqtt.example.com"}
+        with pytest.raises(ConfigError, match=r"nuki\.at is not supported"):
+            validate_settings(sample_settings, source="nuki")
+
+
+class TestNextCollectionTime:
+    @pytest.mark.parametrize("at", [None, "*"])
+    def test_without_a_time_of_day_it_is_when_the_interval_passes(self, at):
+        assert next_collection_time(1234.5, at) == 1234.5
+
+    def test_the_next_matching_time_of_day(self):
+        assert _next(_utc("2026-06-01 11:00"), "03:17") == "2026-06-02 03:17 BST"
+
+    def test_a_matching_minute_counts_from_its_start(self):
+        assert _next(_utc("2026-06-01 02:17"), "03:17") == "2026-06-01 03:17 BST"
+
+    def test_a_moment_after_the_slot_waits_a_day(self):
+        """Why a daily collection wants an interval a little under 24 hours: armed from when the
+        last one started, an interval of exactly a day arms it just after the slot."""
+        started = _utc("2026-06-01 02:17") + 0.25
+        assert _next(started + 86400, "03:17") == "2026-06-03 03:17 BST"
+        assert _next(started + 82800, "03:17") == "2026-06-02 03:17 BST"
+
+    def test_minutes_past_every_hour(self):
+        assert _next(_utc("2026-06-01 11:06"), "*:05") == "2026-06-01 13:05 BST"
+        assert _next(_utc("2026-06-01 11:04"), "*:05") == "2026-06-01 12:05 BST"
+
+    def test_a_time_the_clocks_go_forward_over_is_collected_straight_after(self):
+        """Debian cron's behaviour for a fixed-time job (cron(8)): run soon after the change."""
+        before = _utc("2026-03-28 12:00")
+        assert _next(before, "01:30") == "2026-03-29 02:00 BST"
+        assert _next(before, "01:00") == "2026-03-29 02:00 BST"
+        assert _next(before, "00:59") == "2026-03-29 00:59 GMT"
+        assert _next(before, "02:00") == "2026-03-29 02:00 BST"
+
+    def test_the_day_after_the_clocks_go_forward_is_ordinary(self):
+        assert _next(_utc("2026-03-29 01:01"), "01:30") == "2026-03-30 01:30 BST"
+
+    def test_minutes_past_the_hour_have_no_catch_up(self):
+        """A wildcard hour, as in cron: the hour that does not happen has no :30 in it."""
+        assert _next(_utc("2026-03-29 00:31"), "*:30") == "2026-03-29 02:30 BST"
+
+    def test_a_time_the_clocks_go_back_over_is_collected_once(self):
+        first = next_collection_time(_utc("2026-10-24 12:00"), "01:30", LONDON)
+        assert _london(first) == "2026-10-25 01:30 BST"
+        assert _next(first + 600, "01:30") == "2026-10-26 01:30 GMT"
+
+    def test_minutes_past_the_hour_happen_again_in_a_repeated_hour(self):
+        first = next_collection_time(_utc("2026-10-25 00:00"), "*:30", LONDON)
+        assert _london(first) == "2026-10-25 01:30 BST"
+        assert next_collection_time(first + 600, "*:30", LONDON) == first + 3600
+        assert _london(first + 3600) == "2026-10-25 01:30 GMT"
+
+    @pytest.mark.parametrize("at,most", [("03:17", 25 * 3600), ("01:30", 25 * 3600), ("*:05", 2 * 3600)])
+    def test_a_year_of_collections_skips_and_repeats_nothing(self, at, most):
+        """Walk 2026 a collection at a time, each armed a minute after the last: no wait is
+        ever longer than a day (or two hours, for *:MM), and an HH:MM collects on every one
+        of the year's days exactly once, the two clock changes included."""
+        when = _utc("2026-01-01 00:00")
+        collections = []
+        while when < _utc("2027-01-01 00:00"):
+            following = next_collection_time(when + 60, at, LONDON)
+            assert 0 < following - when <= most, (_london(when), _london(following))
+            collections.append(_london(following))
+            when = following
+        if not at.startswith("*"):
+            days = [moment[:10] for moment in collections if moment.startswith("2026")]
+            assert len(days) == len(set(days)) == 365
+
+    @staticmethod
+    def _readme_intervals():
+        """Return the intervals the README's "Collecting at a time of day" section recommends.
+
+        Returns:
+            set: the recommended intervals in seconds
+        """
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+        section = readme.split("### Collecting at a time of day", 1)[1].split("\n#", 1)[0]
+        return {int(value) for value in re.findall(r"`(\d+)` for|interval: (\d+)", section) for value in value if value}
+
+    @pytest.mark.parametrize("at", ["03:17", "01:30", "00:30"])
+    def test_the_readme_s_intervals_keep_their_day(self, at):
+        """Each interval the README recommends keeps its period through 2026 in London, both clock
+        changes included, with every collection starting an hour late. A margin of one hour
+        is not enough: the day the clocks go forward is 23 hours long, so 82800 loses it."""
+        intervals = self._readme_intervals()
+        assert {72000, 158400, 590400} <= intervals
+        for interval in intervals:
+            days = math.ceil(interval / 86400)
+            slot = next_collection_time(_utc("2026-01-01 00:00"), at, LONDON)
+            while slot < _utc("2027-01-01 00:00"):
+                following = next_collection_time(slot + 3600 + interval, at, LONDON)
+                gap = datetime.date.fromisoformat(_london(following)[:10]) - datetime.date.fromisoformat(
+                    _london(slot)[:10]
+                )
+                assert gap.days == days, (interval, _london(slot), _london(following))
+                slot = following
+
+    def test_an_interval_an_hour_short_loses_the_spring_day(self):
+        """Why the README asks for a few hours: the day the clocks go forward has 23 of them."""
+        saturday = next_collection_time(_utc("2026-03-28 00:00"), "03:17", LONDON)
+        assert _next(saturday + 0.25 + 82800, "03:17") == "2026-03-30 03:17 BST"
+
+    def test_with_no_zone_it_reads_the_machine_s_own(self):
+        """The default path, in a child process so the zone is this test's to choose: Python
+        has no tzset on every platform. The machine's zone must follow daylight saving rather
+        than be captured as a fixed offset, so the same 03:17 is 02:17 UTC in summer."""
+        script = textwrap.dedent(f"""
+            import sys
+            sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})
+            from toinflux.general import next_collection_time
+            print(next_collection_time({_utc("2026-01-15 12:00")}, "03:17"),
+                  next_collection_time({_utc("2026-07-15 12:00")}, "03:17"))
+            """)
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={**os.environ, "TZ": "Europe/London", "PYTHONPATH": ""},
+            check=True,
+        )
+        winter, summer = (float(value) for value in result.stdout.split())
+        assert winter == _utc("2026-01-16 03:17")
+        assert summer == _utc("2026-07-16 02:17")

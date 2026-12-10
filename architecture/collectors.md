@@ -627,9 +627,10 @@ per-message write and the periodic snapshot. A slow write must never stall paho'
 would drop the connection and lose exactly the transient events streaming exists to capture. On
 overflow the oldest queued message is dropped: freshest state wins, and the snapshot resyncs anyway.
 
-`_should_stream()` in `sendtoinflux.py` gates the stream path on `STREAMING` *and* a non-`None`
-`STREAM_TOPIC_FILTER`, so an MQTT transport with no concrete source wired yet keeps polling rather than
-subscribing to `None` forever. When eligible, the worker runs a blocking
+`general.streams()`, which `_should_stream()` in `sendtoinflux.py` calls, gates the stream path on
+`STREAMING` *and* a non-`None` `STREAM_TOPIC_FILTER`, so an MQTT transport with no concrete source wired
+yet keeps polling rather than subscribing to `None` forever. Validation asks the same predicate before
+refusing a polling-only setting such as `at`, so the two cannot disagree. When eligible, the worker runs a blocking
 `stream_source_data()`/`_StreamSink` instead of the poll-then-sleep cycle.
 
 The per-`interval` poll stays as a full-state safety-net snapshot **and** an active health probe. It
