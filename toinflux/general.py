@@ -6,6 +6,7 @@ __license__ = "MIT"
 
 # pylint: disable=import-outside-toplevel
 import copy
+import datetime
 import ipaddress
 import logging
 import math
@@ -25,7 +26,7 @@ from toinflux.credentials import (
     placeholder_for,
     slot_credential_names,
 )
-from toinflux.exceptions import ConfigError
+from toinflux.exceptions import ConfigError, ToInfluxError
 
 DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 3
@@ -47,6 +48,21 @@ MAX_AGE_KEY = "max_age"
 # predates forecasts writes exactly what it wrote before. Only a source whose class declares
 # FORECAST_MAX_LEAD_HOURS accepts it.
 FORECAST_LEADS_KEY = "forecast_hours"
+
+#: The per-source key naming the local time a polled source collects at, once its interval
+#: has passed: "*" (as soon as it has, the default), "*:MM" or "HH:MM".
+COLLECT_AT_KEY = "at"
+
+#: The forms ``at`` accepts, quoted as the operator writes them, for every message about it.
+COLLECT_AT_FORMS = '"*", "*:MM" or "HH:MM"'
+
+# fullmatch, never match: `$` matches before a trailing newline, so an anchored match is not
+# a whole-string test. One or two hour digits, because "3:17" is as clear as "03:17".
+_COLLECT_AT_PATTERN = re.compile(r"(?:(?P<hour>\*|\d{1,2})):(?P<minute>\d{2})|\*")
+
+#: How far a clock change may move local time and still be read as daylight saving rather
+#: than a correction, matching Debian cron's own limit (cron(8): "less than 3 hours").
+_CLOCK_CHANGE_LIMIT_MINUTES = 180
 
 #: Appended to a source's name to name the read-only source the MCP tools read its forecasts
 #: through. Here rather than in the MCP layer because control validation names it too, and a
@@ -1154,6 +1170,7 @@ def _validate_source_block(source, settings, is_v2):
     errors = []
     source_cfg = settings[source]
     errors.extend(_validate_interval(source, source_cfg))
+    errors.extend(_validate_collect_at(source, source_cfg))
     if is_v2:
         if "db" not in source_cfg and "bucket" not in source_cfg:
             errors.append(f"{source}.db (or {source}.bucket for InfluxDB v2) is required")
@@ -1293,6 +1310,218 @@ def _validate_interval(source, source_cfg):
     if value <= 0:
         return [f"{source}.interval must be greater than zero (got {value!r})"]
     return []
+
+
+def streams(handler):
+    """Whether a source is collected by holding a stream open rather than by polling.
+
+    True only for a ``STREAMING`` transport that a concrete source has given a topic filter.
+    ``MqttDataHandler`` sets ``STREAMING`` for the whole transport, but its
+    ``STREAM_TOPIC_FILTER`` stays None until a subclass wires up its per-message decode, and
+    a source without one keeps polling. One definition, because the worker branches on it and
+    validation refuses a polling-only setting on it, and the two must agree.
+
+    Args:
+        handler (DataHandler or type): a source's handler, or its class
+
+    Returns:
+        bool: True when the source streams
+    """
+    return bool(handler.STREAMING) and getattr(handler, "STREAM_TOPIC_FILTER", None) is not None
+
+
+def parse_collect_at(value):
+    """Parse a source's ``at`` setting into the hour and minute it names.
+
+    Raises rather than returning a sentinel, because a value that does not parse has no
+    usable meaning: validation turns the error into a ``--check-config`` message.
+
+    Args:
+        value (str or None): the setting as read from YAML, or None when it is absent
+
+    Returns:
+        tuple or None: ``(hour, minute)``, with hour None for ``*:MM``; None for ``*`` or an
+            absent setting, which both mean "as soon as the interval has passed"
+
+    Raises:
+        ConfigError: the value is not one of the accepted forms
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        # YAML reads an unquoted 23:59 as the base-60 integer 1439, so the likeliest cause of
+        # a number here is a time written without quotes. 03:17 survives as a string only
+        # because of its leading zero, which makes the trap easy to miss.
+        raise ConfigError(
+            f"must be quoted, as one of {COLLECT_AT_FORMS} in local time (got {value!r}); "
+            f"YAML reads an unquoted time such as 23:59 as a number"
+        )
+    match = _COLLECT_AT_PATTERN.fullmatch(value)
+    if match is None:
+        raise ConfigError(f"must be one of {COLLECT_AT_FORMS} in local time (got {value!r})")
+    if match["minute"] is None:
+        return None
+    minute = int(match["minute"])
+    hour = None if match["hour"] == "*" else int(match["hour"])
+    if minute > 59 or (hour is not None and hour > 23):
+        raise ConfigError(
+            f"must be one of {COLLECT_AT_FORMS} in local time, with HH from 00 to 23 and MM from 00 to 59 "
+            f"(got {value!r})"
+        )
+    return hour, minute
+
+
+def _validate_collect_at(source, source_cfg):
+    """Return errors for a source's ``at`` setting.
+
+    A streaming source is refused it: its ``interval`` paces only a health probe, and its
+    points are written as messages arrive, so a time of day would schedule nothing a user
+    could see.
+
+    Args:
+        source (str): the source name, for the message
+        source_cfg (dict): that source's settings section
+
+    Returns:
+        list: error strings, empty when the key is absent or usable
+    """
+    if COLLECT_AT_KEY not in source_cfg:
+        return []
+    where = f"{source}.{COLLECT_AT_KEY}"
+    try:
+        parse_collect_at(source_cfg[COLLECT_AT_KEY])
+    except ConfigError as exc:
+        return [f"{where} {exc}"]
+    try:
+        handler_class = source_class(source)
+    except ConfigError:
+        # An unknown source is reported by the sources check; nothing more to say here.
+        return []
+    if streams(handler_class):
+        return [
+            f"{where} is not supported: {source} streams its readings over MQTT as they arrive rather than "
+            f"collecting on a timer, so there is no collection to schedule. Remove the setting"
+        ]
+    return []
+
+
+def next_collection_time(earliest, at, zone=None):
+    """Return when a polled source next collects, once its interval has passed.
+
+    With ``at`` naming a time, that is the first local minute at or after ``earliest`` that
+    matches it. Daylight saving is handled as Debian's cron handles a fixed-time job
+    (cron(8)): an ``HH:MM`` the clocks go forward over is collected in the first minute after
+    the change, and one they go back over is collected only the first time it happens.
+    ``*:MM`` names no hour, so like a cron wildcard it gets neither: an hour that does not
+    happen has no ``:MM`` in it, and in an hour that happens twice the interval decides.
+
+    With no ``zone`` the machine's own is asked about every minute considered, never
+    captured once, so a process that runs across a clock change sees it.
+
+    Args:
+        earliest (float): the epoch time the interval has passed at
+        at (str or None): the source's ``at`` setting, already validated
+        zone (datetime.tzinfo or None): the zone to read local time in; None for the machine's
+
+    Returns:
+        float: the epoch time to collect at; ``earliest`` itself for ``*`` or no setting
+
+    Raises:
+        ToInfluxError: no matching minute in two days, which a valid setting cannot produce
+    """
+    slot = parse_collect_at(at)
+    if slot is None:
+        return earliest
+    hour, minute = slot
+    # Every zone in use offsets UTC by whole minutes, so local minutes start on epoch minutes.
+    candidate = math.ceil(earliest / 60) * 60
+    for _ in range(_COLLECT_AT_SEARCH_MINUTES):
+        if _collects_at(candidate, hour, minute, zone):
+            return candidate
+        candidate += 60
+    raise ToInfluxError(f"Found no local time matching at={at!r} in the two days after {earliest!r}")
+
+
+#: How far ahead ``next_collection_time`` looks: a day, the longest a matching minute can be
+#: away, with a day's margin for a zone that skips a whole calendar day.
+_COLLECT_AT_SEARCH_MINUTES = 2 * 24 * 60
+
+_MINUTES_PER_DAY = 24 * 60
+
+
+def _local(when, zone):
+    """Return an epoch time's local minute of the day and UTC offset.
+
+    Args:
+        when (float): seconds since the epoch
+        zone (datetime.tzinfo or None): the zone, or None for the machine's own
+
+    Returns:
+        tuple: ``(minute_of_day, offset_seconds)``
+    """
+    # astimezone() with no argument gives the machine's offset at that instant, not a fixed one.
+    moment = datetime.datetime.fromtimestamp(when, zone) if zone else datetime.datetime.fromtimestamp(when).astimezone()
+    return moment.hour * 60 + moment.minute, moment.utcoffset().total_seconds()
+
+
+def _collects_at(when, hour, minute, zone):
+    """Whether a source with ``at`` set to ``hour:minute`` collects at this minute.
+
+    Args:
+        when (int): an epoch time on a minute boundary
+        hour (int or None): the hour named, or None for ``*:MM``
+        minute (int): the minute named
+        zone (datetime.tzinfo or None): the zone, or None for the machine's own
+
+    Returns:
+        bool: True when this minute is a collection
+    """
+    wall, offset = _local(when, zone)
+    if hour is None:
+        return wall % 60 == minute
+    slot = hour * 60 + minute
+    if wall == slot:
+        return not _happened_already(when, wall, offset, zone)
+    return _skipped_over(when, wall, slot, zone)
+
+
+def _skipped_over(when, wall, slot, zone):
+    """Whether the clocks went forward over ``slot`` in the minute before ``when``.
+
+    Args:
+        when (int): an epoch time on a minute boundary
+        wall (int): ``when``'s local minute of the day
+        slot (int): the minute of the day the source collects at
+        zone (datetime.tzinfo or None): the zone, or None for the machine's own
+
+    Returns:
+        bool: True when ``slot`` was skipped by a change of less than the clock-change limit
+    """
+    before, _ = _local(when - 60, zone)
+    advance = (wall - before) % _MINUTES_PER_DAY
+    if not 1 < advance <= _CLOCK_CHANGE_LIMIT_MINUTES + 1:
+        return False
+    return 0 < (slot - before) % _MINUTES_PER_DAY < advance
+
+
+def _happened_already(when, wall, offset, zone):
+    """Whether this local time already happened shortly before, the clocks having gone back.
+
+    Args:
+        when (int): an epoch time on a minute boundary
+        wall (int): ``when``'s local minute of the day
+        offset (float): ``when``'s UTC offset in seconds
+        zone (datetime.tzinfo or None): the zone, or None for the machine's own
+
+    Returns:
+        bool: True when ``when`` is the second occurrence of its local time
+    """
+    _, earlier_offset = _local(when - _CLOCK_CHANGE_LIMIT_MINUTES * 60, zone)
+    back = earlier_offset - offset
+    if back <= 0:
+        return False
+    first, _ = _local(when - back, zone)
+    return first == wall
 
 
 def _validate_duration(source, source_cfg, key):

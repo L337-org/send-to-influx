@@ -443,6 +443,42 @@ source runs in its own loop using its own `interval`.
 Worker start times are slightly staggered to avoid all collectors firing at exactly the same moment
 when intervals are equal.
 
+### Collecting at a time of day
+
+A source that polls can collect at a chosen local time rather than whenever its interval happens to
+fall since the service started. Its optional `at` setting says when:
+
+- `"*"`, the default: collect as soon as the interval has passed, as every source always has.
+- `"*:MM"`: once the interval has passed, collect at the next MM minutes past the hour.
+- `"HH:MM"`: once the interval has passed, collect at the next HH:MM.
+
+`interval` then becomes the least time between collections, counted from when the last one
+started. A speed test once a day at a quiet time:
+
+```yaml
+speedtest:
+  interval: 82800   # 23 hours
+  at: "03:17"
+```
+
+Raise the interval for every two days (`169200`), weekly (`601200`), and so on. **Make a daily
+interval a little under 24 hours**: a collection starts a moment after its slot, so an interval of
+exactly 86400 arms the next one just after the following day's slot, and it collects every other
+day.
+
+Always quote the value. YAML reads an unquoted `23:59` as the number 1439, and an unquoted `*` as
+the start of an alias; `--check-config` refuses both.
+
+The time since the last collection is not kept across a restart, so after one a source with `"HH:MM"`
+or `"*:MM"` waits for the next matching time rather than collecting at startup. A failed collection
+is retried with the usual backoff, not left until the next slot. `at` is not accepted on a source
+that streams over MQTT (`nuki`): it writes each reading as it arrives, so there is no collection to
+schedule.
+
+Daylight saving is handled as Debian's cron handles a job at a fixed time. An `"HH:MM"` the clocks go
+forward over is collected in the first minute after the change, and one they go back over is
+collected once. `"*:MM"` gets no special handling: an hour that does not happen has no `:MM` in it.
+
 If a source hits a transient failure (e.g. a network error talking to its API or to InfluxDB) -
 whether running in single-source or multi-source mode - it is automatically restarted with
 exponential backoff (base 5 s, max 300 s) to avoid tight failure loops. In multi-source mode, only

@@ -44,6 +44,27 @@ Modes:
 - `run_one_worker()` keeps the main-thread path when there is exactly one unit, which is what
   lets a streaming source shut down cleanly on a signal.
 
+**A polled source's `at` setting picks the local time it collects at** once its interval has
+passed (`general.next_collection_time()`); both worker loops schedule through `_next_update()`.
+
+- Without `at`, or with `"*"`, the schedule is `next_update += interval`, exactly as before: that
+  path must not change, because it is every existing install.
+- With one, the interval counts from when the collection *started*, so an interval of exactly a
+  day arms the next just after its slot. The README tells operators to use a little under 24 hours.
+- Only the first collection after startup waits for the slot. A retry keeps its backoff rather
+  than losing a whole slot to a transient failure.
+- The worker stamps the watchdog with the slot it is waiting for, so the wait is progress and a
+  collection that hangs is still flagged one threshold after its slot.
+- A streaming source refuses `at` at validation (`general.streams()`, the predicate the worker
+  branches on too): its interval paces only a health probe.
+- **Daylight saving follows Debian cron, deliberately unlike a control's active period**
+  (`schedule.py`). A period is a state - "is it inside now" - so a skipped time is rightly never
+  inside. A collection is an event: a skipped `HH:MM` runs in the first minute after the change,
+  and a repeated one runs once, because losing a day's reading is worse than an hour's shift.
+  `*:MM` gets neither, as a cron wildcard does not.
+- Local time is read per minute considered, never captured, for the reason `schedule.py` gives:
+  a captured zone is a fixed offset, an hour wrong for half the year.
+
 Flags:
 
 - `--dump`: one-time raw JSON to stdout, then exit (single source only). Emits an object keyed
