@@ -76,13 +76,14 @@ dev = [
 
 [tool.uv]
 # A floor, not a pin: uv refuses to run below it, so every environment that installs from the
-# lock reads it with a uv at least this new. setup-uv and dev-build-deb.sh both install the
-# newest uv the floor allows, so it does not choose CI's uv.
+# lock reads it with a uv at least this new. It says only which uv is too old to read the lock;
+# nothing should install uv at exactly this version.
 #
 # Dependabot refuses the whole project, not just one update, when its own bundled uv is below
-# this floor, so raise it only to a version Dependabot supports: its "Dependabot Updates" run
-# names that version under `supported-versions` when it refuses. Check a lower floor still
-# reads the lock with `uvx --from 'uv==<version>' uv lock --check`.
+# this floor, so raise it only to a version Dependabot supports. Before raising it, read the
+# `uv==` pin in dependabot-core's uv/helpers/requirements.txt on GitHub; a refused run also names
+# the version under `supported-versions`. Check a floor still reads the lock with
+# `uvx --from 'uv==<version>' uv lock --check`.
 required-version = ">=0.13.7"
 
 [tool.black]
