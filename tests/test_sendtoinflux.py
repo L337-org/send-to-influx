@@ -3106,6 +3106,18 @@ class TestCollectingAForecast:
             sendtoinflux.collect_source_data("openmeteo", args, handler)
         assert len(caplog.records) == 2
 
+    def test_any_other_forecast_failure_is_still_said_again_hourly(self, caplog, monkeypatch):
+        """Only a standing state waits a day: an outage is said again after the hour."""
+        now = [0.0]
+        monkeypatch.setattr(sendtoinflux, "_FORECAST_PROBLEMS", sendtoinflux.RepeatingProblem(clock=lambda: now[0]))
+        handler = self._handler(SourceConnectionError("Could not fetch the Open-Meteo forecast: no route"))
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with caplog.at_level(logging.WARNING):
+            sendtoinflux.collect_source_data("openmeteo", args, handler)
+            now[0] += 3601
+            sendtoinflux.collect_source_data("openmeteo", args, handler)
+        assert len(caplog.records) == 2
+
     def test_recovery_is_said(self, caplog):
         handler = self._handler(SourceConnectionError("down"))
         args = SimpleNamespace(print=False, dump=False, settings=None)

@@ -583,8 +583,10 @@ class Octopus(DataHandler):
                 )
             else:
                 if not result.get("results"):
-                    # Left out rather than made up, and said once: a tariff can publish no rates
-                    # on the public endpoint, and a rate that is silently absent looks collected.
+                    # Left out rather than made up, and said daily while it lasts: a tariff can
+                    # publish no rates on the public endpoint, and a rate that is silently absent
+                    # looks collected. Daily, not hourly, because it is the tariff's standing
+                    # state rather than an outage; often enough that its ending is noticed.
                     self._tariff_problems.report(
                         "rate",
                         logging.WARNING,
