@@ -40,6 +40,16 @@ class SourceConnectionError(ToInfluxError):
     """
 
 
+class NotPublishedError(SourceConnectionError):
+    """A source answered, and publishes nothing for what was asked.
+
+    A standing state of the far end rather than an outage, such as a tariff with no rates on
+    the public endpoint: said once a day while it lasts rather than once an hour, so its
+    stopping is still seen without it filling the log. A ``SourceConnectionError``, so every
+    caller that tolerates a failed collection tolerates it.
+    """
+
+
 class NeverWrittenError(SourceConnectionError):
     """A control input names a field its measurement has never held.
 

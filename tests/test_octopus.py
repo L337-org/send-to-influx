@@ -7,7 +7,7 @@ import time
 import pytest
 import requests
 from toinflux.octopus import Octopus
-from toinflux.exceptions import SourceConnectionError
+from toinflux.exceptions import NotPublishedError, SourceConnectionError
 
 
 def _octopus_settings(base):
@@ -469,7 +469,7 @@ class TestRatesAhead:
         """Recorded on 2 December 2026 for IOG-SMB-VAR-24-10-29 region L: no public rates at all.
         Nothing is invented in their place."""
         empty = {"count": 0, "next": None, "previous": None, "results": []}
-        with pytest.raises(SourceConnectionError, match="Octopus publishes no unit rates ahead for tariff"):
+        with pytest.raises(NotPublishedError, match="Octopus publishes no unit rates ahead for tariff"):
             _fetch(_rates_handler(sample_settings), empty)
 
     def test_the_collector_logs_no_rates_once_and_writes_nothing(self, sample_settings, caplog):
@@ -734,6 +734,30 @@ def test_a_tariff_with_no_current_rate_is_warned_about_once(sample_settings, cap
         "Octopus publishes no current unit rate for tariff 'E-1R-IOG-SMB-VAR-24-10-29-L' of product "
         "'IOG-SMB-VAR-24-10-29', so 'octopus' collects none"
     ]
+
+
+def test_a_tariff_with_no_current_rate_is_said_again_daily_not_hourly(sample_settings, caplog):
+    """A standing state of the tariff, said often enough that its ending is noticed."""
+    import logging
+
+    from toinflux.general import RepeatingProblem
+
+    handler = _handler(sample_settings)
+    now = [0.0]
+    handler._tariff_problems = RepeatingProblem(clock=lambda: now[0])
+    post, _ = _account(TOKEN, VIEWER, _agreements(_agreement(*IOG)))
+    reading = {"results": [{"consumption": 0.1}]}
+    empty = {"count": 0, "next": None, "previous": None, "results": []}
+    get = MagicMock(side_effect=_mock_get([reading, empty] * 3))
+    with patch.object(handler.session, "post", post), patch.object(handler.session, "get", get):
+        with caplog.at_level(logging.WARNING):
+            handler.get_data()
+            now[0] += 2 * 3600
+            handler.get_data()
+            now[0] += 23 * 3600
+            handler.get_data()
+    said = [r.getMessage() for r in caplog.records if "publishes no current unit rate" in r.getMessage()]
+    assert len(said) == 2 and said[1].endswith("(still, after 2 more)")
 
 
 class TestAFailedRefresh:

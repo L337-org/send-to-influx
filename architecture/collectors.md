@@ -180,7 +180,10 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
   The collection loop calls `collect_forecast()` after the reading has been written.
 - **A forecast failure is never the source's failure.** `collect_forecast()` catches
   `SourceConnectionError` and reports it through a `RepeatingProblem`, once per outage at WARNING:
-  no backoff, no `ok=0` heartbeat, because the reading the collector exists for was written.
+  no backoff, no `ok=0` heartbeat, because the reading the collector exists for was written. A
+  `NotPublishedError` - the far end answered and publishes nothing, such as a tariff with no
+  public rates - is a standing state, not an outage, so it is said again daily
+  (`STANDING_REPEAT_SECONDS`) rather than hourly: often enough that its ending is seen.
   Open-Meteo's forecast is a request of its own for the same reason: a configured field it has no
   hourly forecast of fails the whole request with a 400, and in the current-conditions request that
   would have cost the reading.

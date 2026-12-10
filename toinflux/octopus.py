@@ -10,8 +10,8 @@ import time
 import requests
 from datetime import datetime, timezone
 from toinflux.influx import DataHandler, SideMeasurement, escape_key_or_tag_value, rfc3339
-from toinflux.exceptions import SourceConnectionError
-from toinflux.general import RepeatingProblem, render_external, render_values
+from toinflux.exceptions import NotPublishedError, SourceConnectionError
+from toinflux.general import STANDING_REPEAT_SECONDS, RepeatingProblem, render_external, render_values
 
 #: Octopus moved its API here: api.octopus.energy answers some requests with "This API address
 #: has changed", naming this host.
@@ -592,6 +592,7 @@ class Octopus(DataHandler):
                         tariff_code,
                         product_code,
                         self.worker_label,
+                        repeat_after=STANDING_REPEAT_SECONDS,
                     )
             if result.get("results"):
                 self.data["unit_rate_p_per_kwh"] = result["results"][0]["value_inc_vat"]
@@ -637,9 +638,11 @@ class Octopus(DataHandler):
                 at a half-hour's start. Empty when ``rates_ahead`` is off.
 
         Raises:
-            SourceConnectionError: there is no tariff to read rates for, Octopus publishes none
-                for it in the window, the API could not be reached or answered with an error,
-                or it answered with something that is not a list of rates: more than one page,
+            NotPublishedError: Octopus publishes no rates for the tariff in the window, a
+                standing state rather than an outage
+            SourceConnectionError: there is no tariff to read rates for, the API could not be
+                reached or answered with an error, or it answered with something that is not a
+                list of rates: more than one page,
                 a period without a usable start or price, or two periods giving the same
                 half-hour different prices. Raised rather than returning nothing, so the
                 collection loop logs it once per outage; nothing is written either way
@@ -684,7 +687,7 @@ class Octopus(DataHandler):
             )
         if not periods:
             # Nothing invented in its place: a tariff can have no rates on the public endpoint.
-            raise SourceConnectionError(f"Octopus publishes no {asked} from {_utc(start)}")
+            raise NotPublishedError(f"Octopus publishes no {asked} from {_utc(start)}")
         return _half_hours(periods, start, end, where)
 
     def get_side_points(self):

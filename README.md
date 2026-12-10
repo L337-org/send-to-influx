@@ -230,7 +230,8 @@ account's. `example_settings.yaml` lists where to find the codes.
 Set `rates_ahead: true` to also record every unit rate Octopus has published ahead, one point per
 half-hour, in its own `octopus_rates` measurement: as far ahead as Octopus has published, at most
 48 hours. A control can plan against them; see [UNITS.md](UNITS.md#octopus-energy-octopus). A
-tariff that publishes no rates gets a warning, once, and nothing is written.
+tariff that publishes no rates gets a warning, repeated once a day while it lasts so you see when
+it stops, and nothing is written.
 
 Set `charging_slots: true` to also record the smart-charging dispatches Octopus plans and completes
 for your account's devices, such as a car on Intelligent Octopus Go: the latest plan, every

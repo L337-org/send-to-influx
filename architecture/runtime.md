@@ -872,7 +872,8 @@ to. This is what must not change and why.
   timeout at most. Planning time grows with the number of steps and the pieces each carries;
   `tests/test_planner.py::TestTiming` prints the figure for a day of quarter-hours.
 - **A planning failure's reason is said once while it lasts**, identified without what moves every
-  cycle: addresses and durations, as for every repeating problem (`without_moving_detail()`), and
+  cycle: addresses, durations and timestamps, as for every repeating problem
+  (`without_moving_detail()`), and
   the planner's own step times, step counts and reach (`_PLAN_MOVING`). Named one by one, because
   any other number - a status code, a digit in an input's name - may be the reason itself.
 
