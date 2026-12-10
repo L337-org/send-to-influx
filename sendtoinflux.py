@@ -19,9 +19,9 @@ from importlib.metadata import version, PackageNotFoundError
 import toinflux
 import toinflux.logs
 import toinflux.writer
-from toinflux.general import RepeatingProblem, enabled_sources, listed_sources, render_values
+from toinflux.general import STANDING_REPEAT_SECONDS, RepeatingProblem, enabled_sources, listed_sources, render_values
 from toinflux.influx import InfluxWriteError, escape_key_or_tag_value, worker_label
-from toinflux.exceptions import ConfigError, SourceConnectionError
+from toinflux.exceptions import ConfigError, NotPublishedError, SourceConnectionError
 from toinflux.control_record import log_record_destination
 from toinflux.controls import control_dir, controls_enabled, list_controls, validate_stored_controls
 from toinflux.control_process import heartbeat_writer, run_control
@@ -150,7 +150,15 @@ def collect_forecast(args, data_handler) -> None:
         points = data_handler.get_forecast()
     except SourceConnectionError as exc:
         # Tolerated by design - see the docstring - so it is logged rather than raised.
-        _FORECAST_PROBLEMS.report(label, logging.WARNING, "Could not collect the forecast for '%s': %s", label, exc)
+        # A far end that publishes nothing is a standing state, said daily so its end is seen.
+        _FORECAST_PROBLEMS.report(
+            label,
+            logging.WARNING,
+            "Could not collect the forecast for '%s': %s",
+            label,
+            exc,
+            repeat_after=STANDING_REPEAT_SECONDS if isinstance(exc, NotPublishedError) else None,
+        )
         return
     _FORECAST_PROBLEMS.cleared(label, "Collecting the forecast for '%s' again", label)
     if not points:

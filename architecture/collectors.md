@@ -180,7 +180,10 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
   The collection loop calls `collect_forecast()` after the reading has been written.
 - **A forecast failure is never the source's failure.** `collect_forecast()` catches
   `SourceConnectionError` and reports it through a `RepeatingProblem`, once per outage at WARNING:
-  no backoff, no `ok=0` heartbeat, because the reading the collector exists for was written.
+  no backoff, no `ok=0` heartbeat, because the reading the collector exists for was written. A
+  `NotPublishedError` - the far end answered and publishes nothing, such as a tariff with no
+  public rates - is a standing state, not an outage, so it is said again daily
+  (`STANDING_REPEAT_SECONDS`) rather than hourly: often enough that its ending is seen.
   Open-Meteo's forecast is a request of its own for the same reason: a configured field it has no
   hourly forecast of fails the whole request with a 400, and in the current-conditions request that
   would have cost the reading.
@@ -262,8 +265,10 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
   list as well as on the status, describing each by its `KT-CT-` code, message and description.
   The variables are never put in a message, because one holds the account key.
 - **The rate is optional; the consumption is not.** A failed current-rate request, or a tariff
-  with no published rate, costs the rate alone, said once while it lasts: the consumption already
-  read is still written. With `rates_ahead` on, nothing is written ahead for such a tariff.
+  with no published rate, costs the rate alone: the consumption already read is still written.
+  A failed request is said hourly while it lasts; no published rate, a standing state of the
+  tariff, daily (`STANDING_REPEAT_SECONDS`). With `rates_ahead` on, nothing is written ahead for
+  such a tariff.
 - **Nothing is made up.** A tariff can publish no rates on the public endpoint at all. The
   account's `applicableRates` gives its prices but no times, and the agreement's
   `timeOfUseScheme` gives the times but no prices, so pairing them would be a tariff rule in code.

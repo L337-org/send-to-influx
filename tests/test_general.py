@@ -1437,6 +1437,26 @@ class TestRepeatingProblem:
         assert [record.levelno for record in caplog.records] == [logging.ERROR, logging.ERROR]
         assert "still" in caplog.records[1].getMessage()
 
+    def test_a_problem_can_wait_longer_before_it_is_said_again(self, caplog):
+        """A standing state says itself less often than the instance's faults do."""
+        problem, now = self._reporter(repeat_after=100.0)
+        with caplog.at_level(logging.WARNING):
+            problem.report("rates", logging.WARNING, "none published", repeat_after=1000.0)
+            now[0] += 150
+            problem.report("rates", logging.WARNING, "none published", repeat_after=1000.0)
+            now[0] += 900
+            problem.report("rates", logging.WARNING, "none published", repeat_after=1000.0)
+        assert len(caplog.records) == 2 and "still, after 2 more" in caplog.records[1].getMessage()
+
+    def test_a_timestamp_is_not_a_new_problem(self, caplog):
+        """A message naming the half-hour it asked from moves every half-hour, as a duration
+        moves, and is the same fault each time."""
+        problem, _now = self._reporter()
+        with caplog.at_level(logging.WARNING):
+            for start in ("2026-12-10T08:00:00Z", "2026-12-10T08:30:00Z", "2026-12-10T09:00:00+00:00"):
+                problem.report("rates", logging.WARNING, "no rates from %s", start)
+        assert len(caplog.records) == 1
+
     def test_an_identity_decides_what_counts_as_the_same_problem(self, caplog):
         """A message carrying something that moves on its own - a reading's age, the address
         in an exception's repr - renders differently every time, so nothing is ever a repeat

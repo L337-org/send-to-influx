@@ -1710,29 +1710,44 @@ def load_settings(settings_file=None):
 #: address in its repr, which a fresh connection object supplies anew on every attempt, and a
 #: duration, which counts up for as long as the fault lasts. Each was enough on its own to
 #: defeat the throttle entirely.
-_MOVING = re.compile(r"0x[0-9a-fA-F]+|\b\d+(?:\.\d+)?s\b")
+_MOVING = re.compile(
+    r"0x[0-9a-fA-F]+|\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?|\b\d+(?:\.\d+)?s\b"
+)
+
+#: Seconds before a standing absence - a far end that publishes nothing for what was asked,
+#: rather than one that failed - is said again while it lasts: often enough that its ending
+#: is noticed, rarely enough that it does not fill the log.
+STANDING_REPEAT_SECONDS = 24 * 3600
 
 
 def without_moving_detail(rendered):
     """Return a message with the parts that change on their own flattened.
 
-    **Addresses and durations, and nothing else.** Two earlier attempts were both too broad.
+    **Addresses, durations and timestamps, and nothing else.** Two earlier attempts were both too broad.
     Using the exception's type collapsed every `RuleEvaluationError` for one control into a
     single problem. Normalising every digit then collapsed an HTTP 404 into an HTTP 500, and
     two different numeric rule failures into each other - breaking the same promise from the
     other direction, because there the number *is* the reason.
 
-    A duration and an address are the two that are reliably not reasons: "31s old" becoming
-    "71s old" is one fault reported twice, while 404 becoming 500 is two faults. A status code
+    A duration, an address and an ISO 8601 timestamp are the ones that are reliably not
+    reasons: "31s old" becoming "71s old" is one fault reported twice, as is "no rates from
+    08:00" becoming "no rates from 08:30", while 404 becoming 500 is two faults. A status code
     is not followed by a unit, which is what keeps them apart.
 
     Args:
         rendered (str): the message as it will be logged
 
     Returns:
-        str: the same message with addresses and durations replaced
+        str: the same message with addresses, durations and timestamps replaced
     """
-    return _MOVING.sub(lambda m: "0x#" if m.group().startswith("0x") else "#s", rendered)
+
+    def flattened(match):
+        found = match.group()
+        if found.startswith("0x"):
+            return "0x#"
+        return "#s" if found.endswith("s") else "<time>"
+
+    return _MOVING.sub(flattened, rendered)
 
 
 class RepeatingProblem:
@@ -1767,7 +1782,7 @@ class RepeatingProblem:
         self._clock = clock
         self._seen: dict = {}
 
-    def report(self, key, level, message, *args, identity=None) -> None:
+    def report(self, key, level, message, *args, identity=None, repeat_after=None) -> None:
         """Log a problem, at ``level`` the first time and at DEBUG while it is unchanged.
 
         Args:
@@ -1778,6 +1793,8 @@ class RepeatingProblem:
             identity (object or None): what counts as *the same problem*, where the rendered
                 message is not a fair test of that. The full message is still logged; only
                 the comparison changes
+            repeat_after (float or None): seconds before this problem, unchanged, is said
+                again at ``level``; None for the instance's own
         """
         # The rendered message is the identity by default, so a failure whose *reason*
         # changes is reported again at full level: "unreachable" becoming "authentication
@@ -1796,7 +1813,8 @@ class RepeatingProblem:
         same = without_moving_detail(rendered) if identity is None else identity
         now = self._clock()
         seen = self._seen.get(key)
-        if seen is not None and seen[0] == same and now - seen[1] < self._repeat_after:
+        quiet_for = self._repeat_after if repeat_after is None else repeat_after
+        if seen is not None and seen[0] == same and now - seen[1] < quiet_for:
             self._seen[key] = (same, seen[1], seen[2] + 1)
             logging.debug("%s (still, %s times)", rendered, seen[2] + 1)
             return

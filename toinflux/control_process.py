@@ -86,12 +86,12 @@ PLANNING_WARNING_SHARE = 0.75
 #: prediction, as a share of a cycle. A cycle late by more than this is not the one predicted.
 PREDICTION_TOLERANCE = 0.5
 
-#: The parts of the planner's own reasons that move from one cycle to the next: the time of a
-#: step or its position in the plan, how many steps were scored, and how far the stored
-#: forecasts reach. Named one by one, as ``general.without_moving_detail`` names addresses and
-#: durations, because every other number - a status code, a digit in an input's name - may be
-#: the reason itself.
-_PLAN_MOVING = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|\d+ of \d+ steps|reach \d+ minutes|step \d+")
+#: The parts of the planner's own reasons that move from one cycle to the next: a step's
+#: position in the plan, how many steps were scored, and how far the stored forecasts reach.
+#: Named one by one, as ``general.without_moving_detail`` names addresses, durations and
+#: timestamps (which covers a step's time), because every other number - a status code, a
+#: digit in an input's name - may be the reason itself.
+_PLAN_MOVING = re.compile(r"\d+ of \d+ steps|reach \d+ minutes|step \d+")
 
 
 def gather(document, settings, session, settings_file=None, now=None, fallbacks=None, forecast=None):
@@ -1458,8 +1458,8 @@ class ControlProcess:
             self.name,
             reason,
             timings,
-            # The reason without what moves every cycle - addresses and durations, as for every
-            # repeating problem, and the planner's own step times and counts - so a reason that
+            # The reason without what moves every cycle - addresses, durations and timestamps, as
+            # for every repeating problem, and the planner's own step counts - so a reason that
             # persists is said once, and a different one is said again.
             identity=without_moving_detail(_PLAN_MOVING.sub("#", reason)),
         )

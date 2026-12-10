@@ -3087,6 +3087,37 @@ class TestCollectingAForecast:
         assert handler.send_data.call_count == 3
         handler.send_forecast.assert_not_called()
 
+    def test_a_forecast_not_published_is_said_once_a_day(self, caplog, monkeypatch):
+        """A standing state, not an outage: said again daily rather than hourly, so its
+        ending is noticed without it filling the log."""
+        from toinflux.exceptions import NotPublishedError
+
+        now = [0.0]
+        monkeypatch.setattr(sendtoinflux, "_FORECAST_PROBLEMS", sendtoinflux.RepeatingProblem(clock=lambda: now[0]))
+        handler = self._handler(NotPublishedError("Octopus publishes no unit rates ahead from 2026-12-10T08:00:00Z"))
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with caplog.at_level(logging.WARNING):
+            for _ in range(48):
+                sendtoinflux.collect_source_data("openmeteo", args, handler)
+                now[0] += 1800
+        assert len(caplog.records) == 1
+        now[0] += 1
+        with caplog.at_level(logging.WARNING):
+            sendtoinflux.collect_source_data("openmeteo", args, handler)
+        assert len(caplog.records) == 2
+
+    def test_any_other_forecast_failure_is_still_said_again_hourly(self, caplog, monkeypatch):
+        """Only a standing state waits a day: an outage is said again after the hour."""
+        now = [0.0]
+        monkeypatch.setattr(sendtoinflux, "_FORECAST_PROBLEMS", sendtoinflux.RepeatingProblem(clock=lambda: now[0]))
+        handler = self._handler(SourceConnectionError("Could not fetch the Open-Meteo forecast: no route"))
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with caplog.at_level(logging.WARNING):
+            sendtoinflux.collect_source_data("openmeteo", args, handler)
+            now[0] += 3601
+            sendtoinflux.collect_source_data("openmeteo", args, handler)
+        assert len(caplog.records) == 2
+
     def test_recovery_is_said(self, caplog):
         handler = self._handler(SourceConnectionError("down"))
         args = SimpleNamespace(print=False, dump=False, settings=None)

@@ -307,6 +307,9 @@ Full detail, including the debconf flow and the credential CLI:
 - `ToolParamError`: a non-retryable caller/model mistake on an MCP tool. Surfaced to the model.
 - `NeverWrittenError`: a `SourceConnectionError` for a control input whose field its measurement
   has never held. Retried like its parent, but a control input's `fallback` never covers it.
+- `NotPublishedError`: a `SourceConnectionError` for a far end that answered and publishes nothing,
+  such as a tariff with no public rates. Tolerated like its parent, but said again daily
+  (`STANDING_REPEAT_SECONDS`) rather than hourly, since it is a standing state, not an outage.
 
 **Swapping `ConfigError` for `SourceConnectionError` is a real defect, not a style choice**: one stops
 a worker that can never succeed, the other retries forever. Both directions are mutation-tested.
