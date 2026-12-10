@@ -473,9 +473,10 @@ the start of an alias; `--check-config` refuses both.
 
 The time since the last collection is not kept across a restart, so after one a source with `"HH:MM"`
 or `"*:MM"` waits for the next matching time rather than collecting at startup. A failed collection
-is retried with the usual backoff, not left until the next slot. The log says when each source
-with a time of day will next collect. `at` is not accepted on a source that streams over MQTT: it
-writes each reading as it arrives, so there is no collection to schedule.
+is retried with the usual backoff, not left until the next slot. At startup the log says when each
+source with a time of day will first collect, and at `DEBUG` when it will collect after each one.
+`at` is not accepted on a source that streams over MQTT: it writes each reading as it arrives, so
+there is no collection to schedule.
 
 Daylight saving is handled as Debian's cron handles a job at a fixed time. An `"HH:MM"` the clocks go
 forward over is collected in the first minute after the change, and one they go back over is
