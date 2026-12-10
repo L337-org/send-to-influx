@@ -211,9 +211,10 @@ speedtest:
   interval: 21600
   # Uncomment to collect at a local time of day once the interval has passed: "HH:MM", "*:MM"
   # for minutes past every hour, or "*" (the default) for as soon as it has. Quote it: YAML reads
-  # an unquoted 23:59 as a number. For once a day, make the interval a little under 24 hours,
-  # such as 82800: exactly 86400 arms the next collection just after its slot, so it would
-  # collect every other day. Any polled source accepts it; nuki, which streams, does not.
+  # an unquoted 23:59 as a number. Make the interval a few hours short of the period you want,
+  # such as 72000 for once a day: exactly 86400 arms the next collection just after its slot,
+  # so it would collect every other day, and the day the clocks go forward is only 23 hours.
+  # Any source that polls accepts it; one that streams over MQTT does not.
   # at: "03:17"
   # Uncomment the line below to change how often a control may read this source live (default: 3600 seconds)
   # minimum_interval: 3600

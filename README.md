@@ -448,7 +448,7 @@ when intervals are equal.
 A source that polls can collect at a chosen local time rather than whenever its interval happens to
 fall since the service started. Its optional `at` setting says when:
 
-- `"*"`, the default: collect as soon as the interval has passed, as every source always has.
+- `"*"`, the default: collect as soon as the interval has passed.
 - `"*:MM"`: once the interval has passed, collect at the next MM minutes past the hour.
 - `"HH:MM"`: once the interval has passed, collect at the next HH:MM.
 
@@ -457,23 +457,25 @@ started. A speed test once a day at a quiet time:
 
 ```yaml
 speedtest:
-  interval: 82800   # 23 hours
+  interval: 72000   # 20 hours
   at: "03:17"
 ```
 
-Raise the interval for every two days (`169200`), weekly (`601200`), and so on. **Make a daily
-interval a little under 24 hours**: a collection starts a moment after its slot, so an interval of
-exactly 86400 arms the next one just after the following day's slot, and it collects every other
-day.
+**Make the interval a few hours short of the period you want**: `72000` for daily, `158400` for
+every two days, `590400` for weekly. An interval of exactly 86400 collects every other day, because
+a collection starts a moment after its slot and so the next is armed just after the following day's.
+An interval only a little short, such as 82800, loses a day each spring, because the day the clocks
+go forward is 23 hours long; and a collection that starts late after a retry eats into the margin
+too. Taking a few hours off covers both.
 
 Always quote the value. YAML reads an unquoted `23:59` as the number 1439, and an unquoted `*` as
 the start of an alias; `--check-config` refuses both.
 
 The time since the last collection is not kept across a restart, so after one a source with `"HH:MM"`
 or `"*:MM"` waits for the next matching time rather than collecting at startup. A failed collection
-is retried with the usual backoff, not left until the next slot. `at` is not accepted on a source
-that streams over MQTT (`nuki`): it writes each reading as it arrives, so there is no collection to
-schedule.
+is retried with the usual backoff, not left until the next slot. The log says when each source
+with a time of day will next collect. `at` is not accepted on a source that streams over MQTT: it
+writes each reading as it arrives, so there is no collection to schedule.
 
 Daylight saving is handled as Debian's cron handles a job at a fixed time. An `"HH:MM"` the clocks go
 forward over is collected in the first minute after the change, and one they go back over is

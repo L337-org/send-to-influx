@@ -489,8 +489,8 @@ def _collect_at(data_handler):
 def _next_update(data_handler, next_update, started, interval):
     """Return when a polled source collects next, after a collection that succeeded.
 
-    Without a time of day this is ``next_update + interval``, exactly as it always was: the
-    schedule is kept from the last scheduled time, so a slow collection does not drift it.
+    Without a time of day this is ``next_update + interval``: the schedule is kept from the
+    last scheduled time, so a slow collection does not drift it.
     With one, the interval is counted from when the collection started, and the source then
     waits for the next matching local time.
 
@@ -506,7 +506,42 @@ def _next_update(data_handler, next_update, started, interval):
     at = _collect_at(data_handler)
     if at is None:
         return next_update + interval
-    return next_collection_time(started + interval, at)
+    following = next_collection_time(started + interval, at)
+    logging.debug("'%s' next collects at %s", data_handler.worker_label, _local_time(following))
+    return following
+
+
+def _first_collection(label, data_handler, earliest):
+    """Return when a source with a time of day collects first, and say so in the log.
+
+    At INFO, because the wait can be most of a day and otherwise looks exactly like a hang:
+    the journal is the only place an operator restarting the service, or one who took ``at``
+    for UTC, can see when the collection will come.
+
+    Args:
+        label (str): the worker's display label
+        data_handler (DataHandler): the source's handler, whose settings name the time of day
+        earliest (float): when the worker could first collect, after its stagger
+
+    Returns:
+        float: the epoch time of the first collection
+    """
+    at = _collect_at(data_handler)
+    when = next_collection_time(earliest, at)
+    logging.info("'%s' collects at %r local time; the first collection is at %s", label, at, _local_time(when))
+    return when
+
+
+def _local_time(when):
+    """Return an epoch time as local ``YYYY-MM-DD HH:MM:SS ZONE`` for a log line.
+
+    Args:
+        when (float): seconds since the epoch
+
+    Returns:
+        str: the local time
+    """
+    return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(when))
 
 
 def _should_stream(data_handler):
@@ -575,7 +610,7 @@ def create_source_worker(unit, source_start_delay, args, stopped_sources, last_a
                         # The first collection waits for the time of day, not only the stagger:
                         # a restart is not a reason to collect off schedule. Once only, because a
                         # retry after a failure keeps its backoff rather than losing a whole slot.
-                        next_update = next_collection_time(next_update, _collect_at(data_handler))
+                        next_update = _first_collection(label, data_handler, next_update)
                         _stamp_activity(last_activity, unit, until=next_update)
                     scheduled = True
                 sleep_time = max(0, next_update - time.time())
@@ -1275,7 +1310,7 @@ def run_one_worker(unit, args) -> None:
                 if not scheduled and _collect_at(data_handler) is not None:
                     # As in the multi-source worker: the first collection waits for the time of
                     # day, and only the first, so a retry keeps its backoff.
-                    next_update = next_collection_time(next_update, _collect_at(data_handler))
+                    next_update = _first_collection(label, data_handler, next_update)
                     time.sleep(max(0, next_update - time.time()))
                 scheduled = True
             if _should_stream(data_handler):

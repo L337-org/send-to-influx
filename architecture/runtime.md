@@ -47,10 +47,12 @@ Modes:
 **A polled source's `at` setting picks the local time it collects at** once its interval has
 passed (`general.next_collection_time()`); both worker loops schedule through `_next_update()`.
 
-- Without `at`, or with `"*"`, the schedule is `next_update += interval`, exactly as before: that
-  path must not change, because it is every existing install.
-- With one, the interval counts from when the collection *started*, so an interval of exactly a
-  day arms the next just after its slot. The README tells operators to use a little under 24 hours.
+- Without `at`, or with `"*"`, the schedule is `next_update += interval`, kept from the last
+  scheduled time so a slow collection does not drift it. Every install without `at` runs this path.
+- With one, the interval counts from when the collection *started*, in real seconds, while the slot
+  is local time: so the interval must fall short of the period by more than a late start plus the
+  23-hour spring day. The interval advice in the README's "Collecting at a time of day" is walked
+  through a year by `tests/test_general.py::TestNextCollectionTime::test_the_readme_s_intervals_keep_their_day`.
 - Only the first collection after startup waits for the slot. A retry keeps its backoff rather
   than losing a whole slot to a transient failure.
 - The worker stamps the watchdog with the slot it is waiting for, so the wait is progress and a

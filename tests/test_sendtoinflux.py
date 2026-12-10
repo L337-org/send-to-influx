@@ -3277,6 +3277,17 @@ class TestCollectingAtATimeOfDay:
         assert asked == [_NEXT_0317 - _JUNE_NOON]
         handler.get_data.assert_not_called()
 
+    def test_the_wait_for_the_first_collection_is_logged(self, caplog):
+        """A wait of most of a day otherwise looks exactly like a hang."""
+        handler = _scheduled_handler("03:17")
+        handler.worker_label = "speedtest"
+        with caplog.at_level("INFO"):
+            self._run_worker(handler, sleeps=0)
+        assert (
+            f"'speedtest' collects at '03:17' local time; the first collection is at "
+            f"{sendtoinflux._local_time(_NEXT_0317)}"
+        ) in caplog.text
+
     def test_minutes_past_the_hour_wait_for_that_minute(self):
         asked = self._run_worker(_scheduled_handler("*:05", interval=3000), sleeps=0)
         assert asked == [5 * 60]

@@ -2,6 +2,8 @@
 
 import calendar
 import logging
+import math
+import re
 from logging.handlers import RotatingFileHandler
 import io
 import os
@@ -1897,6 +1899,40 @@ class TestNextCollectionTime:
         if not at.startswith("*"):
             days = [moment[:10] for moment in collections if moment.startswith("2026")]
             assert len(days) == len(set(days)) == 365
+
+    @staticmethod
+    def _readme_intervals():
+        """Return the intervals the README's "Collecting at a time of day" section recommends.
+
+        Returns:
+            set: the recommended intervals in seconds
+        """
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+        section = readme.split("### Collecting at a time of day", 1)[1].split("\n#", 1)[0]
+        return {int(value) for value in re.findall(r"`(\d+)` for|interval: (\d+)", section) for value in value if value}
+
+    @pytest.mark.parametrize("at", ["03:17", "01:30", "00:30"])
+    def test_the_readme_s_intervals_keep_their_day(self, at):
+        """Each interval the README recommends keeps its period through 2026 in London, both clock
+        changes included, with every collection starting an hour late. A margin of one hour
+        is not enough: the day the clocks go forward is 23 hours long, so 82800 loses it."""
+        intervals = self._readme_intervals()
+        assert {72000, 158400, 590400} <= intervals
+        for interval in intervals:
+            days = math.ceil(interval / 86400)
+            slot = next_collection_time(_utc("2026-01-01 00:00"), at, LONDON)
+            while slot < _utc("2027-01-01 00:00"):
+                following = next_collection_time(slot + 3600 + interval, at, LONDON)
+                gap = datetime.date.fromisoformat(_london(following)[:10]) - datetime.date.fromisoformat(
+                    _london(slot)[:10]
+                )
+                assert gap.days == days, (interval, _london(slot), _london(following))
+                slot = following
+
+    def test_an_interval_an_hour_short_loses_the_spring_day(self):
+        """Why the README asks for a few hours: the day the clocks go forward has 23 of them."""
+        saturday = next_collection_time(_utc("2026-03-28 00:00"), "03:17", LONDON)
+        assert _next(saturday + 0.25 + 82800, "03:17") == "2026-03-30 03:17 BST"
 
     def test_with_no_zone_it_reads_the_machine_s_own(self):
         """The default path, in a child process so the zone is this test's to choose: Python
