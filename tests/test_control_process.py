@@ -36,8 +36,8 @@ from toinflux.rules import RuleEvaluationError, parse_rule
 
 # Inside the conservatory's 23:35-05:25 window, and well outside it.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-NIGHT = datetime.datetime(2026, 1, 15, 2, 0, tzinfo=datetime.timezone.utc)
-DAY = datetime.datetime(2026, 1, 15, 12, 0, tzinfo=datetime.timezone.utc)
+NIGHT = datetime.datetime(2026, 1, 15, 2, 0, tzinfo=datetime.UTC)
+DAY = datetime.datetime(2026, 1, 15, 12, 0, tzinfo=datetime.UTC)
 
 
 @pytest.fixture
@@ -290,7 +290,7 @@ class TestRestartingOutsideTheWindow:
         """
         with unittest.mock.patch("toinflux.control_process.datetime") as clock:
             clock.datetime.now.return_value = moment
-            clock.timezone = datetime.timezone
+            clock.UTC = datetime.UTC
             return ControlProcess("conservatory", settings_file=installation.settings_file)
 
     def test_a_restart_outside_it_holds_so_the_opening_decides(self, state_directory, bridge, influx):
@@ -366,7 +366,7 @@ class TestGathering:
             "weekday": {"source": "clock", "field": "day_of_week"},
         }
         document["controls"] = "time"
-        now = datetime.datetime(2026, 1, 18, 20, 30, tzinfo=datetime.timezone.utc).timestamp()
+        now = datetime.datetime(2026, 1, 18, 20, 30, tzinfo=datetime.UTC).timestamp()
         before = len(influx.contacts())
         with requests.Session() as session:
             bindings = gather(

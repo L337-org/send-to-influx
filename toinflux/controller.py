@@ -270,10 +270,10 @@ class Controller:
         # measures a gap inside one process, where a wall clock could step and a restart is
         # somebody else's problem - `TransitionLog` covers that, in epoch seconds, on disk.
         self._clock = time_fn or time.monotonic
-        self._held: "dict | None" = None
+        self._held: dict | None = None
         #: The terms of the last step that produced a plan, or None before the first. Kept so
         #: the loop can record them without this module knowing anything is recorded.
-        self.last_step: "StepTerms | None" = None
+        self.last_step: StepTerms | None = None
         names = rule_names(document)
         # Only the starting output may read the setpoint - see `CONTROL_RULE_SLOTS`.
         tunings = document.get("pid") or {}
@@ -291,9 +291,9 @@ class Controller:
         #: before, on a planned control), ``starting_output`` or ``zero``. None before the
         #: first step. Reported by `get_control_state`, because which one happened is
         #: otherwise invisible and is the first question when a loop opens high or low.
-        self.started_from: "str | None" = None
+        self.started_from: str | None = None
         #: The integral that stretch began from, alongside `started_from`.
-        self.starting_integral: "float | None" = None
+        self.starting_integral: float | None = None
         #: Whether the step just taken was the one that decided the start, so the process,
         #: which knows the control's name, can say so once.
         self.started_now = False

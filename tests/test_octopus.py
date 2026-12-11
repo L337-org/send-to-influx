@@ -1,6 +1,6 @@
 """Unit tests for toinflux.octopus (Octopus)."""
 
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from unittest.mock import MagicMock, patch
 import time
 
@@ -320,9 +320,9 @@ class TestRatesAhead:
     """The tariff's published unit rates ahead, as a series a plan can read."""
 
     def test_the_constants_are_the_moment_they_name(self):
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        assert datetime.fromtimestamp(SLOT, timezone.utc).isoformat() == "2026-12-02T21:00:00+00:00"
+        assert datetime.fromtimestamp(SLOT, UTC).isoformat() == "2026-12-02T21:00:00+00:00"
 
     def test_off_by_default_asks_nothing(self, sample_settings):
         settings = _octopus_settings(sample_settings)
@@ -860,12 +860,12 @@ def test_a_failed_rate_request_costs_the_rate_not_the_consumption(sample_setting
 # every one cleared by the next poll.
 DEVICE = "00000000-0000-4000-8000-000000000001"
 DEVICES = {"data": {"devices": [{"id": DEVICE}]}}
-NIGHT = int(datetime(2026, 11, 27, 22, 10, tzinfo=timezone.utc).timestamp())
-HALF = int(datetime(2026, 11, 27, 22, 0, tzinfo=timezone.utc).timestamp())
+NIGHT = int(datetime(2026, 11, 27, 22, 10, tzinfo=UTC).timestamp())
+HALF = int(datetime(2026, 11, 27, 22, 0, tzinfo=UTC).timestamp())
 
 
 def _at(hour, minute=0, day=27):
-    return int(datetime(2026, 11, day, hour, minute, tzinfo=timezone.utc).timestamp())
+    return int(datetime(2026, 11, day, hour, minute, tzinfo=UTC).timestamp())
 
 
 def _planned(*dispatches):

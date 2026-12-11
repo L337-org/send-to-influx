@@ -430,7 +430,7 @@ def parse_time_bound(value, *, now=None):
         ToolParamError: if the value can't be parsed
     """
     if now is None:
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
     if not isinstance(value, str) or not value.strip():
         raise ToolParamError(f"invalid time value: {value!r}")
     text = value.strip()
@@ -449,8 +449,8 @@ def parse_time_bound(value, *, now=None):
             f"invalid time value: {value!r} - use 'now', a relative offset like '-24h', or an ISO 8601 timestamp"
         ) from None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-    return parsed.astimezone(datetime.timezone.utc)
+        parsed = parsed.replace(tzinfo=datetime.UTC)
+    return parsed.astimezone(datetime.UTC)
 
 
 def _rfc3339(dt):
@@ -462,7 +462,7 @@ def _rfc3339(dt):
     Returns:
         str: the same moment as an RFC 3339 UTC timestamp
     """
-    return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _clamp_limit(limit):
@@ -525,7 +525,7 @@ def build_query(
     # One reference time for both bounds, so a query with two relative bounds
     # (start='-24h', end='-1h') describes a self-consistent window rather than
     # measuring each end against a slightly different "now".
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     start_dt = parse_time_bound(start, now=now)
     end_dt = parse_time_bound(end, now=now)
     if start_dt >= end_dt:
@@ -576,7 +576,7 @@ def build_query(
         where.append(f"{_quote_identifier(schema.instance_tag)} = {_quote_string_literal(instance)}")
 
     return (
-        f"SELECT {select_expr} FROM {_quote_identifier(schema.measurement)} "
+        f"SELECT {select_expr} FROM {_quote_identifier(schema.measurement)} "  # noqa: S608 - every value quoted or validated above
         f"WHERE {' AND '.join(where)}{group_clause} "
         f"ORDER BY time DESC LIMIT {limit_value}"
     )
@@ -672,7 +672,7 @@ def build_panel_query(schema, field, aggregation, group_by_tags=()):
         _validate_identifier(tag_key, "tag")
         where.append(f"{_quote_identifier(tag_key)} = {_quote_string_literal(tag_value)}")
     return (
-        f"SELECT {func}({_quote_identifier(field)}) FROM {_quote_identifier(schema.measurement)} "
+        f"SELECT {func}({_quote_identifier(field)}) FROM {_quote_identifier(schema.measurement)} "  # noqa: S608 - every value quoted or validated above
         f"WHERE {' AND '.join(where)} GROUP BY time($__interval){tags} fill(none)"
     )
 
@@ -1514,7 +1514,7 @@ def current_state_result(source, settings, settings_file):  # noqa: DOC503
                 # single MQTT subscription. get_data() already returns {instance: {field:
                 # value}}, so no InfluxDB read is needed and the answer is genuinely live for
                 # every lock rather than only the handler's own.
-                as_of = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+                as_of = int(datetime.datetime.now(datetime.UTC).timestamp())
                 result["instance_tag"] = first.MCP_INSTANCE_TAG
                 result["instances"] = {
                     key: {"fields": _annotate_state(first, fields), "as_of": as_of}
@@ -1574,7 +1574,7 @@ def _instance_state(handler):  # noqa: DOC502
     """
     if handler.MCP_LIVE_STATE:
         data = handler.get_data() or {}
-        as_of = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+        as_of = int(datetime.datetime.now(datetime.UTC).timestamp())
     else:
         data, as_of = _latest_recorded(handler)
     return _annotate_state(handler, data), as_of

@@ -831,7 +831,7 @@ def _validate_mqtt_block(settings, sources):
 # bind would serve plain-HTTP OAuth (credentials included) to the network. This is
 # a refusal, not a warning, and deliberately has no override: there is no valid
 # configuration in which send-to-influx itself should listen publicly.
-MCP_DISALLOWED_BIND_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})
+MCP_DISALLOWED_BIND_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # noqa: S104 - the addresses refused, not bound
 MCP_DEFAULT_BIND_ADDRESS = "127.0.0.1:8420"
 
 

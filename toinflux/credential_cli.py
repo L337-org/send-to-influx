@@ -877,7 +877,7 @@ def _detect_influx_version(url):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
         try:
-            resp = requests.get(f"{url.rstrip('/')}/health", verify=False, timeout=HTTP_TIMEOUT_SECONDS)
+            resp = requests.get(f"{url.rstrip('/')}/health", verify=False, timeout=HTTP_TIMEOUT_SECONDS)  # noqa: S501 - sends no credential; see the docstring
             if resp.status_code == 200:
                 data = resp.json()
                 if str(data.get("version", "")).startswith("2."):
@@ -886,7 +886,7 @@ def _detect_influx_version(url):
             pass
 
         try:
-            resp = requests.get(f"{url.rstrip('/')}/ping", verify=False, timeout=HTTP_TIMEOUT_SECONDS)
+            resp = requests.get(f"{url.rstrip('/')}/ping", verify=False, timeout=HTTP_TIMEOUT_SECONDS)  # noqa: S501 - sends no credential; see the docstring
             version = resp.headers.get("X-Influxdb-Version", "")
             if version.startswith("1."):
                 return "v1"

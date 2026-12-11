@@ -808,7 +808,7 @@ def _fit_model_result(name, start, end, fields=None, extra_inputs=None, settings
     if extra_inputs is not None and not isinstance(extra_inputs, dict):
         raise ToolParamError(f"extra_inputs must map a name to an input declaration, got {extra_inputs!r}")
     document = load_control(name, settings_file)
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     start_at, end_at = parse_time_bound(start, now=now), parse_time_bound(end, now=now)
     if start_at >= end_at:
         raise ToolParamError(f"start ({_rfc3339(start_at)}) must be before end ({_rfc3339(end_at)})")
@@ -858,7 +858,7 @@ def _control_devices_result(name, start, end, settings_file=None):
     # for a settings file edited since the server started.
     if not database:
         raise ToolParamError(f"no control's devices are recorded: set {RECORD_SOURCE}.db in the settings to keep them")
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     start_at, end_at = parse_time_bound(start, now=now), parse_time_bound(end, now=now)
     if start_at >= end_at:
         raise ToolParamError(f"start ({_rfc3339(start_at)}) must be before end ({_rfc3339(end_at)})")

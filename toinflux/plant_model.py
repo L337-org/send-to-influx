@@ -1145,7 +1145,7 @@ def _rfc3339(moment):
     Returns:
         str: the time, UTC
     """
-    return datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.datetime.fromtimestamp(moment, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _refuse_truncated(count, what) -> None:

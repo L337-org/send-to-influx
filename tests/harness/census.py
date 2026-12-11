@@ -113,7 +113,7 @@ def _threads(pid):
     """
     status = f"/proc/{pid}/status"
     if os.path.exists(status):
-        with open(status, "r", encoding="utf-8") as handle:
+        with open(status, encoding="utf-8") as handle:
             for line in handle:
                 if line.startswith("Threads:"):
                     return int(line.split()[1]), None

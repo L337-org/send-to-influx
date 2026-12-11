@@ -871,7 +871,7 @@ def fetch_lock(  # noqa: DOC403 - a generator, but unannotated
     # failure it prevents is a hang: a non-finite budget makes the deadline non-finite, and
     # monotonic() >= nan is False for ever, so the wait loop can never exit.
     budget = _as_seconds(budget, "fetch lock budget")
-    rng = random.Random() if rng is None else rng
+    rng = random.Random() if rng is None else rng  # noqa: S311 - retry jitter, not a secret
     sleep = time.sleep if sleep is None else sleep
     monotonic = time.monotonic if monotonic is None else monotonic
     path = fetch_lock_path(source, settings_file)

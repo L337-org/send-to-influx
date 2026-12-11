@@ -603,7 +603,7 @@ class Hue(DataHandler):
             #
             # Every part of this query is a literal - no device name or other input reaches
             # it - so there is nothing here to escape or validate.
-            query = f'SELECT last("class") FROM "{SCHEMA_MEASUREMENT}" GROUP BY "device", "host"'
+            query = f'SELECT last("class") FROM "{SCHEMA_MEASUREMENT}" GROUP BY "device", "host"'  # noqa: S608 - constants only
             series = run_query(self.session, influx_settings, db, query)
         except Exception as exc:
             logging.debug("Could not read Hue device classes: %s", self._redact(str(exc)))

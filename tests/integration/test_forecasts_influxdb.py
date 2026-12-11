@@ -167,7 +167,7 @@ def pricing(tmp_path, influx_server, influx_database):
 
 def _iso(seconds):
     """Return unix seconds as an ISO 8601 time, which is how a read reaches past now."""
-    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.datetime.fromtimestamp(seconds, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def test_a_revised_rate_is_stored_once_with_the_new_value(pricing):

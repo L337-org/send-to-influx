@@ -92,14 +92,16 @@ target-version = "py311"
 extend-exclude = ["build"]
 
 [tool.ruff.lint]
-# The rules enforced before ruff replaced flake8, and no more: pycodestyle (E, W), pyflakes (F),
-# complexity (C90), bugbear (B) and pydocstyle (D). Widening the set is a separate decision.
+# pycodestyle (E, W), pyflakes (F), complexity (C90), bugbear (B) and pydocstyle (D), as flake8
+# enforced them, plus security (S, flake8-bandit) and pyupgrade (UP), as docker-mcp has them.
+# The MCP server may face the internet, so a security finding is fixed, or marked on its line
+# with the reason it is safe; a bare marker is not a reason.
 #
 # Most of pycodestyle's whitespace and blank-line rules (E1, E2, E3) are preview-only in ruff.
 # `ruff format --check` refuses everything they would report except E266, a `##` comment, which
 # the formatter leaves alone; that one rule is opted into by name, and explicit-preview-rules
 # keeps preview from switching on anything else.
-select = ["E", "W", "F", "C90", "B", "D", "E266"]
+select = ["E", "W", "F", "C90", "B", "S", "UP", "D", "E266"]
 preview = true
 explicit-preview-rules = true
 # B9: flake8-bugbear's opinionated rules, which bugbear itself leaves off unless selected by
@@ -127,7 +129,12 @@ ignore-decorators = ["toinflux.mcp_common.register_tool"]
 "__init__.py" = ["F401"]
 # A test's name is its documentation; D102 here is pressure to write "Test that X" above a
 # method already called test_x.
-"tests/**" = ["D"]
+#
+# The S rules whose premise is input an attacker chose: tests assert (S101), use fixture secrets
+# and /tmp paths (S105, S106, S108) and seeded randomness (S311), run fixed commands (S603,
+# S607), and query and fetch from fixtures they started themselves (S608, S310). S103, a
+# permissive file mode, stays on: a test that sets one does it on purpose and says so.
+"tests/**" = ["D", "S101", "S105", "S106", "S108", "S311", "S603", "S607", "S608", "S310"]
 
 # pydoclint checks the docstring against the signature, which pydocstyle cannot: D417 only checks
 # the parameters of a section a docstring already has, so documenting none of them passes it.

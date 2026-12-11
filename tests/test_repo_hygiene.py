@@ -616,6 +616,29 @@ def test_the_raises_markers_sit_on_real_exemptions():
     assert not wrong, "the propagated-exception markers are out of step:\n  " + "\n  ".join(wrong)
 
 
+def test_every_security_marker_says_why():
+    """A `# noqa` silencing a security rule (S) gives the reason the line is safe.
+
+    The MCP server may face the internet, so a security finding is fixed or explained, never
+    just silenced. A bare `# noqa: S608` tells the next reader nothing about whether anyone
+    looked, which is the question the rule exists to make someone answer.
+    """
+    # Not after a backtick: prose quoting a marker, as this docstring does, is not one.
+    marker = re.compile(r"(?<!`)#\s*noqa:\s*([A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)(.*)$")
+    bare = []
+    checked = 0
+    for path in _every_python_file():
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            match = marker.search(line)
+            if not match or not any(code.strip().startswith("S") for code in match.group(1).split(",")):
+                continue
+            checked += 1
+            if not re.match(r"\s+-\s+\S", match.group(2)):
+                bare.append(f"{path.relative_to(REPO_ROOT)}:{number}: {line.strip()}")
+    assert checked, "found no security marker at all, so this check is not seeing what it protects"
+    assert not bare, "these security markers give no reason, as `# noqa: S608 - why`:\n  " + "\n  ".join(bare)
+
+
 def test_pydoclint_runs_over_every_python_file_outside_tests():
     """Every CI step running pydoclint names paths that cover all the code but tests/.
 

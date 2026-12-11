@@ -782,7 +782,7 @@ class Zappi(MyEnergi):
         # Get the day/hour data for the Zappi. The MyEnergi day/hour API is keyed by UTC,
         # so the day/hour must be computed in UTC too - using local time would pick the
         # wrong hour (or the wrong day, around midnight) whenever local time isn't UTC.
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         day_data = self.dayhour_results(
             now.strftime("%Y"),
             now.strftime("%m"),

@@ -423,7 +423,7 @@ def read_old_points(influx, keys):
         list: the points read, ready to be rewritten
     """
     selected = ", ".join(f'"{escape_influxql_identifier(key)}"' for key in keys)
-    columns, values = influx.query(f'SELECT {selected} FROM "{MEASUREMENT}"')
+    columns, values = influx.query(f'SELECT {selected} FROM "{MEASUREMENT}"')  # noqa: S608 - keys escaped, measurement a constant
     index = {name: position for position, name in enumerate(columns)}
     points = {}
     for row in values:
@@ -797,7 +797,7 @@ def phase_delete(influx, args):
         ) from exc
     if manifest.get("database") != args.database:
         raise MigrationError(
-            f"the manifest was written for database {manifest.get('database')!r}, not "
+            f"the manifest was written for database {manifest.get('database')!r}, not "  # noqa: S608 - an error message, not a query
             f"{args.database!r}. Refusing to delete from a database this manifest does not describe"
         )
     hosts = manifest.get("old_series_hosts") or []

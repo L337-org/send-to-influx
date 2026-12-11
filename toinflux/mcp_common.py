@@ -244,7 +244,7 @@ class SideRecord(DataHandler):
         self.MCP_FIELD_METADATA = dict(self.SIDE.fields)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def side_record_class(name):
     """Return the reader class for a side measurement's source name, or None.
 

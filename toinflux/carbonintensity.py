@@ -5,7 +5,7 @@ __copyright__ = "Copyright (C) 2025 Gavin Lucas"
 __license__ = "MIT"
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import requests
 from toinflux.influx import DataHandler, forecast_field_name, forecast_slots
 from toinflux.exceptions import SourceConnectionError
@@ -201,7 +201,7 @@ class CarbonIntensity(DataHandler):
         if not leads:
             return []
         now = time.time()
-        start = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        start = datetime.fromtimestamp(now, tz=UTC).strftime("%Y-%m-%dT%H:%MZ")
         try:
             result = self._get(f"intensity/{start}/fw48h")
         # ValueError too: _get() decodes the body outside its own try, so a 200 that is not JSON
@@ -243,7 +243,7 @@ def _forecast_periods(result):
     periods = {}
     for entry in entries:
         try:
-            begins = datetime.strptime(entry["from"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc)
+            begins = datetime.strptime(entry["from"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
             forecast = entry["intensity"]["forecast"]
         except (KeyError, TypeError, ValueError) as e:
             raise SourceConnectionError(

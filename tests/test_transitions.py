@@ -1381,7 +1381,7 @@ class TestReadingTheFile:
         path = transition_path("conservatory", state_directory.settings_file)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write('{"devices": {"lamp": {"state": 40, "at": %d}}, "pid": {}}' % at)
+            handle.write(json.dumps({"devices": {"lamp": {"state": 40, "at": at}}, "pid": {}}))
         log = TransitionLog("conservatory", state_directory.settings_file, clock=lambda: 1000.0)
         assert log.states() == {}, "an unconvertible moment was kept"
 

@@ -8,7 +8,7 @@ import logging
 import math
 import time
 import requests
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from toinflux.influx import DataHandler, SideMeasurement, escape_key_or_tag_value, rfc3339
 from toinflux.exceptions import NotPublishedError, SourceConnectionError
 from toinflux.general import STANDING_REPEAT_SECONDS, RepeatingProblem, render_external, render_values
@@ -578,7 +578,7 @@ class Octopus(DataHandler):
         tariff = self.tariff()
         if tariff is not None:
             product_code, tariff_code = tariff
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             slot_min = (now.minute // 30) * 30
             slot_start = now.replace(minute=slot_min, second=0, microsecond=0)
             period_from = slot_start.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1206,7 +1206,7 @@ def _utc(seconds):
     Returns:
         str: such as ``2026-12-02T11:00:00Z``
     """
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _rate_period(period, where):

@@ -57,6 +57,9 @@ uv lock                              # after changing a dependency or the versio
 .venv/bin/mypy toinflux sendtoinflux.py
 ```
 
+A security finding (ruff's `S` rules) is fixed, or marked `# noqa: S608 - <why it is safe>`;
+`tests/test_repo_hygiene.py` fails a marker with no reason.
+
 ## Architecture
 
 **send-to-influx** collects metrics from smart home / energy devices and writes them to InfluxDB using

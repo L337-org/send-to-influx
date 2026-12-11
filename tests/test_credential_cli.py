@@ -214,7 +214,7 @@ class TestEncryptCredential:
 
         credstore_dir = tmp_path / "credstore.encrypted"
         credstore_dir.mkdir()
-        os.chmod(credstore_dir, 0o755)  # mkdir(mode=...) is subject to umask; be explicit
+        os.chmod(credstore_dir, 0o755)  # noqa: S103 - mkdir(mode=...) is subject to umask; be explicit
 
         def fake_run(cmd, **kwargs):
             with open(cmd[-1], "w", encoding="utf8") as f:

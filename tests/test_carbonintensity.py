@@ -5,6 +5,7 @@ import pytest
 import requests
 from toinflux.carbonintensity import CarbonIntensity
 from toinflux.exceptions import SourceConnectionError
+from datetime import UTC
 
 
 def _ci_settings(base, include_generation=False):
@@ -138,12 +139,12 @@ _FIRST = 1795534200  # 2026-11-24T15:30Z
 
 def _forward(count=96, forecast=lambda n: 160 + n):
     """A forward-forecast body of half-hours from 15:30 UTC."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     entries = []
     for n in range(count):
-        start = datetime.fromtimestamp(_FIRST + n * 1800, tz=timezone.utc)
-        end = datetime.fromtimestamp(_FIRST + (n + 1) * 1800, tz=timezone.utc)
+        start = datetime.fromtimestamp(_FIRST + n * 1800, tz=UTC)
+        end = datetime.fromtimestamp(_FIRST + (n + 1) * 1800, tz=UTC)
         entries.append(
             {
                 "from": start.strftime("%Y-%m-%dT%H:%MZ"),

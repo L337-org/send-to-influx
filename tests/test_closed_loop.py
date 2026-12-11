@@ -31,7 +31,7 @@ from toinflux.plant_model import PlantModel
 from toinflux.transitions import TransitionLog, forget_control
 
 #: 23:30 London on a winter night, which is 23:30 UTC in December.
-NIGHT = datetime.datetime(2026, 12, 2, 23, 30, tzinfo=datetime.timezone.utc)
+NIGHT = datetime.datetime(2026, 12, 2, 23, 30, tzinfo=datetime.UTC)
 
 #: How far below a floor, or above a ceiling, counts as missing it, beyond the plan's own grid.
 MARGIN = 0.1
@@ -337,7 +337,7 @@ def run_night(installation, influx, bridge, monkeypatch, plant, start, truth=Non
         process = ControlProcess(plant.document["name"], settings_file=installation.settings_file)
         # As `run` does, before the first cycle: a process that has just started puts its devices
         # in a known state, which for a restart in the middle of the night is the safe state.
-        moment = datetime.datetime.fromtimestamp(now[0], datetime.timezone.utc)
+        moment = datetime.datetime.fromtimestamp(now[0], datetime.UTC)
         process.guard.assert_starting_state(process.gate.starting_state(moment))
         return process
 

@@ -778,7 +778,7 @@ class ControlProcess:
             ConfigError: where the control cannot run at all - no retry fixes one
         """
         self._bindings = None
-        moment = moment or datetime.datetime.now(datetime.timezone.utc)
+        moment = moment or datetime.datetime.now(datetime.UTC)
         # Whether this cycle is one the record covers. Unknown until the gate answers, and a
         # gate that raises has already found the control enabled, and either inside its active
         # period (where `acting.when` raised) or outside it deciding whether to act anyway
@@ -1382,7 +1382,7 @@ class ControlProcess:
                 "Control %r expects its reading outside its limits from %s, %.4g reading-hours over its plan, "
                 "and plans for that at a cost of %.6g",
                 self.name,
-                datetime.datetime.fromtimestamp(plan.shortfall_at, datetime.timezone.utc).isoformat(timespec="minutes"),
+                datetime.datetime.fromtimestamp(plan.shortfall_at, datetime.UTC).isoformat(timespec="minutes"),
                 plan.excursion,
                 plan.cost,
             )
@@ -1541,7 +1541,7 @@ class ControlProcess:
         Returns:
             int: epoch seconds
         """
-        return int((moment or datetime.datetime.now(datetime.timezone.utc)).timestamp())
+        return int((moment or datetime.datetime.now(datetime.UTC)).timestamp())
 
     def _fail_safe(self, reason) -> None:
         """Put the devices somewhere safe after a cycle that could not be completed.
@@ -1640,7 +1640,7 @@ def run_control(name, settings_file=None, heartbeat=None, cycles=None, sleep=tim
         # active period - and a control starting outside its window belongs in its end state
         # rather than its safe state. Clock only: nothing is read from a sensor before the
         # devices are in a known condition.
-        control.guard.assert_starting_state(control.gate.starting_state(datetime.datetime.now(datetime.timezone.utc)))
+        control.guard.assert_starting_state(control.gate.starting_state(datetime.datetime.now(datetime.UTC)))
         # The file as well as the name: it is what an operator edits, and a state directory
         # that is not the one they expect is otherwise invisible until they go looking.
         logging.info(

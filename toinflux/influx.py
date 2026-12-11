@@ -23,7 +23,7 @@ import warnings
 import urllib3
 import requests
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from toinflux.exceptions import ConfigError, SourceConnectionError, ToInfluxError, ToolParamError
 from toinflux.general import FORECAST_LEADS_KEY, load_settings, render_external
 
@@ -129,7 +129,7 @@ def rfc3339(seconds):
     Returns:
         str: such as ``2026-12-02T11:00:00Z``, to the whole second
     """
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def forecast_field_parts(handler, field):
@@ -1061,7 +1061,7 @@ def _build_single_point_query(measurement, tag_filters, fields, order, group_by_
         select = "*"
     else:
         select = ", ".join(_quote_identifier(_validate_identifier(f, "field")) for f in sorted(fields))
-    query = f"SELECT {select} FROM {_quote_identifier(measurement)}"
+    query = f"SELECT {select} FROM {_quote_identifier(measurement)}"  # noqa: S608 - every value quoted or validated above
     conditions = []
     for tag_key, tag_value in sorted(tag_filters.items()):
         _validate_identifier(tag_key, "tag")
@@ -1135,7 +1135,7 @@ def build_range_query(measurement, tag_filters, fields, start, end, limit, group
     for tag_key, tag_value in sorted(tag_filters.items()):
         _validate_identifier(tag_key, "tag")
         conditions.append(f"{_quote_identifier(tag_key)} = {_quote_string_literal(tag_value)}")
-    query = f"SELECT {select} FROM {_quote_identifier(measurement)} WHERE {' AND '.join(conditions)}"
+    query = f"SELECT {select} FROM {_quote_identifier(measurement)} WHERE {' AND '.join(conditions)}"  # noqa: S608 - every value quoted or validated above
     if group_by_tags:
         query += " GROUP BY " + ", ".join(_quote_identifier(_validate_identifier(t, "tag")) for t in group_by_tags)
     return query + f" ORDER BY time ASC LIMIT {limit}"

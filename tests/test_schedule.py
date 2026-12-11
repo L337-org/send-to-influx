@@ -50,7 +50,7 @@ def _minutes_inside(period, day, hours=6):
     Walked in UTC, so the count is of actual elapsed time rather than of local clock
     readings - which is the only way to see an hour that happens twice.
     """
-    start = datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc)
+    start = datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.UTC)
     return sum(1 for m in range(hours * 60) if is_inside(period, start + datetime.timedelta(minutes=m)))
 
 
@@ -63,7 +63,7 @@ def _minutes_overnight(period, evening, zone):
     cares about, so the span starts at 20:00 local and runs long enough to contain it.
     """
     start = datetime.datetime(evening.year, evening.month, evening.day, 20, 0, tzinfo=zone)
-    start = start.astimezone(datetime.timezone.utc)
+    start = start.astimezone(datetime.UTC)
     return sum(1 for m in range(16 * 60) if is_inside(period, start + datetime.timedelta(minutes=m)))
 
 
@@ -201,7 +201,7 @@ class TestTheMomentMustBeAware:
         the window an hour early for half the year."""
         period = _period("23:35", "05:25")
         # 22:40 UTC in July is 23:40 in London: inside the window, though 22:40 is not.
-        july = datetime.datetime(2026, 7, 15, 22, 40, tzinfo=datetime.timezone.utc)
+        july = datetime.datetime(2026, 7, 15, 22, 40, tzinfo=datetime.UTC)
         assert is_inside(period, july) is True
 
 
@@ -260,7 +260,7 @@ class TestTheClockInput:
     def test_day_of_week_is_iso_and_changes_at_local_midnight(self):
         """1 is Monday and 7 Sunday. 2026-01-18 is a Sunday; in Tokyo the next day has
         already begun at 15:00 UTC, so the change follows the control's zone, not UTC."""
-        sunday = datetime.datetime(2026, 1, 18, 12, 0, tzinfo=datetime.timezone.utc).timestamp()
+        sunday = datetime.datetime(2026, 1, 18, 12, 0, tzinfo=datetime.UTC).timestamp()
         assert clock_reading("day_of_week", sunday, LONDON) == 7.0
         assert clock_reading("day_of_week", sunday + 86400, LONDON) == 1.0
         tokyo = ZoneInfo("Asia/Tokyo")
@@ -271,14 +271,14 @@ class TestTheClockInput:
         """Walked in real minutes across the spring change: the local minutes 60 to 119 are
         not read at all, exactly as an active period over them never opens."""
         spring = _transitions(2026, LONDON)[0][0]
-        start = datetime.datetime(spring.year, spring.month, spring.day, tzinfo=datetime.timezone.utc).timestamp()
+        start = datetime.datetime(spring.year, spring.month, spring.day, tzinfo=datetime.UTC).timestamp()
         seen = [clock_reading("minute_of_day", start + 60 * m, LONDON) for m in range(4 * 60)]
         assert not set(range(60, 120)) & set(seen)
         assert len(seen) == len(set(seen)), "no minute should repeat on the spring day"
 
     def test_the_hour_the_clocks_repeat_occurs_twice(self):
         autumn = _transitions(2026, LONDON)[1][0]
-        start = datetime.datetime(autumn.year, autumn.month, autumn.day, tzinfo=datetime.timezone.utc).timestamp()
+        start = datetime.datetime(autumn.year, autumn.month, autumn.day, tzinfo=datetime.UTC).timestamp()
         seen = [clock_reading("minute_of_day", start + 60 * m, LONDON) for m in range(4 * 60)]
         assert all(seen.count(float(minute)) == 2 for minute in range(60, 120))
 
@@ -287,7 +287,7 @@ class TestTheClockInput:
         the two days a year they could, or a schedule moved from one to the other changes."""
         window = _period("01:15", "01:45")
         for day, _, _ in _transitions(2026, LONDON):
-            start = datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc)
+            start = datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.UTC)
             for m in range(4 * 60):
                 moment = start + datetime.timedelta(minutes=m)
                 by_rule = 75 <= clock_reading("minute_of_day", moment.timestamp(), LONDON) < 105

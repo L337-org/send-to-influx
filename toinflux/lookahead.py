@@ -155,7 +155,7 @@ def _rfc3339(moment):
     Returns:
         str: the time, UTC
     """
-    return datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.datetime.fromtimestamp(moment, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Lookahead:
@@ -628,7 +628,7 @@ class Lookahead:
             PlanningError: where a rule cannot be evaluated, or the state the devices are left
                 in cannot be costed or predicted
         """
-        moment = datetime.datetime.fromtimestamp(start, datetime.timezone.utc)
+        moment = datetime.datetime.fromtimestamp(start, datetime.UTC)
         when = _rfc3339(start)
         try:
             lower = None if self.lower is None else self.lower.evaluate(values)
@@ -928,7 +928,7 @@ class Lookahead:
             if is_clock_input(spec):
                 then[name] = clock_reading(spec.get("field"), moment, self.zone)
         try:
-            return not self.gate.would_act(then, datetime.datetime.fromtimestamp(moment, datetime.timezone.utc))
+            return not self.gate.would_act(then, datetime.datetime.fromtimestamp(moment, datetime.UTC))
         except RuleEvaluationError:
             # Said by the cycle's own gate, which evaluates the same rules for this moment.
             return False

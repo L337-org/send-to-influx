@@ -41,7 +41,7 @@ from toinflux.mcp_read import (
 )
 from toinflux.influx import MeasurementKeys, QuerySeries, _influx_read_request
 
-NOW = datetime.datetime(2026, 7, 21, 12, 0, 0, tzinfo=datetime.timezone.utc)
+NOW = datetime.datetime(2026, 7, 21, 12, 0, 0, tzinfo=datetime.UTC)
 
 
 def make_schema(**overrides):
@@ -73,12 +73,10 @@ class TestParseTimeBound:
         assert parse_time_bound(expr, now=NOW) == NOW + delta
 
     def test_iso_with_z(self):
-        assert parse_time_bound("2026-07-01T00:00:00Z", now=NOW) == datetime.datetime(
-            2026, 7, 1, tzinfo=datetime.timezone.utc
-        )
+        assert parse_time_bound("2026-07-01T00:00:00Z", now=NOW) == datetime.datetime(2026, 7, 1, tzinfo=datetime.UTC)
 
     def test_naive_iso_assumed_utc(self):
-        assert parse_time_bound("2026-07-01T06:00:00", now=NOW).tzinfo == datetime.timezone.utc
+        assert parse_time_bound("2026-07-01T06:00:00", now=NOW).tzinfo == datetime.UTC
 
     def test_aware_iso_converted_to_utc(self):
         # 06:00 at +02:00 is 04:00 UTC

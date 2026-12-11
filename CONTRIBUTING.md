@@ -74,6 +74,8 @@ POSTing to InfluxDB are all handled once, in one place.
 ## Conventions
 
 - Line length is 120 characters (enforced by `ruff`).
+- Security findings (ruff's `S` rules) are fixed, or marked on the line with the reason it is
+  safe: `# noqa: S608 - every value quoted above`. A marker without a reason is not accepted.
 - Docstrings are Google style, with a type in each `Args:` and `Returns:` entry, because this
   code carries no annotations. The convention and its exemptions live in `pyproject.toml`, and
   `ruff` and `pydoclint` enforce them. The Sphinx `:param:`/`:rtype:` form is rejected.

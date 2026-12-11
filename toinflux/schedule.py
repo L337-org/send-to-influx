@@ -192,7 +192,7 @@ def clock_reading(field, moment, zone):
     Raises:
         ConfigError: where the field is not one the clock gives
     """
-    local = datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).astimezone(zone)
+    local = datetime.datetime.fromtimestamp(moment, datetime.UTC).astimezone(zone)
     if field == "minute_of_day":
         return float(local.hour * 60 + local.minute)
     if field == "day_of_week":

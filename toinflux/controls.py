@@ -1120,7 +1120,7 @@ def load_stored_control(name, settings_file=None):
     """
     path = control_path(name, settings_file)
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             document = yaml.safe_load(handle)
     except FileNotFoundError as exc:
         raise ConfigError(f"no control named {name!r} at {path!r}") from exc
