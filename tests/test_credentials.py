@@ -15,6 +15,7 @@ from toinflux.credentials import (
     apply_credential_substitution,
     credential_field,
     credential_name_for,
+    known_credential_field,
     is_credential_field,
     is_credential_name,
     PLACEHOLDER_VALUES,
@@ -22,6 +23,7 @@ from toinflux.credentials import (
     sentinel_for,
     slot_credential_names,
 )
+from toinflux.exceptions import InternalError
 from toinflux.general import load_settings
 from toinflux.exceptions import ConfigError
 
@@ -371,6 +373,16 @@ class TestSlotCredentials:
         slot 2, and hue-host2 is not a secret at all."""
         assert credential_field(name) is None
         assert not is_credential_name(name)
+
+    @pytest.mark.parametrize("name, expected", [("influx-token", ("influx", "token")), ("hue-user3", ("hue", "user3"))])
+    def test_a_known_name_maps_as_the_lookup_does(self, name, expected):
+        assert known_credential_field(name) == expected
+
+    @pytest.mark.parametrize("name", ["hue-user1", "nope"])
+    def test_a_name_that_is_no_credential_is_a_fault_named_as_such(self, name):
+        """A caller asking for a name it believes is a credential has a bug, which stays a crash."""
+        with pytest.raises(InternalError, match=f"credential {name!r} is kept: no credential is called that"):
+            known_credential_field(name)
 
     @pytest.mark.parametrize(
         "section, field, expected",

@@ -304,8 +304,7 @@ merging:
 - `ruff check` and `ruff format --check` - the rules and limits in `pyproject.toml`'s
   `[tool.ruff]`, and formatting.
 - `pydoclint` - docstrings agree with their signatures.
-- `pyright` - pyright's standard mode over the code and the tests, configured in
-  `pyproject.toml`'s `[tool.pyright]`.  A finding is fixed, or suppressed on its line as
+- `pyright` - type checking, configured in `pyproject.toml`'s `[tool.pyright]`.  A finding is fixed, or suppressed on its line as
   `# pyright: ignore[ruleName] - <why it is safe>`; `tests/test_repo_hygiene.py` fails a
   suppression with no rule or no reason.
 

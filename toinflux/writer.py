@@ -61,7 +61,7 @@ from dataclasses import dataclass
 import requests
 import urllib3
 
-from toinflux.exceptions import ToInfluxError
+from toinflux.exceptions import InternalError
 from toinflux.general import RepeatingProblem, resolve_state_dir
 
 #: Where every process's spool directory lives, under the state directory.
@@ -394,10 +394,10 @@ class InfluxWriter:
             tuple: (segment, offset) sending has reached
 
         Raises:
-            ToInfluxError: where there is no spool, which is a fault in this module
+            InternalError: where there is no spool, which is a fault in this module
         """
         if self._pointer is None:
-            raise ToInfluxError(
+            raise InternalError(
                 f"the writer for {self.name} reached code for its spool in {self.directory!r}, but has none"
             )
         return self._pointer

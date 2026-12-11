@@ -231,6 +231,16 @@ class TestDataHandler:
         with pytest.raises(InfluxWriteError, match="newline"):
             h.send_data(data={"bad\nkey": 1})
 
+    def test_a_handler_with_no_header_is_refused_by_name(self, sample_settings):
+        """A handler that sends before building its header is this program's fault, said as
+        such rather than surfacing as an operator error on None, and nothing is queued."""
+        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+            h = DataHandler(source="hue")
+        assert h.influx_header is None
+        with pytest.raises(InfluxWriteError, match="'hue': the handler has not set its measurement header"):
+            h.send_data(data={"x": 1})
+        assert not _writer().pending()
+
     def test_send_data_formats_mixed_field_types_as_line_protocol(self, sample_settings):
         """send_data formats strings/bools/ints/floats per InfluxDB line protocol rules."""
         with patch("toinflux.influx.load_settings") as mock_load_settings:

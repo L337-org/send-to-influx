@@ -20,6 +20,16 @@ class ToInfluxError(Exception):
     """
 
 
+class InternalError(Exception):
+    """A fault in this program: a state its own code should never have reached.
+
+    Deliberately not a ``ToInfluxError``. The MCP layer shows a ``ToInfluxError``'s text to the
+    client as an ordinary refusal and logs no traceback, which is right for a failure raised on
+    purpose and wrong for a bug: this one stays a crash, with its traceback in the log. Raised
+    where a value the code relies on is missing, rather than letting the code fail on None.
+    """
+
+
 class ConfigError(ToInfluxError):
     """A configuration problem (missing/invalid settings, unknown source).
 

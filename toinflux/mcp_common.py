@@ -19,7 +19,7 @@ import inspect
 from mcp.server.mcpserver.exceptions import ToolError
 
 from toinflux.control_record import PLAN_SOURCE, RECORD_SOURCE, ControlRecord, PlanRecord, record_destination
-from toinflux.exceptions import ConfigError, ToInfluxError, ToolParamError
+from toinflux.exceptions import ConfigError, InternalError, ToInfluxError, ToolParamError
 from toinflux.general import (
     FORECAST_SOURCE_SUFFIX,
     INSTANCED_SOURCES,
@@ -38,7 +38,8 @@ from toinflux.influx import DataHandler, forecast_field_name
 # translation catches. It was a tuple of two types, and a tuple is a list that goes stale: ConfigError
 # was never in it, so an unconfigured device answered "Error executing tool list_fields" and nothing
 # else - exactly the failure the translation exists to prevent, left live by the enumeration.
-# Anything that is not a ToInfluxError is a bug in this server, and its text stays in the log.
+# Anything that is not a ToInfluxError is a bug in this server, and its text stays in the log;
+# InternalError is how this project raises one on purpose.
 
 # Set on every wrapper translate_failures() builds, so the surface guard in
 # tests/test_mcp_surface.py can ask the built server - rather than the source of the
@@ -236,11 +237,11 @@ class SideRecord(DataHandler):
 
         Raises:
             ConfigError: the source has no usable section
-            ToInfluxError: the class has no side measurement, which is a fault in this module
+            InternalError: the class has no side measurement, which is a fault in this module
         """
         side = self.SIDE
         if side is None:
-            raise ToInfluxError(
+            raise InternalError(
                 "building a side measurement's reader: the class was built directly, not by side_record_class"
             )
         super().__init__(self.PARENT, settings_file=settings_file)

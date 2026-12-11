@@ -13,7 +13,7 @@ import logging
 import os
 import re
 
-from toinflux.exceptions import ToInfluxError
+from toinflux.exceptions import InternalError
 
 # Maps a systemd-creds credential name to the (top-level key, field) it overlays
 # in the parsed settings dict. influx.user/influx.password are a paired v1 auth
@@ -124,11 +124,11 @@ def known_credential_field(name):
         tuple: (section, field)
 
     Raises:
-        ToInfluxError: where the name is not a credential this tool manages
+        InternalError: where the name is not a credential this tool manages
     """
     path = credential_field(name)
     if path is None:
-        raise ToInfluxError(f"looking up where credential {name!r} is kept: no credential is called that")
+        raise InternalError(f"looking up where credential {name!r} is kept: no credential is called that")
     return path
 
 

@@ -29,7 +29,7 @@ from toinflux.general import FORECAST_LEADS_KEY, load_settings, render_external
 
 
 class InfluxWriteError(ToInfluxError):
-    """Raised when a point cannot be written at all - a key or tag value containing a newline.
+    """Raised when a point cannot be written at all: a newline in a key or tag value, or no header.
 
     Not for an outage: the writer (toinflux/writer.py) takes those, and ``send_data()`` never
     raises for one. This is the caller's bug, raised where the caller can see it.

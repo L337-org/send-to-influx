@@ -504,7 +504,7 @@ def build_mcp_server(settings, settings_file=None, supervisor=None):
             "control loops."
         ),
         # Structurally short of the protocol's exchange_identity_assertion only: the SDK refuses that
-        # grant before reaching the provider while identity_assertion_enabled keeps its default, off.
+        # grant before reaching the provider while identity_assertion_enabled is off, as it is below.
         auth_server_provider=provider,  # pyright: ignore[reportArgumentType] - see above; the SDK is imported lazily, so the class cannot subclass its protocol
         auth=AuthSettings(
             issuer_url=public_url,
@@ -515,6 +515,9 @@ def build_mcp_server(settings, settings_file=None, supervisor=None):
             # the resource on issued tokens - which is where this stood - would refuse every
             # token the server had minted, so the two changes are one change.
             validate_token_resource=True,
+            # Stated rather than left to the default: the provider has no exchange_identity_assertion,
+            # so a JWT-bearer grant reaching it would fail as a crash rather than a refusal.
+            identity_assertion_enabled=False,
             client_registration_options=ClientRegistrationOptions(enabled=True),
             revocation_options=RevocationOptions(enabled=True),
         ),

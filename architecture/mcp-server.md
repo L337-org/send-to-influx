@@ -981,7 +981,8 @@ omitted type reaches the model with its message withheld.
 
 Equally, never widen it to `except Exception`. Dressing a bug up as a deliberate failure loses what
 the SDK's rule protects: a bare `AttributeError` would reach the model as though it were an
-instruction to the caller, with no traceback logged.
+instruction to the caller, with no traceback logged.  For the same reason `InternalError`, which
+the code raises where it catches its own bug, is not a `ToInfluxError`.
 
 The wrapper matches the tool's own sync/async-ness, because the SDK decides whether to await by
 asking `is_async_callable(fn)`. An async wrapper around a sync tool would run its body on the event

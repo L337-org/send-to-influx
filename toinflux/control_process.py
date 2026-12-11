@@ -44,7 +44,13 @@ from toinflux.controls import (
     section,
     validate_control,
 )
-from toinflux.exceptions import ConfigError, NeverWrittenError, SourceConnectionError, ToInfluxError, ToolParamError
+from toinflux.exceptions import (
+    ConfigError,
+    InternalError,
+    NeverWrittenError,
+    SourceConnectionError,
+    ToolParamError,
+)
 from toinflux.gating import DeviceGuard, Gate, commands_for, static_full_scale
 from toinflux.general import (
     RepeatingProblem,
@@ -1008,10 +1014,10 @@ class ControlProcess:
             Lookahead: the look-ahead
 
         Raises:
-            ToInfluxError: where the control has no plan, which is a fault in this module
+            InternalError: where the control has no plan, which is a fault in this module
         """
         if self.lookahead is None:
-            raise ToInfluxError(f"control {self.name!r} reached code for a plan, but it has none")
+            raise InternalError(f"control {self.name!r} reached code for a plan, but it has none")
         return self.lookahead
 
     @property
@@ -1022,11 +1028,11 @@ class ControlProcess:
             StepTerms: the terms
 
         Raises:
-            ToInfluxError: where the controller has not stepped, which is a fault in this module
+            InternalError: where the controller has not stepped, which is a fault in this module
         """
         terms = self.controller.last_step
         if terms is None:
-            raise ToInfluxError(f"control {self.name!r} reached code for a step, but has not stepped")
+            raise InternalError(f"control {self.name!r} reached code for a step, but has not stepped")
         return terms
 
     def _planned_level(self, outlook, bindings, moment):

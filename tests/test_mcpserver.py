@@ -943,6 +943,12 @@ class TestTokensAreBoundToThisResource:
         assert server.settings.auth is not None
         assert server.settings.auth.validate_token_resource is True
 
+    def test_the_server_refuses_the_identity_assertion_grant(self, mcp_settings):
+        # The provider has no exchange_identity_assertion, so the SDK must refuse the grant first.
+        server = build_mcp_server(mcp_settings)
+        assert server.settings.auth is not None
+        assert server.settings.auth.identity_assertion_enabled is False
+
     def test_the_token_and_the_check_use_one_url(self, mcp_settings, tmp_path, monkeypatch):
         """The failure that would be invisible until nobody could connect: the resource
         stamped on a token and the resource the middleware compares it against are built from

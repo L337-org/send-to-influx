@@ -264,9 +264,8 @@ jobs:
         run: pydoclint toinflux sendtoinflux.py scripts packaging
 
   pyright-run:
-    # Static type check, in pyright's standard mode over the code and the tests, configured in
-    # pyproject.toml's [tool.pyright]. It infers types for unannotated code, so it checks the
-    # whole codebase rather than only what carries hints.
+    # Static type check, configured in pyproject.toml's [tool.pyright]. It infers types for
+    # unannotated code, so it checks the whole codebase rather than only what carries hints.
 
     runs-on: [ubuntu-latest]
 
