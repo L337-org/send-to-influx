@@ -399,6 +399,11 @@ def fetch(args):
     url = args.url or influx.get("url")
     database = args.database or record_destination(settings)
     _require(url, "InfluxDB's URL", "influx.url", "--url", args)
+    # Before anything is asked for, a password included, and before urlopen, which would
+    # otherwise open a file: URL as readily as an http: one.
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        where = "give --url" if args.url else f"set influx.url in {args.settings_used!r}, or give --url"
+        sys.exit(f"fetch: InfluxDB's URL {url!r} is not http or https; {where} as http:// or https://")
     _require(database, "the control records' database", f"{RECORD_SOURCE}.db", "--database", args)
     measurements = _input_measurements(_document(args.document)) if args.document else {}
     databases = {}
@@ -415,8 +420,8 @@ def fetch(args):
             + f" in {_described(args)}; set the section's db, or name each with --source-database SOURCE=DB"
         )
     credential = _credential(influx)
-    # Every value through the same quoting the server's own queries use. Escaping only the
-    # quote, as this once did, let a trailing backslash escape the escape.
+    # Every value through the same quoting the server's own queries use: escaping the quote
+    # alone lets a trailing backslash escape the escape.
     control, start, end = (_quote_string_literal(value) for value in (args.control, args.from_, args.to))
     saved = _query(
         url,
@@ -566,14 +571,12 @@ def _query(server, database, credential, query, what):
     Returns:
         dict: the parsed answer
     """
-    if urllib.parse.urlsplit(server).scheme not in ("http", "https"):
-        sys.exit(f"InfluxDB's URL {server!r} is not http or https")
     url = server.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": database, "q": query, "epoch": "s"})
-    request = urllib.request.Request(url)  # noqa: S310 - scheme checked above
+    request = urllib.request.Request(url)  # noqa: S310 - scheme checked by fetch()
     request.add_header("Authorization", "Basic " + base64.b64encode(credential.encode()).decode())
     attempt = f"querying {server!r} database {database!r} for {what}"
     try:
-        with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:  # noqa: S310 - scheme checked above
+        with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:  # noqa: S310 - scheme checked by fetch()
             raw = response.read(MAX_ANSWER_BYTES + 1)
     except OSError as exc:
         sys.exit(f"{attempt} failed: {exc}")

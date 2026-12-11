@@ -383,7 +383,7 @@ no annotations. The convention and its exemptions live in `pyproject.toml`. No S
   literal raises in the body, so such a function carries `# noqa: DOC502` or `DOC503` on its
   `def` line; `tests/test_repo_hygiene.py` fails a marker that suppresses nothing.
 
-pydoclint runs in its own CI job because D417 only checks the parameters of a section a
+pydoclint is needed beside ruff because D417 only checks the parameters of a section a
 docstring already has, so a function documenting none of them passes pydocstyle clean.
 
 <!-- BEGIN GENERATED -->

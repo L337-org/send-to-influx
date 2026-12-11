@@ -93,19 +93,21 @@ extend-exclude = ["build"]
 
 [tool.ruff.lint]
 # pycodestyle (E, W), pyflakes (F), complexity (C90), bugbear (B) and pydocstyle (D), as flake8
-# enforced them, plus security (S, flake8-bandit) and pyupgrade (UP), as docker-mcp has them.
+# enforced them, plus security (S, flake8-bandit) and pyupgrade (UP).
 # The MCP server may face the internet, so a security finding is fixed, or marked on its line
-# with the reason it is safe; a bare marker is not a reason.
+# with the reason it is safe; a bare marker is not a reason. PGH004 refuses a blanket `noqa`,
+# which would silence a security rule without naming it, and tests/test_repo_hygiene.py
+# refuses an S marker with no reason and a file-wide one.
 #
 # Most of pycodestyle's whitespace and blank-line rules (E1, E2, E3) are preview-only in ruff.
 # `ruff format --check` refuses everything they would report except E266, a `##` comment, which
 # the formatter leaves alone; that one rule is opted into by name, and explicit-preview-rules
 # keeps preview from switching on anything else.
-select = ["E", "W", "F", "C90", "B", "S", "UP", "D", "E266"]
+select = ["E", "W", "F", "C90", "B", "S", "UP", "D", "E266", "PGH004"]
 preview = true
 explicit-preview-rules = true
 # B9: flake8-bugbear's opinionated rules, which bugbear itself leaves off unless selected by
-# name. Ruff turns on the ones it implements with B, which would add zip(strict=) on 54 calls.
+# name. Ruff turns on the ones it implements with B.
 ignore = ["B9"]
 
 [tool.ruff.lint.mccabe]

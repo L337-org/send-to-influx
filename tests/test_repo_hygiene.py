@@ -483,8 +483,7 @@ def test_the_docstring_exemption_matches_the_decorators_in_use():
     # Ruff matches a decorator by the qualified name it resolves to, so this resolves each one
     # the same way: the bare name at the call site, looked up in the module's own imports.
     found = {}
-    # Every module, not a list of the ones that register tools: a list of five left out
-    # mcp_controls.py and its nine tools when it arrived.
+    # Every module, not a list of the ones that register tools: a list misses the next one.
     for path in sorted((REPO_ROOT / "toinflux").glob("*.py")):
         module = path.name
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -622,13 +621,21 @@ def test_every_security_marker_says_why():
     The MCP server may face the internet, so a security finding is fixed or explained, never
     just silenced. A bare `# noqa: S608` tells the next reader nothing about whether anyone
     looked, which is the question the rule exists to make someone answer.
+
+    A blanket `noqa`, on a line or file-wide, is refused by ruff itself (PGH004). What is left
+    for this test is a coded marker with no reason, and a file-wide one naming an S rule, which
+    has no line to give a reason on.
     """
     # Not after a backtick: prose quoting a marker, as this docstring does, is not one.
     marker = re.compile(r"(?<!`)#\s*noqa:\s*([A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)(.*)$")
+    file_wide = re.compile(r"(?<!`)#\s*(?:ruff|flake8)\s*:\s*noqa\s*:([^#]*)")
     bare = []
     checked = 0
     for path in _every_python_file():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            wide = file_wide.search(line)
+            if wide and any(code.strip().startswith("S") for code in wide.group(1).split(",")):
+                bare.append(f"{path.relative_to(REPO_ROOT)}:{number}: {line.strip()} (file-wide)")
             match = marker.search(line)
             if not match or not any(code.strip().startswith("S") for code in match.group(1).split(",")):
                 continue
@@ -640,11 +647,12 @@ def test_every_security_marker_says_why():
 
 
 def test_pydoclint_runs_over_every_python_file_outside_tests():
-    """Every CI step running pydoclint names paths that cover all the code but tests/.
+    """Every pydoclint command, in CI or in the docs, names paths that cover all the code but tests/.
 
     pydoclint is given paths rather than `.`, because tests/ is exempt and an --exclude regex is
     unanchored. A list of paths has holes by construction: a new top-level module or directory
-    would be outside it, and its docstrings unchecked while the job reports clean.
+    would be outside it, and its docstrings unchecked while the job reports clean. The docs
+    repeat the command for a developer to run, so their copies are held to the same paths.
     """
     import shlex
 
@@ -659,6 +667,12 @@ def test_pydoclint_runs_over_every_python_file_outside_tests():
             if command.startswith("pydoclint "):
                 runs.append((f"{path}:{name}", shlex.split(command)[1:]))
     assert runs, "no workflow step runs pydoclint, so its checks are not enforced"
+    for document in ("AGENTS.md", "CONTRIBUTING.md", ".github/PULL_REQUEST_TEMPLATE.md"):
+        commands = re.findall(
+            r"\.venv/bin/pydoclint((?: [\w./-]+)+)", (REPO_ROOT / document).read_text(encoding="utf-8")
+        )
+        assert commands, f"{document} no longer gives the pydoclint command, so it has left this check"
+        runs += [(document, command.split()) for command in commands]
     for where, targets in runs:
         missed = [str(path) for path in code if not any(path.is_relative_to(target) for target in targets)]
         assert not missed, f"{where} runs pydoclint over {targets}, which misses:\n  " + "\n  ".join(missed)

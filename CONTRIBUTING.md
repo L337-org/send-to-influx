@@ -301,8 +301,8 @@ CI (`.github/workflows/premerge.yaml`) runs on every push and pull request, and 
 merging:
 
 - `pytest` (with coverage), matrixed across Python 3.11-3.14.
-- `ruff check` and `ruff format --check` - max line length 120, max complexity 10, and
-  formatting.
+- `ruff check` and `ruff format --check` - the rules and limits in `pyproject.toml`'s
+  `[tool.ruff]`, and formatting.
 - `pydoclint` - docstrings agree with their signatures.
 - `mypy` - permissive config (see `pyproject.toml`'s `[tool.mypy]`); doesn't require exhaustive
   type-hint coverage, but shouldn't introduce new errors.
