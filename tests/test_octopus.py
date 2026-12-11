@@ -896,6 +896,24 @@ PLANNED_ERROR = {
     "data": {"flexPlannedDispatches": None},
 }
 
+# The code, message and description as logged from a live answer on 10 December 2026; the rest
+# of its shape follows PLANNED_ERROR, the refusal recorded whole.
+COMPLETED_ERROR = {
+    "errors": [
+        {
+            "message": "Unable to fetch completed dispatches.",
+            "locations": [{"line": 1, "column": 19}],
+            "path": ["completedDispatches"],
+            "extensions": {
+                "errorType": "APPLICATION",
+                "errorCode": "KT-CT-4341",
+                "errorDescription": "Unable to fetch completed dispatches.",
+            },
+        }
+    ],
+    "data": {"completedDispatches": None},
+}
+
 
 def _kraken(planned, completed, token=None):
     """Return a stand-in for session.post answering by query, and its calls.
@@ -1150,6 +1168,37 @@ class TestAFailedPoll:
         _collect(handler, post)
         assert pauses == [5, 10, 20]
         assert sum("flexPlannedDispatches" in call["json"]["query"] for call in calls) == 4
+
+    def test_a_completed_refusal_is_retried_and_keeps_the_token(self, sample_settings, pauses):
+        handler = _dispatch_handler(sample_settings)
+        post, calls = _kraken([_planned()], [COMPLETED_ERROR, COMPLETED_ERROR, _completed()])
+        _collect(handler, post)
+        assert pauses == [5, 10]
+        assert sum("obtainKrakenToken" in call["json"]["query"] for call in calls) == 1
+
+    def test_a_refusal_mixed_with_another_error_is_not_octopus_s_own(self, sample_settings, pauses):
+        handler = _dispatch_handler(sample_settings)
+        refused = {"message": "Invalid data.", "extensions": {"errorCode": "KT-CT-1139"}}
+        mixed = {"errors": PLANNED_ERROR["errors"] + [refused], "data": {"flexPlannedDispatches": None}}
+        post, calls = _kraken([mixed, mixed], [_completed()])
+        _collect(handler, post)
+        assert pauses == [5], "retried once, as any other failure"
+        # A token for each plan attempt, both dropped, and a third for the completed dispatches.
+        assert sum("obtainKrakenToken" in call["json"]["query"] for call in calls) == 3, "and the token dropped"
+
+    def test_each_attempt_writes_the_plan_from_its_own_time(self, sample_settings, monkeypatch):
+        handler = _dispatch_handler(sample_settings)
+        post, _ = _kraken([PLANNED_ERROR, _planned()], [_completed()])
+        boundary = NIGHT // 1800 * 1800 + 1800
+        clock = [boundary - 10]
+        # The retry's pause carries the clock over the half-hour boundary.
+        monkeypatch.setattr("toinflux.octopus._pause", lambda seconds: clock.__setitem__(0, boundary + 25))
+        with (
+            patch.object(handler.session, "post", post),
+            patch("toinflux.octopus.time.time", side_effect=lambda: clock[0]),
+        ):
+            points = handler.get_side_points()
+        assert min(_current(points)) == boundary
 
     def test_a_timeout_is_retried_only_once(self, sample_settings, caplog, pauses):
         import logging

@@ -74,7 +74,8 @@ DISPATCH_RETRY_SECONDS = (5, 10, 20)
 
 #: How many of those pauses a read that failed any other way gets: a timeout or an unreachable
 #: API costs a whole timeout per attempt and is seldom over within seconds, and the next
-#: collection retries it anyway.
+#: collection retries it anyway. An answer that cannot be used is retried too, deliberately: it
+#: cannot be told apart from one cut short in transit, and a second request costs little.
 DISPATCH_OTHER_RETRIES = 1
 
 #: The GraphQL error codes Octopus answers when it could not fetch dispatches, as recorded from its
@@ -84,8 +85,8 @@ _UNFETCHABLE_CODES = frozenset({"KT-CT-4340", "KT-CT-4341"})
 #: Each worker's record of the problems it is reporting, kept beside the class rather than on a
 #: handler: a worker builds a new handler after every failed collection, and a record on the
 #: handler forgot what had been said, so an outage reset "said once a day" to "said again now".
-_TARIFF_PROBLEMS = {}
-_DISPATCH_PROBLEMS = {}
+_TARIFF_PROBLEMS: dict[tuple, RepeatingProblem] = {}
+_DISPATCH_PROBLEMS: dict[tuple, RepeatingProblem] = {}
 
 PLANNED_HEADER = "octopus_planned_dispatches,source=octopus_energy "
 REVISIONS_MEASUREMENT = "octopus_planned_dispatch_revisions"
@@ -730,7 +731,6 @@ class Octopus(DataHandler):
         """
         if not self.side_measurements_for(self.source_settings):
             return []
-        now = time.time()
         points = []
         try:
             account = self._dispatch_account()
@@ -747,7 +747,7 @@ class Octopus(DataHandler):
             ("completed", "the completed dispatches", self._completed_points),
         ):
             try:
-                points += self._read_with_retries(fetch, account, now, what)
+                points += self._read_with_retries(fetch, account, what)
             except SourceConnectionError as e:
                 # Tolerated by design - see the docstring - so it is logged rather than raised.
                 self._dispatch_problems.report(
@@ -764,7 +764,7 @@ class Octopus(DataHandler):
                 self._dispatch_problems.cleared(key, "Collecting %s for '%s' again", what, self.worker_label)
         return points
 
-    def _read_with_retries(self, fetch, account, now, what):
+    def _read_with_retries(self, fetch, account, what):
         """Read one part of the dispatches, retrying after a growing pause if it fails.
 
         A refusal as unable to fetch is retried after each of ``DISPATCH_RETRY_SECONDS``; any
@@ -773,7 +773,6 @@ class Octopus(DataHandler):
         Args:
             fetch (callable): :meth:`_plan_points` or :meth:`_completed_points`
             account (str): the account number
-            now (float): unix seconds, the same for every attempt
             what (str): the part, for the log line
 
         Returns:
@@ -785,7 +784,10 @@ class Octopus(DataHandler):
         attempt = 0
         while True:
             try:
-                return fetch(account, now)
+                # The time of this attempt, not of the first: the plan is written from the
+                # half-hour holding it, and a retry past a half-hour boundary would otherwise
+                # rewrite the half-hour just ended from an answer that no longer plans it.
+                return fetch(account, time.time())
             except SourceConnectionError as e:
                 pauses = DISPATCH_RETRY_SECONDS
                 if not isinstance(e, _Unfetchable):
