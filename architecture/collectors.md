@@ -299,12 +299,12 @@ the token.
   account lookup of their own: an account whose tariff cannot be settled would otherwise repeat the
   lookup on every request.
 - **A failed dispatch read is retried within the cycle.** A refusal as unable to fetch
-  (`_Unfetchable`) is retried after each of `DISPATCH_RETRY_SECONDS`: Octopus refuses
-  plan reads often and briefly and answers at once, so the retries write the plan on time. Any
-  other failure gets `DISPATCH_OTHER_RETRIES`: a timeout costs a whole timeout per attempt,
-  and the next collection retries it anyway; an unusable answer is retried the same way. Each
-  attempt reads the clock afresh, since the plan is written from the half-hour holding it. Only the last failure is said, at WARNING, with the
-  number of attempts; the earlier ones are DEBUG.
+  (`_Unfetchable`) is retried after each of `DISPATCH_RETRY_SECONDS`: Octopus refuses plan reads
+  often and briefly and answers at once, so the retries write the plan on time. Any other failure
+  gets `DISPATCH_OTHER_RETRIES`: a timeout costs a whole timeout per attempt, and the next
+  collection retries it anyway; an unusable answer is retried the same way. Each attempt reads the
+  clock afresh, since the plan is written from the half-hour holding it. Only the last failure is
+  said, at WARNING, with the number of attempts; the earlier ones are DEBUG.
 - **A worker's problem records outlive its handler** (`_TARIFF_PROBLEMS`, `_DISPATCH_PROBLEMS`,
   keyed by `worker_key`): the worker builds a new handler after every failed collection, and a
   record on the handler forgot what had been said, so an outage made a daily warning new again.
