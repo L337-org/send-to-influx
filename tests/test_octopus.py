@@ -216,7 +216,7 @@ class TestOctopus:
                 assert auth_used == ("test_api_key", "")
 
 
-# Recorded from the live API on 2 December 2026, region C. Agile
+# Recorded from the live API, region C. Agile
 # (AGILE-24-10-01/E-1R-AGILE-24-10-01-C, period 21:00Z-23:00Z): half-hour periods, newest first.
 AGILE_RATES = {
     "count": 4,
@@ -474,7 +474,7 @@ class TestRatesAhead:
             _fetch(handler)
 
     def test_a_tariff_that_publishes_nothing_is_said_and_nothing_is_written(self, sample_settings):
-        """Recorded on 2 December 2026 for IOG-SMB-VAR-24-10-29 region L: no public rates at all.
+        """Recorded for IOG-SMB-VAR-24-10-29 region L: no public rates at all.
         Nothing is invented in their place."""
         empty = {"count": 0, "next": None, "previous": None, "results": []}
         with pytest.raises(NotPublishedError, match="Octopus publishes no unit rates ahead for tariff"):
@@ -515,8 +515,8 @@ class TestRatesAhead:
         assert Octopus.forecast_lead_hours_for({"forecast_hours": [3]}) == []
 
 
-# The account's answers, recorded from the GraphQL API on 2 December 2026 with the account
-# number, MPAN and token replaced. The error is the real answer to a wrong key.
+# The account's answers, recorded from the GraphQL API with the account number, MPAN and token
+# replaced. The error is the real answer to a wrong key.
 TOKEN = {"data": {"obtainKrakenToken": {"token": "eyJ-recorded-token-replaced"}}}
 VIEWER = {"data": {"viewer": {"accounts": [{"number": "A-00000000"}]}}}
 WRONG_KEY = {
@@ -724,7 +724,7 @@ class TestTariffDiscovery:
 
 
 def test_a_tariff_with_no_current_rate_is_warned_about_once(sample_settings, caplog):
-    """Recorded on 2 December 2026: IOG-SMB-VAR-24-10-29 region L publishes no rates at all."""
+    """Recorded: IOG-SMB-VAR-24-10-29 region L publishes no rates at all."""
     import logging
 
     handler = _handler(sample_settings)
@@ -856,8 +856,8 @@ def test_a_failed_rate_request_costs_the_rate_not_the_consumption(sample_setting
 # replaced. Every energy arrived as a string, the GraphQL Decimal's serialisation, and negative:
 # import, on the plan as on the completed dispatches. A plan's dispatch started on a half-hour,
 # and one longer than a half-hour carried -3.889 kWh per half-hour (-15.556 over two hours).
-# The shapes agree with the schema's introspection on 2 December 2026. The errors are the
-# recorded answers, which every one cleared by the next poll.
+# The shapes agree with the schema's introspection. The errors are the recorded answers, which
+# every one cleared by the next poll.
 DEVICE = "00000000-0000-4000-8000-000000000001"
 DEVICES = {"data": {"devices": [{"id": DEVICE}]}}
 NIGHT = int(datetime(2026, 11, 27, 22, 10, tzinfo=timezone.utc).timestamp())
@@ -896,8 +896,8 @@ PLANNED_ERROR = {
     "data": {"flexPlannedDispatches": None},
 }
 
-# The code, message and description as logged from a live answer on 10 December 2026; the rest
-# of its shape follows PLANNED_ERROR, the refusal recorded whole.
+# The code, message and description as logged from a live answer; the rest of its shape follows
+# PLANNED_ERROR, the refusal recorded whole.
 COMPLETED_ERROR = {
     "errors": [
         {
