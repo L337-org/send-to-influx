@@ -288,7 +288,9 @@ source's, and MCP, validation and the control reads follow from the declaration.
 Octopus's `charging_slots` collects three, through the GraphQL API with the token the tariff lookup
 uses, cached (`_kraken_token()`: until the payload's `exp` less `TOKEN_MARGIN_SECONDS`, or
 `TOKEN_FALLBACK_SECONDS` where it carries none, since the schema calls the payload only the JWT's
-body) and dropped after any failed request made with it.
+body) and dropped after any failed request made with it, except one Octopus refuses only with
+`KT-CT-4340` or `KT-CT-4341` ("unable to fetch" dispatches), a failure of its own rather than of
+the token.
 
 - **The account** is the one holding the MPAN's agreement, or the only one the key sees, found by
   `_discover_tariff()` and kept apart from the tariff, so a tariff that cannot be settled does not
@@ -296,6 +298,15 @@ body) and dropped after any failed request made with it.
   found it is kept**, and refreshed only by the tariff's own lookup, so the dispatches never add an
   account lookup of their own: an account whose tariff cannot be settled would otherwise repeat the
   lookup on every request.
+- **A failed dispatch read is retried within the cycle.** A refusal as unable to fetch
+  (`_Unfetchable`) is retried after each of `DISPATCH_RETRY_SECONDS` (5, 10, 20): Octopus refuses
+  plan reads often and briefly and answers at once, so the retries write the plan on time. Any
+  other failure gets `DISPATCH_OTHER_RETRIES` (one): a timeout costs a whole timeout per attempt,
+  and the next collection retries it anyway. Only the last failure is said, at WARNING, with the
+  number of attempts; the earlier ones are DEBUG.
+- **A worker's problem records outlive its handler** (`_TARIFF_PROBLEMS`, `_DISPATCH_PROBLEMS`,
+  keyed by `worker_key`): the worker builds a new handler after every failed collection, and a
+  record on the handler forgot what had been said, so an outage made a daily warning new again.
 - **The plan and the completed dispatches fail separately** (`_dispatch_problems`), each once per
   outage, because a completed dispatch leaves the API about 12 hours after it ends and a failing
   plan must not lose it. Octopus fails plan requests often and transiently. **Every device's plan is read

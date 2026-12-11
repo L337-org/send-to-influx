@@ -67,6 +67,26 @@ TOKEN_FALLBACK_SECONDS = 30 * 60
 #: about to expire in flight.
 TOKEN_MARGIN_SECONDS = 300
 
+#: Seconds to wait before each retry of a dispatch read Octopus refused as unable to fetch
+#: (KT-CT-4340, KT-CT-4341). It refuses plan reads often and briefly, and answers a refusal at
+#: once, so retrying with a growing pause writes the plan on time instead of a collection later.
+DISPATCH_RETRY_SECONDS = (5, 10, 20)
+
+#: How many of those pauses a read that failed any other way gets: a timeout or an unreachable
+#: API costs a whole timeout per attempt and is seldom over within seconds, and the next
+#: collection retries it anyway.
+DISPATCH_OTHER_RETRIES = 1
+
+#: The GraphQL error codes Octopus answers when it could not fetch dispatches, as recorded from its
+#: answers: a failure of its own, not of the token, so a token refused only with these is kept.
+_UNFETCHABLE_CODES = frozenset({"KT-CT-4340", "KT-CT-4341"})
+
+#: Each worker's record of the problems it is reporting, kept beside the class rather than on a
+#: handler: a worker builds a new handler after every failed collection, and a record on the
+#: handler forgot what had been said, so an outage reset "said once a day" to "said again now".
+_TARIFF_PROBLEMS = {}
+_DISPATCH_PROBLEMS = {}
+
 PLANNED_HEADER = "octopus_planned_dispatches,source=octopus_energy "
 REVISIONS_MEASUREMENT = "octopus_planned_dispatch_revisions"
 COMPLETED_HEADER = "octopus_completed_dispatches,source=octopus_energy "
@@ -258,11 +278,11 @@ class Octopus(DataHandler):
         self._tariff = None
         self._tariff_origin = None
         self._tariff_found_at = None
-        self._tariff_problems = RepeatingProblem()
+        self._tariff_problems = _TARIFF_PROBLEMS.setdefault(self.worker_key, RepeatingProblem())
         self._token = None
         self._token_until = 0.0
         self._account = None
-        self._dispatch_problems = RepeatingProblem()
+        self._dispatch_problems = _DISPATCH_PROBLEMS.setdefault(self.worker_key, RepeatingProblem())
         # Each device's plan as last written, so an unchanged plan is not written again; and
         # how far ahead the current plan was last written, so a revision that ends sooner
         # overwrites the half-hours the previous one planned past its end.
@@ -449,10 +469,11 @@ class Octopus(DataHandler):
         errors = answer.get("errors") if isinstance(answer, dict) else None
         data = answer.get("data") if isinstance(answer, dict) else None
         if errors or not isinstance(data, dict):
-            if token is not None:
+            if token is not None and not _unfetchable(errors):
                 self._token = None
             described = [_graphql_error(error) for error in errors] if isinstance(errors, list) else errors
-            raise SourceConnectionError(f"{doing} failed: Octopus answered {render_external(described or answer)}")
+            failure = _Unfetchable if _unfetchable(errors) else SourceConnectionError
+            raise failure(f"{doing} failed: Octopus answered {render_external(described or answer)}")
         return data
 
     def _get(self, path, authenticated=True):
@@ -697,7 +718,8 @@ class Octopus(DataHandler):
 
         Read through the account's GraphQL API with the token the tariff lookup uses, from the
         account the lookup found. The plan and the completed dispatches are separate requests
-        and fail separately: each failure, including Octopus's frequent transient errors, is
+        and fail separately. Each is retried after a growing pause if it fails, which recovers
+        Octopus's frequent brief refusals within the cycle; a part whose retries all fail is
         logged once per outage at WARNING and costs only its own points, so the completed
         dispatches, which leave the API about 12 hours after they end, are not lost to a
         failing plan. Knows nothing of any tariff's rules: what Octopus gives is stored.
@@ -725,7 +747,7 @@ class Octopus(DataHandler):
             ("completed", "the completed dispatches", self._completed_points),
         ):
             try:
-                points += fetch(account, now)
+                points += self._read_with_retries(fetch, account, now, what)
             except SourceConnectionError as e:
                 # Tolerated by design - see the docstring - so it is logged rather than raised.
                 self._dispatch_problems.report(
@@ -741,6 +763,46 @@ class Octopus(DataHandler):
             else:
                 self._dispatch_problems.cleared(key, "Collecting %s for '%s' again", what, self.worker_label)
         return points
+
+    def _read_with_retries(self, fetch, account, now, what):
+        """Read one part of the dispatches, retrying after a growing pause if it fails.
+
+        A refusal as unable to fetch is retried after each of ``DISPATCH_RETRY_SECONDS``; any
+        other failure only after the first ``DISPATCH_OTHER_RETRIES`` of them.
+
+        Args:
+            fetch (callable): :meth:`_plan_points` or :meth:`_completed_points`
+            account (str): the account number
+            now (float): unix seconds, the same for every attempt
+            what (str): the part, for the log line
+
+        Returns:
+            list: the part's ``(header, timestamp, fields)`` triples
+
+        Raises:
+            SourceConnectionError: the last attempt failed too, naming how many were made
+        """
+        attempt = 0
+        while True:
+            try:
+                return fetch(account, now)
+            except SourceConnectionError as e:
+                pauses = DISPATCH_RETRY_SECONDS
+                if not isinstance(e, _Unfetchable):
+                    pauses = pauses[:DISPATCH_OTHER_RETRIES]
+                if attempt >= len(pauses):
+                    raise SourceConnectionError(f"{render_external(e)} ({attempt + 1} attempt(s))") from e
+                # At DEBUG: a failure a retry recovers is Octopus's routine, and the one that
+                # matters, the last, is said by the caller.
+                logging.debug(
+                    "Could not collect %s for '%s', trying again in %s seconds: %r",
+                    what,
+                    self.worker_label,
+                    pauses[attempt],
+                    e,
+                )
+                _pause(pauses[attempt])
+                attempt += 1
 
     def _dispatch_account(self):
         """Return the account the dispatches are read from.
@@ -1085,6 +1147,37 @@ def _covers(agreement, now):
             f"{render_external([agreement.get('validFrom'), agreement.get('validTo')])}"
         ) from e
     return (begins is None or begins <= now) and (ends is None or now < ends)
+
+
+class _Unfetchable(SourceConnectionError):
+    """Octopus answered that it could not fetch the dispatches: its own brief fault, retried."""
+
+
+def _pause(seconds) -> None:
+    """Wait before a retry. Its own function so a test can skip the wait without patching ``time``.
+
+    Args:
+        seconds (float): how long
+    """
+    time.sleep(seconds)
+
+
+def _unfetchable(errors):
+    """Whether every GraphQL error says only that Octopus could not fetch dispatches.
+
+    Args:
+        errors (object): the answer's ``errors``
+
+    Returns:
+        bool: True when there is at least one error and each carries an unfetchable code
+    """
+    if not isinstance(errors, list) or not errors:
+        return False
+    for error in errors:
+        extensions = error.get("extensions") if isinstance(error, dict) else None
+        if not isinstance(extensions, dict) or extensions.get("errorCode") not in _UNFETCHABLE_CODES:
+            return False
+    return True
 
 
 def _graphql_error(error):
