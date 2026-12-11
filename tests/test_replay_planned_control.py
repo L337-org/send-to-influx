@@ -365,6 +365,13 @@ def test_a_measurement_is_quoted_as_an_identifier():
     assert query.startswith('SELECT * FROM "we\\"ird" WHERE ')
 
 
+def test_a_query_refuses_a_url_that_is_not_http_whoever_calls_it():
+    with patch.object(replay.urllib.request, "urlopen") as opened, pytest.raises(SystemExit) as refused:
+        replay._query("file:///etc/passwd", "db", "user:secret", "SELECT 1", "a test")
+    assert str(refused.value) == "querying 'file:///etc/passwd' database 'db' for a test: the URL is not http or https"
+    opened.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "where, said",
     [

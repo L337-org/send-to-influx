@@ -571,12 +571,16 @@ def _query(server, database, credential, query, what):
     Returns:
         dict: the parsed answer
     """
-    url = server.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": database, "q": query, "epoch": "s"})
-    request = urllib.request.Request(url)  # noqa: S310 - scheme checked by fetch()
-    request.add_header("Authorization", "Basic " + base64.b64encode(credential.encode()).decode())
     attempt = f"querying {server!r} database {database!r} for {what}"
+    # fetch() refuses this first, with the setting to correct; checked here as well so that
+    # urlopen never sees a file: URL whichever caller reached it.
+    if urllib.parse.urlsplit(server).scheme not in ("http", "https"):
+        sys.exit(f"{attempt}: the URL is not http or https")
+    url = server.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": database, "q": query, "epoch": "s"})
+    request = urllib.request.Request(url)  # noqa: S310 - scheme checked above
+    request.add_header("Authorization", "Basic " + base64.b64encode(credential.encode()).decode())
     try:
-        with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:  # noqa: S310 - scheme checked by fetch()
+        with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:  # noqa: S310 - scheme checked above
             raw = response.read(MAX_ANSWER_BYTES + 1)
     except OSError as exc:
         sys.exit(f"{attempt} failed: {exc}")
