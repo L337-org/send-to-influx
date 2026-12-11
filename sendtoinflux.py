@@ -942,7 +942,7 @@ def _start_control_supervisor(settings, args):
         stored = list_controls(args.settings)
         if stored:
             logging.warning(
-                "%s control document(s) are stored in %s but controls.enabled is not true, so " "none will run: %s",
+                "%s control document(s) are stored in %s but controls.enabled is not true, so none will run: %s",
                 len(stored),
                 control_dir(args.settings),
                 render_values(stored),

@@ -169,11 +169,11 @@ def _assert_healthy(seed, died, alive, caplog, submitted, influx, drain_from) ->
     assert not bugs, f"seed {seed}: {bugs[0]}"
     missing = set(submitted) - influx.data
     assert not missing, f"seed {seed}: {len(missing)} of {len(submitted)} data points never arrived"
-    assert (
-        not influx.stale
-    ), f"seed {seed}: {len(influx.stale)} heartbeat(s) posted late, the worst {max(influx.stale):.1f}s"
+    assert not influx.stale, (
+        f"seed {seed}: {len(influx.stale)} heartbeat(s) posted late, the worst {max(influx.stale):.1f}s"
+    )
     drain = influx.posts[drain_from:]
     if drain:
-        assert (
-            sum(drain) / len(drain) >= 10
-        ), f"seed {seed}: the drain averaged {sum(drain) / len(drain):.1f} points a post"
+        assert sum(drain) / len(drain) >= 10, (
+            f"seed {seed}: the drain averaged {sum(drain) / len(drain):.1f} points a post"
+        )

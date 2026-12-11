@@ -207,8 +207,7 @@ def _wait_for(supervisor, kind, name=None, seconds=30):
         for child in supervisor.children.values()
     )
     raise AssertionError(
-        f"no {kind!r} event for {name or 'any control'} within {seconds}s. "
-        f"Saw: {seen or 'nothing'}. Children: {state}"
+        f"no {kind!r} event for {name or 'any control'} within {seconds}s. Saw: {seen or 'nothing'}. Children: {state}"
     )
 
 
@@ -504,9 +503,9 @@ class TestADocumentThatChanged:
         assert supervisor.children["conservatory"].process.pid == running
         assert "not valid YAML" in event.detail
         assert "still running the document it started with" in caplog.text
-        assert not [
-            r for r in caplog.records if r.levelno >= logging.ERROR
-        ], "a control that kept working is not an error"
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR], (
+            "a control that kept working is not an error"
+        )
         _wait_for(supervisor, "beat", "conservatory")
 
     def test_a_reload_that_fails_for_a_control_that_never_started_is_an_error(self, state_directory, caplog):

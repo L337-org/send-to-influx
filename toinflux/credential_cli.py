@@ -564,8 +564,7 @@ def _append_field_to_section(settings_path, text, section_node, field, new_value
     indent = " " * first_key.start_mark.column
     if indent == "":
         raise CredentialCliError(
-            f"{settings_path}: cannot add {field} automatically - the section looks flow-style; "
-            "edit it by hand instead"
+            f"{settings_path}: cannot add {field} automatically - the section looks flow-style; edit it by hand instead"
         )
     insert_at = _last_scalar_line(section_node) + 1
     # Double-quoted, exactly as the replace path writes a value: _yaml_double_quoted_escape

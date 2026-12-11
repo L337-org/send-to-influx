@@ -985,8 +985,7 @@ class Lookahead:
         states = commands_for(self.gate.closing_state(), self.devices)
         if states is None:
             raise PlanningError(
-                "the devices are left unchanged while the control may not act, so a plan cannot say what they "
-                "do then"
+                "the devices are left unchanged while the control may not act, so a plan cannot say what they do then"
             )
         return self._option(None, states)
 

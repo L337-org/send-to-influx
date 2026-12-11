@@ -178,7 +178,7 @@ class OAuthStateStore:
                 os.chmod(self.state_path, 0o600)
             except OSError as exc:
                 logging.warning(
-                    "MCP OAuth state file %r is group/other accessible and could not be " "tightened to 0600: %r",
+                    "MCP OAuth state file %r is group/other accessible and could not be tightened to 0600: %r",
                     self.state_path,
                     exc,
                 )

@@ -149,7 +149,7 @@ class StubBridge(StubEndpoint):
                     "error": {
                         "type": 3,
                         "address": f"/lights/{light_id}",
-                        "description": "resource, /lights/" f"{light_id}, not available",
+                        "description": f"resource, /lights/{light_id}, not available",
                     }
                 }
             ]
@@ -159,7 +159,7 @@ class StubBridge(StubEndpoint):
                     "error": {
                         "type": 2,
                         "address": f"/lights/{light_id}/state",
-                        "description": "body contains " "invalid json",
+                        "description": "body contains invalid json",
                     }
                 }
             ]

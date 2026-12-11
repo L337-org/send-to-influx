@@ -142,14 +142,14 @@ def build_write_request(source_settings, influx_settings):
     timeout = influx_settings.get("timeout", 5)
     if influx_settings.get("token"):
         url = (
-            f'{influx_settings["url"]}/api/v2/write'
-            f'?org={influx_settings["org"]}'
-            f'&bucket={source_settings.get("bucket", source_settings.get("db"))}'
+            f"{influx_settings['url']}/api/v2/write"
+            f"?org={influx_settings['org']}"
+            f"&bucket={source_settings.get('bucket', source_settings.get('db'))}"
             f"&precision=s"
         )
-        kwargs = {"headers": {"Authorization": f'Token {influx_settings["token"]}'}}
+        kwargs = {"headers": {"Authorization": f"Token {influx_settings['token']}"}}
     else:
-        url = f'{influx_settings["url"]}/write?db={source_settings["db"]}&precision=s'
+        url = f"{influx_settings['url']}/write?db={source_settings['db']}&precision=s"
         kwargs = {"auth": (influx_settings["user"], influx_settings["password"])}
     kwargs["verify"] = not influx_settings.get("insecure", False)
     kwargs["timeout"] = timeout

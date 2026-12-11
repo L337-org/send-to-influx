@@ -2226,9 +2226,9 @@ class TestTheControlSubsystemOptIn:
         with caplog.at_level(logging.INFO), self._supervising({"controls": {"enabled": True}}):
             assert "none are stored yet" in caplog.text
             assert "controls" in caplog.text, "the line should say where they go"
-            assert not [
-                r for r in caplog.records if r.levelno >= logging.WARNING
-            ], "an empty control store is not a fault, so it must not be logged as one"
+            assert not [r for r in caplog.records if r.levelno >= logging.WARNING], (
+                "an empty control store is not a fault, so it must not be logged as one"
+            )
 
     def test_startup_says_once_that_nothing_is_recorded(self, caplog):
         """The call site of `log_record_destination`, which was tested only as a function: an

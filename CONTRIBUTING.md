@@ -95,6 +95,7 @@ minimal example, from `tests/test_octopus.py`:
 from unittest.mock import patch
 from toinflux.octopus import Octopus
 
+
 def test_get_data_sets_timestamp_from_interval_start(sample_settings):
     with patch("toinflux.influx.load_settings") as mock_load_settings:
         mock_load_settings.return_value = sample_settings

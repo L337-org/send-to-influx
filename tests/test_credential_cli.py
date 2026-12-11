@@ -343,7 +343,7 @@ class TestRewriteSettingsField:
         return str(path)
 
     def test_replaces_value_preserving_comments(self, tmp_path):
-        content = "# a comment\n" "influx:\n" "  # the token\n" '  token: "old_value"\n' '  org: "myorg"\n'
+        content = '# a comment\ninflux:\n  # the token\n  token: "old_value"\n  org: "myorg"\n'
         path = self._write(tmp_path, content)
         _rewrite_settings_field(path, "influx", "token", "new_value")
         result = open(path, encoding="utf8").read()
@@ -570,8 +570,7 @@ class TestCmdSet:
         """
         settings_path = tmp_path / "settings.yaml"
         settings_path.write_text(
-            'hue:\n  # a comment that must survive\n  host: "a.example.com"\n  user: "t1"\n'
-            '  host2: "b.example.com"\n'
+            'hue:\n  # a comment that must survive\n  host: "a.example.com"\n  user: "t1"\n  host2: "b.example.com"\n'
         )
         credstore = tmp_path / "credstore"
         monkeypatch.setattr(credential_cli, "CREDSTORE_DIR", str(credstore))
@@ -1200,7 +1199,7 @@ class TestEnsureInfluxStorage:
     def test_v2_lists_before_creating_and_skips_if_present(self, tmp_path, monkeypatch):
         settings_path = tmp_path / "settings.yaml"
         settings_path.write_text(
-            "influx:\n" f'  url: "http://localhost:8086"\n  org: "myorg"\n  token: "{sentinel_for("influx-token")}"\n'
+            f'influx:\n  url: "http://localhost:8086"\n  org: "myorg"\n  token: "{sentinel_for("influx-token")}"\n'
         )
         credstore = tmp_path / "credstore"
         credstore.mkdir()

@@ -395,7 +395,7 @@ def test_every_module_carries_the_licence_header():
     # which is the failure VE.2.4 names. The floor is well below the current count so an
     # ordinary addition or removal does not trip it, but a broken discovery does.
     assert len(modules) >= 20, (
-        f"only found {len(modules)} module(s) to check, so discovery is broken rather than " f"the tree being clean"
+        f"only found {len(modules)} module(s) to check, so discovery is broken rather than the tree being clean"
     )
 
     missing = []
@@ -522,6 +522,7 @@ def test_the_docstring_exemption_matches_the_decorators_in_use():
     unused = sorted(set(exempt) - set(found.values()))
     assert not unused, f"ignore-decorators names {unused!r}, which no tool registration uses"
 
+
 def test_every_tool_with_signature_hints_is_exempted_from_doc108():
     """Each @register_tool function carries `# noqa: DOC108` exactly when it needs one.
 
@@ -612,10 +613,9 @@ def test_no_docstring_uses_the_reStructuredText_field_syntax():
                 name = getattr(node, "name", "<module>")
                 found.append(f"{path.relative_to(REPO_ROOT)}:{getattr(node, 'lineno', 0)} {name}")
 
-    assert (
-        not found
-    ), "these docstrings still use reST field lists; the project convention is Google sections:\n  " + "\n  ".join(
-        found
+    assert not found, (
+        "these docstrings still use reST field lists; the project convention is Google sections:\n  "
+        + "\n  ".join(found)
     )
 
 
@@ -707,10 +707,9 @@ def test_no_docstring_repeats_a_section_header():
                     name = getattr(node, "name", "<module>")
                     duplicated.append(f"{path.name}:{getattr(node, 'lineno', 0)} {name}: {count}x '{section}:'")
 
-    assert (
-        not duplicated
-    ), "these docstrings repeat a section header, so everything after the first is ignored:\n  " + "\n  ".join(
-        duplicated
+    assert not duplicated, (
+        "these docstrings repeat a section header, so everything after the first is ignored:\n  "
+        + "\n  ".join(duplicated)
     )
 
 
@@ -1238,7 +1237,7 @@ def test_the_renderer_the_guard_points_at_actually_exists():
 
     renderer = getattr(toinflux.general, VALUE_RENDERER, None)
     assert callable(renderer), (
-        f"the guard's message tells people to use {VALUE_RENDERER}(), but " f"{RENDERER_HOME} defines no such callable"
+        f"the guard's message tells people to use {VALUE_RENDERER}(), but {RENDERER_HOME} defines no such callable"
     )
 
 
@@ -2070,9 +2069,9 @@ def test_the_worked_examples_in_the_reference_survive_being_pasted():
     reference = (REPO_ROOT / "CONTROLS.md").read_text(encoding="utf-8")
     blocks = [block for block in re.findall(r"```yaml\n(.*?)```", reference, re.S) if "name:" in block]
     expected = {entry["document"]["name"]: entry["document"] for entry in CONTROL_EXAMPLES.values()}
-    assert len(blocks) == len(
-        expected
-    ), f"expected {len(expected)} worked control examples in CONTROLS.md, found {len(blocks)}"
+    assert len(blocks) == len(expected), (
+        f"expected {len(expected)} worked control examples in CONTROLS.md, found {len(blocks)}"
+    )
 
     for block in blocks:
         document = yaml.safe_load(block)

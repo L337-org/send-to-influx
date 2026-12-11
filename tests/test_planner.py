@@ -388,9 +388,9 @@ class TestOptionsThatDependOnTheReading:
     def respects(plan, reading):
         """Assert every planned option was open from the reading it was planned from."""
         for planned in plan.steps:
-            assert planned.step.allowed is None or planned.step.allowed(
-                reading, planned.option
-            ), f"{planned.option} planned from {reading} where it is not open"
+            assert planned.step.allowed is None or planned.step.allowed(reading, planned.option), (
+                f"{planned.option} planned from {reading} where it is not open"
+            )
             reading = planned.reading
 
     def test_a_floor_above_the_cut_out_is_missed_by_as_little_as_the_cut_out_allows(self):

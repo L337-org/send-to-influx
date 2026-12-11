@@ -1514,8 +1514,7 @@ def _check_one_stage(where, stage, device_names, driven, errors) -> None:
     missing = device_names - set(assignments)
     if missing:
         errors.append(
-            f"{where}.set: does not say what to do with {_render_names(missing)} - "
-            f"every stage must assign every device"
+            f"{where}.set: does not say what to do with {_render_names(missing)} - every stage must assign every device"
         )
     # **The state must be a real boolean, and this is the dangerous direction.** The loop
     # commands `on=bool(state)`, and every non-empty string is truthy - so a quoted

@@ -446,7 +446,7 @@ def parse_time_bound(value, *, now=None):
         parsed = datetime.datetime.fromisoformat(iso)
     except ValueError:
         raise ToolParamError(
-            f"invalid time value: {value!r} - use 'now', a relative offset like '-24h', " "or an ISO 8601 timestamp"
+            f"invalid time value: {value!r} - use 'now', a relative offset like '-24h', or an ISO 8601 timestamp"
         ) from None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=datetime.timezone.utc)
@@ -804,12 +804,12 @@ def _influx_buckets_request(influx_settings, bucket):
     if influx_settings.get("org"):
         params["org"] = influx_settings["org"]
     kwargs = {
-        "headers": {"Authorization": f'Token {influx_settings["token"]}'},
+        "headers": {"Authorization": f"Token {influx_settings['token']}"},
         "params": params,
         "verify": not influx_settings.get("insecure", False),
         "timeout": influx_settings.get("timeout", 5),
     }
-    return f'{influx_settings["url"]}/api/v2/buckets', kwargs
+    return f"{influx_settings['url']}/api/v2/buckets", kwargs
 
 
 def _v1_retention(session, influx_settings, db):
@@ -1184,7 +1184,7 @@ def _validate_instance(schema, instance) -> None:
         # something untrue about the very value being offered as an alternative.
         known = ", ".join(sorted(schema.instance_values)) or "(none configured or recorded yet)"
         raise ToolParamError(
-            f"unknown {schema.instance_tag} {instance!r} for source {schema.source!r}; " f"accepted values: {known}"
+            f"unknown {schema.instance_tag} {instance!r} for source {schema.source!r}; accepted values: {known}"
         )
 
 

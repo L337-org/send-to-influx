@@ -564,7 +564,7 @@ class TestRefusals:
             writer.submit("hue", None, f"hue x={value} 1700000000")
         post.answer = lambda body: 400 if "x=0" in body else True
         writer.run_until_idle()
-        accepted = [body for (_url, body), in zip(post.bodies) if "x=0" not in body]
+        accepted = [body for ((_url, body),) in zip(post.bodies) if "x=0" not in body]
         assert "hue x=1 1700000000" in accepted and "hue x=2 1700000000" in accepted
         writer.close(0)
 

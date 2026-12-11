@@ -1187,7 +1187,7 @@ def _influx_read_request(influx_settings, db, query):
     """
     timeout = influx_settings.get("timeout", 5)
     params = {"db": db, "q": query, "epoch": "s"}
-    url = f'{influx_settings["url"]}/query'
+    url = f"{influx_settings['url']}/query"
     if influx_settings.get("token"):
         # The v1-compatibility /query endpoint resolves the bucket via its DBRP
         # mapping (keyed by db) and the token is already org-scoped, so org isn't
@@ -1195,7 +1195,7 @@ def _influx_read_request(influx_settings, db, query):
         # and disambiguating a token with access to more than one org.
         if influx_settings.get("org"):
             params["org"] = influx_settings["org"]
-        kwargs = {"headers": {"Authorization": f'Token {influx_settings["token"]}'}, "params": params}
+        kwargs = {"headers": {"Authorization": f"Token {influx_settings['token']}"}, "params": params}
     else:
         kwargs = {"auth": (influx_settings["user"], influx_settings["password"]), "params": params}
     kwargs["verify"] = not influx_settings.get("insecure", False)

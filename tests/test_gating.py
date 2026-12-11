@@ -476,9 +476,9 @@ class TestTheStartupAssertion:
         with caplog.at_level(logging.INFO):
             DeviceGuard("conservatory", "leave_unchanged", ["far"], command).assert_starting_state()
         assert "leave_unchanged" in caplog.text and "conservatory" in caplog.text
-        assert not [
-            record for record in caplog.records if record.levelno >= logging.WARNING
-        ], "the configuration the operator chose is not a warning"
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING], (
+            "the configuration the operator chose is not a warning"
+        )
 
     def test_a_failure_reaches_the_caller_with_its_own_type(self):
         """A device that is missing and a bridge that is briefly unreachable want opposite

@@ -150,9 +150,9 @@ def test_door_state_change_is_written_immediately(streaming_nuki):
         deadline = time.monotonic() + WRITE_TIMEOUT
         while time.monotonic() < deadline and handler._device_names.get(DEVICE_ID) != "Integration Lock":
             time.sleep(0.05)
-        assert (
-            handler._device_names.get(DEVICE_ID) == "Integration Lock"
-        ), "handler did not receive the retained device name within the timeout"
+        assert handler._device_names.get(DEVICE_ID) == "Integration Lock", (
+            "handler did not receive the retained device name within the timeout"
+        )
         posts.clear()  # ignore anything redelivered during the initial subscribe
         # Retained, as real Nuki publishes its state topics - so this exercises the
         # retained delivery path, not just a transient live message.

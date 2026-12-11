@@ -1724,8 +1724,9 @@ class TestADocumentInThe70Layout:
         stored = _on_disk(state_directory)
         assert stored["controls"] == "inside"
         assert "input" not in stored["pid"]
-        assert "pid.input was not stored because controls is also set, and controls is the one in force" in (
-            result["warnings"]
+        assert (
+            "pid.input was not stored because controls is also set, and controls is the one in force"
+            in (result["warnings"])
         )
 
     def test_get_control_returns_it_as_stored_and_says_so(self, state_directory):

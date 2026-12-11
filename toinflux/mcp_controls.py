@@ -345,7 +345,7 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
     # heater on this second. WARNING is kept for a configuration that will not do what was
     # asked - `mcp_write.py` uses it for a source that is write-enabled with no tools wired.
     logging.info(
-        "MCP control-write tools enabled: a client may create, change and delete control " "loops (controls.mcp_write)"
+        "MCP control-write tools enabled: a client may create, change and delete control loops (controls.mcp_write)"
     )
 
     @register_tool(

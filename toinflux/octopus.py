@@ -553,9 +553,7 @@ class Octopus(DataHandler):
         # Get most recent electricity consumption reading
         mpan = self.source_settings["mpan"]
         serial = self.source_settings["meter_serial"]
-        result = self._get(
-            f"electricity-meter-points/{mpan}/meters/{serial}/consumption/" "?page_size=1&order_by=-period"
-        )
+        result = self._get(f"electricity-meter-points/{mpan}/meters/{serial}/consumption/?page_size=1&order_by=-period")
         if result.get("results"):
             reading = result["results"][0]
             self.data["consumption_kwh"] = reading["consumption"]
@@ -570,7 +568,7 @@ class Octopus(DataHandler):
         gas_meter_serial = self.source_settings.get("gas_meter_serial")
         if gas_mprn and gas_meter_serial:
             result = self._get(
-                f"gas-meter-points/{gas_mprn}/meters/{gas_meter_serial}/consumption/" "?page_size=1&order_by=-period"
+                f"gas-meter-points/{gas_mprn}/meters/{gas_meter_serial}/consumption/?page_size=1&order_by=-period"
             )
             if result.get("results"):
                 self.data["gas_consumption"] = result["results"][0]["consumption"]

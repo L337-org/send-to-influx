@@ -1040,9 +1040,9 @@ class TestThePlan:
         points = _collect(handler, post, NIGHT + 300)
         assert _current(points)[_at(23, 30)] == {"energy_added_kwh": 0.0, "dispatches": 0}
         revisions = _measurement(points, "octopus_planned_dispatch_revisions")
-        assert [fields for _, _, fields in revisions] == [
-            {"slots": 0, "issued_at": NIGHT + 300}
-        ], "an empty plan is a revision"
+        assert [fields for _, _, fields in revisions] == [{"slots": 0, "issued_at": NIGHT + 300}], (
+            "an empty plan is a revision"
+        )
 
     def test_a_plan_past_the_horizon_is_written_to_its_end_and_overwritten_there_later(self, sample_settings):
         handler = _dispatch_handler(sample_settings)
@@ -1095,9 +1095,9 @@ class TestCompletedDispatches:
         later = _measurement(_collect(handler, post, NIGHT + 7 * 3600), "octopus_completed_dispatches")
         header = "octopus_completed_dispatches,source=octopus_energy "
         assert first == [(header, _at(4, 30, day=28), {"duration_s": 1800, "delta_kwh": -0.26})]
-        assert later == [
-            (header, _at(4, 30, day=28), {"duration_s": 1800, "delta_kwh": -1.75})
-        ], "same point, so it replaces"
+        assert later == [(header, _at(4, 30, day=28), {"duration_s": 1800, "delta_kwh": -1.75})], (
+            "same point, so it replaces"
+        )
 
 
 class TestAFailedPoll:

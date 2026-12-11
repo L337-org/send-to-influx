@@ -1038,9 +1038,9 @@ class TestATransitionMinimumLongerThanTheWindow:
         for bad in (0, -60, "600", float("nan")):
             document = a_valid_control()
             document["output"]["min_transition_seconds"] = bad
-            assert any(
-                "min_transition_seconds" in error for error in validate_control("conservatory", document)
-            ), f"{bad!r} was accepted as a transition minimum"
+            assert any("min_transition_seconds" in error for error in validate_control("conservatory", document)), (
+                f"{bad!r} was accepted as a transition minimum"
+            )
 
 
 class TestAnInputInstanceThatIsNotAName:
