@@ -73,7 +73,7 @@ class _Proxy:
         proxy = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *args):  # noqa: D102 - the test's output is the assertions
+            def log_message(self, format, *args):  # noqa: D102 - the test's output is the assertions
                 pass
 
             def do_POST(self):  # noqa: D102 - part of the proxy

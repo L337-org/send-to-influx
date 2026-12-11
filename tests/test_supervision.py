@@ -1125,7 +1125,7 @@ class TestTheStatusSnapshot:
         supervisor.children["conservatory"].failures = 7
         assert status.failures == 0
         with pytest.raises(dataclasses.FrozenInstanceError):
-            status.failures = 1
+            status.failures = 1  # pyright: ignore[reportAttributeAccessIssue] - the refusal at run time is what this asserts
 
     def test_an_unusable_control_is_absent_because_it_is_not_supervised(self, state_directory):
         """It was skipped at construction, so the supervisor has nothing to say about it.

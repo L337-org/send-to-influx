@@ -13,6 +13,8 @@ import logging
 import os
 import re
 
+from toinflux.exceptions import InternalError
+
 # Maps a systemd-creds credential name to the (top-level key, field) it overlays
 # in the parsed settings dict. influx.user/influx.password are a paired v1 auth
 # credential but are two independent dict paths, so two independent entries.
@@ -107,6 +109,27 @@ def credential_field(name):
         return CREDENTIAL_FIELDS[name]
     suffix = _slot_suffix(name, _SLOT_CREDENTIAL_PREFIX)
     return (_SLOT_SECTION, f"{_SLOT_FIELD_STEM}{suffix}") if suffix else None
+
+
+def known_credential_field(name):
+    """Return the ``(section, field)`` a credential name overlays, for a name known to be one.
+
+    For a caller holding a name from the credential table or the slots, where
+    :func:`credential_field`'s None would be a fault rather than an answer.
+
+    Args:
+        name (str): credential name, e.g. "influx-token", "hue-user3"
+
+    Returns:
+        tuple: (section, field)
+
+    Raises:
+        InternalError: where the name is not a credential this tool manages
+    """
+    path = credential_field(name)
+    if path is None:
+        raise InternalError(f"looking up where credential {name!r} is kept: no credential is called that")
+    return path
 
 
 def is_credential_name(name):

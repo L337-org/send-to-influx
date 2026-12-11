@@ -6,6 +6,7 @@ __license__ = "MIT"
 
 import logging
 import time
+from typing import TypeGuard
 from toinflux.influx import InfluxWriteError, escape_key_or_tag_value
 from toinflux.mqtt import MqttDataHandler
 
@@ -78,7 +79,7 @@ DOORSENSOR_STATE_CODES = {
 }
 
 
-def _is_per_device(payload):
+def _is_per_device(payload) -> TypeGuard[dict]:
     """Whether a payload is this source's ``{device: {field: value}}`` shape.
 
     Decided by shape rather than by which argument was passed, because both are legitimate:

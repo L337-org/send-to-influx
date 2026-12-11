@@ -113,6 +113,7 @@ def _start_holder(state_dir, hold_seconds):
         text=True,
         env={**os.environ, "STATE_DIRECTORY": str(state_dir), "PYTHONPATH": ""},
     )
+    assert child.stdout is not None
     assert child.stdout.readline().strip() == "held"
     return child
 
@@ -675,7 +676,7 @@ def _recording_handler(seen=None):
     return get_class
 
 
-def _handler(live=True, timeout=5, data=None, fails=None, timestamp=None, instance_tag=None, covers_all=False):
+def _handler(live=True, timeout: float = 5, data=None, fails=None, timestamp=None, instance_tag=None, covers_all=False):
     """A stand-in source handler for the live-fetch path.
 
     Every attribute the code reads is set explicitly. A MagicMock invents truthy values for
@@ -1192,7 +1193,7 @@ def _toinflux_imports(text):
     """
     found = set()
     for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("toinflux."):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("toinflux."):
             found.add(node.module.split(".")[1])
         elif isinstance(node, ast.Import):
             found.update(alias.name.split(".")[1] for alias in node.names if alias.name.startswith("toinflux."))
@@ -1276,6 +1277,7 @@ def _handler_builds_outside_source_handler(text, module=None):
                 if _called(child.value.func) == "source_class":
                     scope.update(target.id for target in child.targets if isinstance(target, ast.Name))
             if not here and _is_a_way_to_a_handler(child, classes, collectors, scope):
+                assert isinstance(child, (ast.expr, ast.stmt)), child
                 found.append(child.lineno)
             visit(child, here, scope)
 

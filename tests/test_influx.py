@@ -10,7 +10,14 @@ from toinflux.influx import (
     escape_key_or_tag_value,
     _format_field_value,
 )
-from toinflux.exceptions import ConfigError
+from toinflux.exceptions import ConfigError, InternalError
+
+
+def _writer():
+    """Return the writer the autouse fixture configured for this test."""
+    writer = toinflux_writer.current()
+    assert writer is not None
+    return writer
 
 
 class TestDataHandler:
@@ -57,7 +64,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue,host=test "
             h.data = {"temp": 21.5, "light": 100}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
                 body = mock_post.call_args[1]["data"]
@@ -73,7 +80,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue,host=test "
             h.data = {"old": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data(data={"a": 1, "b": 2})
                 body = mock_post.call_args[1]["data"]
@@ -88,7 +95,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"x": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
                 url = mock_post.call_args[0][0]
@@ -113,7 +120,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"x": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
                 url = mock_post.call_args[0][0]
@@ -138,7 +145,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"x": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
                 url = mock_post.call_args[0][0]
@@ -159,7 +166,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"x": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
                 url = mock_post.call_args[0][0]
@@ -172,7 +179,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"x": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
                 assert mock_post.call_args[1]["verify"] is True
@@ -185,7 +192,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"x": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
                 assert mock_post.call_args[1]["verify"] is False
@@ -199,10 +206,10 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"x": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.side_effect = requests.exceptions.RequestException("network error")
                 h.send_data()
-            assert toinflux_writer.current().pending()
+            assert _writer().pending()
 
     def test_an_influxdb_error_status_is_not_the_caller_s_problem_either(self, sample_settings):
         with patch("toinflux.influx.load_settings") as mock_load_settings:
@@ -210,10 +217,10 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"x": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status.side_effect = requests.exceptions.HTTPError("500 Server Error")
                 h.send_data()
-            assert toinflux_writer.current().pending()
+            assert _writer().pending()
 
     def test_a_point_that_cannot_be_built_is_the_caller_s_problem(self, sample_settings):
         """A newline cannot be escaped and would split the point in two: that is the caller's
@@ -224,6 +231,16 @@ class TestDataHandler:
         with pytest.raises(InfluxWriteError, match="newline"):
             h.send_data(data={"bad\nkey": 1})
 
+    def test_a_handler_with_no_header_is_refused_by_name(self, sample_settings):
+        """A handler that sends before building its header is this program's fault, said as
+        such rather than surfacing as an operator error on None, and nothing is queued."""
+        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+            h = DataHandler(source="hue")
+        assert h.influx_header is None
+        with pytest.raises(InternalError, match="'hue': the handler has not set its measurement header"):
+            h.send_data(data={"x": 1})
+        assert not _writer().pending()
+
     def test_send_data_formats_mixed_field_types_as_line_protocol(self, sample_settings):
         """send_data formats strings/bools/ints/floats per InfluxDB line protocol rules."""
         with patch("toinflux.influx.load_settings") as mock_load_settings:
@@ -231,7 +248,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"name": 'a "quoted" val', "active": True, "count": 3, "ratio": 1.5}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
                 body = mock_post.call_args[1]["data"]
@@ -248,7 +265,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"x": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data(timestamp=1700000000)
                 body = mock_post.call_args[1]["data"]
@@ -262,7 +279,7 @@ class TestDataHandler:
             h.influx_header = "hue "
             h.data = {"x": 1}
             h.timestamp = 1600000000
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
                 body = mock_post.call_args[1]["data"]
@@ -277,7 +294,7 @@ class TestDataHandler:
             h.data = {"x": 1}
             assert h.timestamp is None
             with (
-                patch.object(toinflux_writer.current()._session, "post") as mock_post,
+                patch.object(_writer()._session, "post") as mock_post,
                 patch("toinflux.influx.time.time", return_value=1234567890.5),
             ):
                 mock_post.return_value.raise_for_status = MagicMock()
@@ -292,7 +309,7 @@ class TestDataHandler:
             h = DataHandler(source="hue")
             h.influx_header = "hue "
             h.data = {"Living Room, Main=Sensor": 1}
-            with patch.object(toinflux_writer.current()._session, "post") as mock_post:
+            with patch.object(_writer()._session, "post") as mock_post:
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data(timestamp=1700000000)
                 body = mock_post.call_args[1]["data"]
@@ -405,7 +422,7 @@ class TestWorkerIdentity:
     def test_two_instances_of_one_source_are_spooled_apart(self, sample_settings, influx_posts):
         """Each point carries its own worker's identity into the spool, so a message about
         it - and the memory fallback's per-worker bound - names the right bridge."""
-        writer = toinflux_writer.current()
+        writer = _writer()
         with patch("toinflux.influx.load_settings", return_value=sample_settings):
             first = DataHandler(source="hue", instance="bridge-a")
             second = DataHandler(source="hue", instance="bridge-b")
@@ -467,7 +484,9 @@ class TestForecastHelpers:
 
         name = forecast_field_name("temperature_2m", 3)
         assert name == "temperature_2m_forecast_3h"
-        assert FORECAST_FIELD_RE.fullmatch(name).group("field", "hours") == ("temperature_2m", "3")
+        match = FORECAST_FIELD_RE.fullmatch(name)
+        assert match is not None
+        assert match.group("field", "hours") == ("temperature_2m", "3")
         # The live carbon-intensity field is the current half-hour's forecast, not a lead time.
         assert FORECAST_FIELD_RE.fullmatch("intensity_forecast") is None
 
@@ -499,7 +518,7 @@ class TestSendingAForecast:
         handler.influx_header = "weather,source=open-meteo "
         influx_posts.side_effect = requests.exceptions.ConnectionError("down")
         handler.send_forecast([(1795546800, {"temperature_2m_forecast_3h": 8.4}), (1795557600, {"x_forecast_6h": 1})])
-        writer = toinflux_writer.current()
+        writer = _writer()
         with writer._lock:
             lines = [entry.line for entry in writer._read_spool()]
         assert lines == [
@@ -524,7 +543,7 @@ class TestSendingAForecast:
         with patch("toinflux.influx.load_settings", return_value=sample_settings):
             handler = DataHandler(source="hue")
         handler.send_forecast([(1, {"x": 1})])
-        assert toinflux_writer.current().pending() == 0
+        assert _writer().pending() == 0
 
 
 class TestSendingSidePoints:
@@ -555,7 +574,7 @@ class TestSendingSidePoints:
                 ("octopus_completed_dispatches,source=octopus_energy ", 1795543200, {"delta_kwh": -1.75}),
             ]
         )
-        writer = toinflux_writer.current()
+        writer = _writer()
         with writer._lock:
             lines = [entry.line for entry in writer._read_spool()]
         assert lines == [
@@ -576,7 +595,7 @@ class TestSendingSidePoints:
         handler = self._octopus(sample_settings)
         influx_posts.side_effect = requests.exceptions.ConnectionError("down")
         handler.send_side_points([("octopus_planned_dispatch_revisions,device=d,issued=t ", 1, {"type": "SMART"})])
-        writer = toinflux_writer.current()
+        writer = _writer()
         with writer._lock:
             assert [entry.line for entry in writer._read_spool()] == [
                 'octopus_planned_dispatch_revisions,device=d,issued=t type="SMART" 1'

@@ -20,6 +20,7 @@ from toinflux.general import enabled_sources, load_settings
 from toinflux.lookahead import Lookahead, stored_forecasts
 from toinflux.octopus import Octopus
 from toinflux.openmeteo import OpenMeteo
+from toinflux.planner import Plan
 
 pytestmark = pytest.mark.integration
 
@@ -95,6 +96,7 @@ def test_a_plan_reads_each_lead_time_back_and_takes_the_shortest_that_reaches_ea
 
     outlook = lookahead.outlook(9.0, {"floor": 8.0, "inside": 9.0, "outside": 10.0}, hour, forecasts)
     assert outlook.horizon == hour + 8 * HOUR, "as far as the longest lead's stored series reaches"
+    assert isinstance(outlook.plan, Plan), outlook.plan
     by_start = {
         planned.step.start: (planned.step.inputs["outside"], source["outside"])
         for planned, source in zip(outlook.plan.steps, outlook.sources)
@@ -148,6 +150,7 @@ def test_a_plan_reads_published_rates_back_as_one_series(tmp_path, influx_server
     assert [value for _, value in series[0]] == [10.0 + index for index in range(-1, 12)]
     outlook = lookahead.outlook(9.0, {"floor": 8.0, "inside": 9.0, "outside": 5.0, "price": 99.0}, slot, forecasts)
     assert outlook.horizon == slot + 12 * 1800, "as far as the published rates reach"
+    assert isinstance(outlook.plan, Plan), outlook.plan
     by_start = {
         planned.step.start: (values["price"], source["price"])
         for planned, values, source in zip(outlook.plan.steps, outlook.values, outlook.sources)

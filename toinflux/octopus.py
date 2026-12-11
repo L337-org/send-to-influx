@@ -313,7 +313,8 @@ class Octopus(DataHandler):
         try:
             found = self._discover_tariff()
         except SourceConnectionError as e:
-            if self._tariff_origin == "the account":
+            # The origin is set only with a tariff; tested too, so the type checker sees it.
+            if self._tariff is not None and self._tariff_origin == "the account":
                 fallback = f"still using tariff {self._tariff[1]!r} found from it earlier"
             elif configured:
                 fallback = f"using tariff {configured[1]!r} from the settings"
@@ -922,7 +923,7 @@ class Octopus(DataHandler):
         points = []
         for dispatch in answer:
             begins, ends = _dispatch_times(dispatch, "a completed dispatch")
-            fields = {"duration_s": ends - begins}
+            fields: dict[str, float] = {"duration_s": ends - begins}
             delta = _kwh(dispatch.get("delta"), "a completed dispatch's delta", dispatch)
             if delta is not None:
                 fields[COMPLETED_ENERGY_FIELD] = delta
@@ -1191,7 +1192,9 @@ def _graphql_error(error):
     """
     if not isinstance(error, dict):
         return repr(error)
-    extensions = error.get("extensions") if isinstance(error.get("extensions"), dict) else {}
+    extensions = error.get("extensions")
+    if not isinstance(extensions, dict):
+        extensions = {}
     code = extensions.get("errorCode")
     description = extensions.get("errorDescription")
     return f"{code + ': ' if code else ''}{error.get('message')}{f' ({description})' if description else ''}"

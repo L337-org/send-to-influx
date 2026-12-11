@@ -6,8 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import anyio
 import pytest
+from mcp.types import CallToolResult, TextContent
 
-from toinflux.exceptions import ConfigError, SourceConnectionError, ToInfluxError, ToolParamError
+from toinflux.exceptions import ConfigError, InternalError, SourceConnectionError, ToInfluxError, ToolParamError
 from toinflux.influx import InfluxWriteError
 from toinflux.mcp_common import close_session, configured_sources, register_tool, resolve_handler
 
@@ -203,6 +204,22 @@ class TestRegisterToolErrorTranslation:
             anyio.run(server.call_tool, "boom", {})
         assert "NoneType" not in str(excinfo.value)
 
+    def test_a_fault_raised_on_purpose_is_still_a_crash(self):
+        # InternalError is how this project names a bug it has caught, and a bug must reach the
+        # log with its traceback rather than the client as an ordinary refusal.
+        from mcp.server.mcpserver.exceptions import UnexpectedToolError
+
+        server = self._server()
+
+        @register_tool(server, title="T")
+        async def boom() -> dict:
+            """Doc."""
+            raise InternalError("reached code for a plan, but it has none")
+
+        with pytest.raises(UnexpectedToolError) as excinfo:
+            anyio.run(server.call_tool, "boom", {})
+        assert "reached code for a plan" not in str(excinfo.value)
+
     def test_a_sync_tool_is_not_turned_into_a_coroutine_function(self):
         """The wrapper must match the tool's own sync/async-ness.
 
@@ -223,6 +240,7 @@ class TestRegisterToolErrorTranslation:
         assert not inspect.iscoroutinefunction(sync_tool)
         # And it still runs: the SDK calls a sync tool without awaiting it.
         result = anyio.run(server.call_tool, "sync_tool", {})
+        assert isinstance(result, CallToolResult) and isinstance(result.content[0], TextContent), result
         assert json.loads(result.content[0].text) == {"ok": True}
 
     def test_the_advertised_schema_still_comes_from_the_tool_signature(self):
@@ -289,7 +307,8 @@ class TestEveryDeliberateFailureIsTranslated:
         """The hierarchy is what the translation relies on, so a stray sibling must fail here.
 
         `CredentialCliError` is deliberately excluded: it lives in the credential CLI, is raised
-        before any tool is registered, and never reaches a client.
+        before any tool is registered, and never reaches a client. So is `InternalError`, which
+        is a bug and must stay a crash: see the test above that holds it to that.
         """
         import inspect
         import pkgutil
@@ -308,6 +327,7 @@ class TestEveryDeliberateFailureIsTranslated:
                     and issubclass(obj, Exception)
                     and obj.__module__.startswith("toinflux.")
                     and not issubclass(obj, ToInfluxError)
+                    and obj is not InternalError
                 ):
                     outside.append(f"{obj.__module__}.{name}")
         assert not outside, (

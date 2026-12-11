@@ -224,6 +224,7 @@ class TestTheStubInfluxIsAnInflux:
                 "temperature_2m",
                 settings_file=installation.settings_file,
             )
+        assert reading is not None
         assert reading.value == 8.5
         assert reading.age < 5
 
@@ -240,6 +241,7 @@ class TestTheStubInfluxIsAnInflux:
                     "temperature_2m",
                     settings_file=installation.settings_file,
                 )
+        assert reading is not None
         assert reading.value == 8.5
         assert reading.age > 3500
 
@@ -433,6 +435,7 @@ class TestTheCensus:
         import threading
 
         before = census.take(os.getpid())
+        assert before.threads is not None, "this platform's threads cannot be counted"
         started = threading.Event()
 
         def briefly():
@@ -443,7 +446,8 @@ class TestTheCensus:
         thread = threading.Thread(target=briefly, daemon=True)
         thread.start()
         started.wait(timeout=5)
-        assert census.take(os.getpid()).threads > before.threads, "the transient was not observed"
+        during = census.take(os.getpid()).threads
+        assert during is not None and during > before.threads, "the transient was not observed"
         assert census.quiet_after(before, os.getpid()).threads == before.threads
         thread.join(timeout=5)
 
@@ -452,11 +456,13 @@ class TestTheCensus:
         import threading
 
         before = census.take(os.getpid())
+        assert before.threads is not None, "this platform's threads cannot be counted"
         stop = threading.Event()
         thread = threading.Thread(target=stop.wait, daemon=True)
         thread.start()
         try:
             after = census.quiet_after(before, os.getpid(), attempts=3, pause=0.05)
+            assert after.threads is not None
             assert after.threads > before.threads
         finally:
             stop.set()
@@ -630,6 +636,8 @@ class TestTheProcessFaults:
             stdout=subprocess.PIPE,
             text=True,
         )
+        stdout = child.stdout
+        assert stdout is not None
 
         def produced_within(seconds):
             """Whether the child writes anything in that window.
@@ -641,17 +649,17 @@ class TestTheProcessFaults:
                 bool: True where something became readable
             """
             with selectors.DefaultSelector() as selector:
-                selector.register(child.stdout, selectors.EVENT_READ)
+                selector.register(stdout, selectors.EVENT_READ)
                 return bool(selector.select(timeout=seconds))
 
         try:
-            assert child.stdout.readline().strip() == "tick"
+            assert stdout.readline().strip() == "tick"
             with faults.stopped(child):
                 # Drain what was already in flight when the signal landed, so what follows is
                 # about the stopped process rather than about the pipe's buffer.
                 time.sleep(0.1)
                 while produced_within(0):
-                    child.stdout.readline()
+                    stdout.readline()
                 assert child.poll() is None, "a stopped process is still alive"
                 # Six tick intervals. A running child fills this window; a stopped one cannot.
                 assert not produced_within(0.3), "the process kept writing, so it was never stopped"
@@ -659,7 +667,7 @@ class TestTheProcessFaults:
         finally:
             child.kill()
             child.wait()
-            child.stdout.close()
+            stdout.close()
 
     def test_killing_reports_the_signal_that_ended_it(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
@@ -801,6 +809,6 @@ class TestTheLeakCheckCanActuallySeeALeak:
         other: with a baseline taken while four children ran, one survivor is a fall."""
         from tests.harness.census import Census
 
-        before = Census(processes=4, threads=10, descriptors=20, skipped=[])
-        after = Census(processes=1, threads=10, descriptors=20, skipped=[])
+        before = Census(processes=4, threads=10, descriptors=20, skipped=())
+        after = Census(processes=1, threads=10, descriptors=20, skipped=())
         assert invariants.nothing_leaked(before, after).violations == []

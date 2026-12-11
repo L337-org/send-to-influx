@@ -61,6 +61,7 @@ from dataclasses import dataclass
 import requests
 import urllib3
 
+from toinflux.exceptions import InternalError
 from toinflux.general import RepeatingProblem, resolve_state_dir
 
 #: Where every process's spool directory lives, under the state directory.
@@ -147,7 +148,7 @@ def build_write_request(source_settings, influx_settings):  # noqa: DOC502
             f"&bucket={source_settings.get('bucket', source_settings.get('db'))}"
             f"&precision=s"
         )
-        kwargs = {"headers": {"Authorization": f"Token {influx_settings['token']}"}}
+        kwargs: dict[str, object] = {"headers": {"Authorization": f"Token {influx_settings['token']}"}}
     else:
         url = f"{influx_settings['url']}/write?db={source_settings['db']}&precision=s"
         kwargs = {"auth": (influx_settings["user"], influx_settings["password"])}
@@ -292,9 +293,10 @@ class InfluxWriter:
         self._session = requests.Session()
         self._segments = []
         self._sizes = {}
-        self._append_segment = None
+        self._append_segment: int | None = None
         self._append_file = None
-        self._pointer = None
+        # (segment, offset) sending has reached; set whenever there is a spool to read.
+        self._pointer: tuple[int, int] | None = None
         self._stale_segment = 0
         self._lock_file = None
         self._disk = False
@@ -333,7 +335,7 @@ class InfluxWriter:
             self._abandon_spool()
             self._memory_mode_problem(f"the spool in {self.directory!r} could not be opened: {exc!r}")
             return
-        waiting = sum(self._sizes.values()) - self._sizes.get(self._append_segment, 0)
+        waiting = sum(size for segment, size in self._sizes.items() if segment != self._append_segment)
         # Said once for every process, so a spool that is not where the operator expects - the
         # wrong state directory, a checkout rather than /var/lib - is visible the first time.
         logging.info(
@@ -383,6 +385,22 @@ class InfluxWriter:
         self._close_lock_file()
         self._segments, self._sizes = [], {}
         self._append_segment, self._pointer = None, None
+
+    @property
+    def _spool_pointer(self):
+        """The pointer, for the code reached only while there is a spool.
+
+        Returns:
+            tuple: (segment, offset) sending has reached
+
+        Raises:
+            InternalError: where there is no spool, which is a fault in this module
+        """
+        if self._pointer is None:
+            raise InternalError(
+                f"the writer for {self.name} reached code for its spool in {self.directory!r}, but has none"
+            )
+        return self._pointer
 
     def _close_lock_file(self) -> None:
         """Close the lock file, if one was opened."""
@@ -444,7 +462,8 @@ class InfluxWriter:
             # is never readable by anyone else even for a moment.
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump({"segment": self._pointer[0], "offset": self._pointer[1]}, handle)
+                segment, offset = self._spool_pointer
+                json.dump({"segment": segment, "offset": offset}, handle)
             os.replace(temporary, path)
         except OSError as exc:
             # Tolerated: the cost of a stale pointer is a chunk sent twice after a restart.
@@ -550,8 +569,11 @@ class InfluxWriter:
         """
         return min((when for when, _entry in self._waiting), default=None)
 
-    def _start_segment(self) -> None:  # noqa: DOC502
+    def _start_segment(self):  # noqa: DOC502
         """Close the segment being appended to and start the next.
+
+        Returns:
+            tuple: (the new segment's number, its file, open for appending)
 
         Raises:
             OSError: where the new segment cannot be created
@@ -566,12 +588,14 @@ class InfluxWriter:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         # Unbuffered, so a write that fails leaves nothing in a buffer for the close to flush
         # back into the file after the failed write has been cut off it.
-        self._append_file = os.fdopen(descriptor, "ab", buffering=0)
+        append_file = os.fdopen(descriptor, "ab", buffering=0)
+        self._append_file = append_file
         self._segments.append(segment)
         self._sizes[segment] = 0
         self._append_segment = segment
         if self._pointer is None or self._pointer[0] not in self._sizes:
             self._pointer = (self._segments[0], 0)
+        return segment, append_file
 
     # ---------------------------------------------------------------- appending
 
@@ -665,21 +689,21 @@ class InfluxWriter:
         Raises:
             OSError: where the spool cannot be written
         """
-        if self._append_file is None or self._sizes[self._append_segment] >= SEGMENT_BYTES:
-            self._start_segment()
+        segment, append_file = self._append_segment, self._append_file
+        if append_file is None or segment is None or self._sizes[segment] >= SEGMENT_BYTES:
+            segment, append_file = self._start_segment()
         data = entry.encoded()
-        segment = self._append_segment
         try:
-            if self._append_file.write(data) != len(data):
+            if append_file.write(data) != len(data):
                 raise OSError(errno.EIO, f"a short write to spool segment {segment}")
-            os.fsync(self._append_file.fileno())
+            os.fsync(append_file.fileno())
         except OSError:
-            self._abandon_segment(segment)
+            self._abandon_segment(segment, append_file)
             raise
         self._sizes[segment] += len(data)
         self._enforce_limit()
 
-    def _abandon_segment(self, segment) -> None:
+    def _abandon_segment(self, segment, append_file) -> None:
         """Stop appending to a segment a write failed in, leaving its size true.
 
         **The file and its recorded size must agree.** A failed write or sync left its bytes in
@@ -691,13 +715,14 @@ class InfluxWriter:
 
         Args:
             segment (int): the segment the write failed in
+            append_file (io.FileIO): its file, open for appending
         """
         try:
-            os.ftruncate(self._append_file.fileno(), self._sizes[segment])
+            os.ftruncate(append_file.fileno(), self._sizes[segment])
         except OSError as exc:
             logging.warning("Could not cut a failed write back off spool segment %d: %r", segment, exc)
         try:
-            self._append_file.close()
+            append_file.close()
         except OSError:
             # The file is being given up on either way, and its failure is already on its way
             # to the caller.
@@ -715,7 +740,8 @@ class InfluxWriter:
         while sum(self._sizes.values()) > self.limit_bytes and len(self._segments) > 1:
             oldest = self._segments.pop(0)
             path = self._segment_path(oldest)
-            skip = self._pointer[1] if self._pointer[0] == oldest else 0
+            pointer = self._spool_pointer
+            skip = pointer[1] if pointer[0] == oldest else 0
             try:
                 with open(path, "rb") as handle:
                     handle.seek(skip)
@@ -724,7 +750,7 @@ class InfluxWriter:
             except OSError as exc:
                 logging.warning("Could not remove the spool segment %r: %r", path, exc)
             del self._sizes[oldest]
-            if self._pointer[0] == oldest:
+            if pointer[0] == oldest:
                 self._pointer = (self._segments[0], 0)
         if dropped:
             self._problems.report(
@@ -779,7 +805,7 @@ class InfluxWriter:
                 return True
             if not self._disk:
                 return False
-            segment, offset = self._pointer
+            segment, offset = self._spool_pointer
             return (
                 any(size for number, size in self._sizes.items() if number > segment)
                 or self._sizes.get(segment, 0) > offset

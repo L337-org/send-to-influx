@@ -258,6 +258,12 @@ def _declared_minimum_pythons():
     assert minor, f"target-version {target!r} names no py3XX version"
     found["ruff target-version"] = int(minor.group(1))
 
+    checked_at = pyproject.get("tool", {}).get("pyright", {}).get("pythonVersion")
+    assert checked_at, "could not find [tool.pyright] pythonVersion in pyproject.toml"
+    minor = re.fullmatch(r"3\.(\d+)", checked_at)
+    assert minor, f"pythonVersion {checked_at!r} names no 3.X version"
+    found["pyright pythonVersion"] = int(minor.group(1))
+
     build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
     deb = re.search(r"^PYTHON_MIN_SUPPORTED_MINOR=(\d+)", build, re.M)
     assert deb, "could not find PYTHON_MIN_SUPPORTED_MINOR in build-deb.sh"
@@ -290,19 +296,21 @@ def _declared_minimum_pythons():
 
 
 def test_the_supported_python_floor_is_declared_consistently():
-    """Four places state the minimum supported Python, and they must agree.
+    """Every place that states the minimum supported Python agrees with the others.
 
-    `requires-python` gates installation, the .deb's PYTHON_MIN_SUPPORTED_MINOR drives its
-    `Depends:` and the venv symlinks, the CI matrix decides what is actually tested, and
-    ruff's target-version decides what syntax the formatter may emit and the linter accepts. Raise the floor in one
-    and forget another, and the failure is remote from the cause: a package that installs on a
-    version nothing tested, or formatting a supported interpreter cannot parse.
+    `_declared_minimum_pythons()` lists them. `requires-python` gates installation, the .deb's
+    PYTHON_MIN_SUPPORTED_MINOR drives its `Depends:` and the venv symlinks, the CI matrix
+    decides what is actually tested, ruff's target-version decides what syntax the formatter
+    may emit and the linter accepts, and pyright's pythonVersion what the type check allows.
+    Raise the floor in one and forget another, and the failure is remote from the cause: a
+    package that installs on a version nothing tested, or code a supported interpreter cannot
+    run.
 
     Cheap to check, easy to forget, and the project already keeps the .deb's own range in one
     place for exactly this reason - this extends that to the rest.
     """
     declared = _declared_minimum_pythons()
-    assert len(declared) >= 4, f"expected at least four declarations, found {sorted(declared)}"
+    assert len(declared) >= 5, f"expected at least five declarations, found {sorted(declared)}"
     assert len(set(declared.values())) == 1, "the supported Python floor is declared inconsistently:\n  " + "\n  ".join(
         f"{source}: 3.{minor}" for source, minor in sorted(declared.items())
     )
@@ -644,6 +652,60 @@ def test_every_security_marker_says_why():
                 bare.append(f"{path.relative_to(REPO_ROOT)}:{number}: {line.strip()}")
     assert checked, "found no security marker at all, so this check is not seeing what it protects"
     assert not bare, "these security markers give no reason, as `# noqa: S608 - why`:\n  " + "\n  ".join(bare)
+
+
+def test_every_type_check_suppression_names_its_rule_and_says_why():
+    """A `# pyright: ignore` names the rule it silences and gives the reason the line is right.
+
+    A bare one silences every rule on its line, including one that has not fired yet, and a
+    reasonless one tells the next reader nothing about whether anyone looked. A file-level
+    `# pyright:` comment changing the mode or a rule has no line to give a reason on, so it is
+    refused outright. `# type: ignore` is not checked here: `enableTypeIgnoreComments` is off,
+    so pyright does not honour it and reports the finding regardless.
+    """
+    # Not after a backtick: prose quoting a marker, as this docstring does, is not one.
+    marker = re.compile(r"(?<!`)#\s*pyright:\s*ignore(\[[^\]]*\])?(.*)$")
+    file_level = re.compile(r"^\s*#\s*pyright:\s*(?!ignore)\S")
+    wrong = []
+    checked = 0
+    for path in _every_python_file():
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            where = f"{path.relative_to(REPO_ROOT)}:{number}: {line.strip()}"
+            if file_level.search(line):
+                wrong.append(f"{where} (file-level)")
+            match = marker.search(line)
+            if not match:
+                continue
+            checked += 1
+            if not match.group(1) or match.group(1) == "[]":
+                wrong.append(f"{where} (no rule)")
+            elif not re.match(r"\s+-\s+\S", match.group(2)):
+                wrong.append(f"{where} (no reason)")
+    assert checked, "found no type-check suppression at all, so this check is not seeing what it protects"
+    assert not wrong, "these type-check suppressions should read `# pyright: ignore[rule] - why`:\n  " + "\n  ".join(
+        wrong
+    )
+
+
+def test_pyright_checks_every_python_file():
+    """[tool.pyright]'s include covers every tracked Python file, the tests included.
+
+    pyright checks what `include` names, and CI runs it with no paths so that list is the one in
+    force. A new top-level module or directory outside it would go unchecked while the job
+    reports clean.
+    """
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    include = pyproject.get("tool", {}).get("pyright", {}).get("include")
+    assert include, "could not find [tool.pyright] include in pyproject.toml"
+    roots = [REPO_ROOT / entry for entry in include]
+    files = _every_python_file()
+    assert files, "found no Python file, so this check is not seeing what it protects"
+    outside = [
+        str(path.relative_to(REPO_ROOT))
+        for path in files
+        if not any(path == root or path.is_relative_to(root) for root in roots)
+    ]
+    assert not outside, "pyright's include misses these files:\n  " + "\n  ".join(outside)
 
 
 def test_pydoclint_runs_over_every_python_file_outside_tests():
@@ -1985,6 +2047,7 @@ def test_the_runtime_state_a_control_writes_is_ignored():
     from toinflux.inputs import LOCK_DIR_NAME
 
     for name in (CONTROL_DIR_NAME, LOCK_DIR_NAME):
+        failure = ""
         try:
             finished = subprocess.run(
                 ["git", "-C", str(REPO_ROOT), "check-ignore", f"{name}/"],
@@ -2016,8 +2079,8 @@ def _rule_call_sites(relative):
     """Return the rule-slot parse sites in one module, and why any were unreadable.
 
     A *slot* is a place the runtime turns a piece of a control document into a rule. The
-    shared helper's own call to the parser is not one: it is the mechanism every slot goes
-    through, so counting it would report one slot more than exist.
+    shared helpers' own calls to the parser are not: they are the mechanism the slots go
+    through, so counting them would report slots that do not exist.
 
     Args:
         relative (str): the module's path relative to the repository root
@@ -2038,12 +2101,12 @@ def _rule_call_sites(relative):
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef):
             continue
-        # Inside the shared helper, the parse call is the mechanism rather than a slot.
-        if node.name == "_rule":
+        # Inside the shared helpers, the parse call is the mechanism rather than a slot.
+        if node.name in ("_rule", "_optional_rule"):
             continue
         for inner in ast.walk(node):
             if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name):
-                if inner.func.id in ("_rule", "parse_rule"):
+                if inner.func.id in ("_rule", "_optional_rule", "parse_rule"):
                     sites += 1
     return sites, ""
 
@@ -2070,7 +2133,7 @@ def test_the_rule_slot_table_describes_every_slot_the_runtime_parses():
     assert not unreadable, "; ".join(unreadable)
     assert found, (
         "no rule parse sites were found in the runtime at all, so this guard is no longer "
-        "guarding anything - it looks for calls to `_rule` or `parse_rule`, and one of "
+        "guarding anything - it looks for calls to `_rule`, `_optional_rule` or `parse_rule`, and one of "
         "those has been renamed"
     )
     assert found == len(CONTROL_RULE_SLOTS), (
@@ -2293,6 +2356,8 @@ def _exception_renderings(source, tree, handler):
         fmt = call.args[first] if len(call.args) > first else None
         if not isinstance(fmt, ast.Constant) or not isinstance(fmt.value, str):
             continue
+        # Set on every node ast.parse makes; optional only in the type, for nodes built by hand.
+        assert fmt.end_lineno is not None and fmt.end_col_offset is not None
         span = source[starts[fmt.lineno - 1] + fmt.col_offset : starts[fmt.end_lineno - 1] + fmt.end_col_offset]
         specifiers = _format_specifier_positions(span)
         carries_traceback = any(

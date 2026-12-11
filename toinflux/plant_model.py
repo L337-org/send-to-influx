@@ -191,7 +191,7 @@ class PlantModel:
             dict: ``constant`` and ``self``, and ``noise``, ``devices`` and ``inputs`` where the
             model has any
         """
-        section = {"constant": self.constant, "self": self.self_rate}
+        section: dict[str, object] = {"constant": self.constant, "self": self.self_rate}
         if self.noise:
             section["noise"] = self.noise
         if self.devices:

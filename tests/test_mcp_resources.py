@@ -58,7 +58,9 @@ class TestRegisterResources:
         register_resources(server, _settings(), None)
         with patch("toinflux.mcp_common.get_class", return_value=_live_handler()):
             contents = anyio.run(server.read_resource, "state://zappi")
+        assert isinstance(contents, list), contents
         text = contents[0].content
+        assert isinstance(text, str), text
         assert "charging" in text and "live" in text
 
     def test_documentation_resource_reads_markdown(self):
@@ -66,6 +68,7 @@ class TestRegisterResources:
         register_resources(server, _settings(), None)
         with patch("toinflux.mcp_common.get_class", return_value=_live_handler()):
             contents = anyio.run(server.read_resource, "docs://reference")
+        assert isinstance(contents, list) and isinstance(contents[0].content, str), contents
         assert "data reference" in contents[0].content
 
 

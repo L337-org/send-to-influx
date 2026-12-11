@@ -535,12 +535,12 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
     def test_a_one_cycle_fail_safe_keeps_the_integral(self):
         clock = [0.0]
         controller = self._settled(clock)
-        before = controller.pid._integral
+        before = controller.pid.components[1]
         assert before > 0, "nothing was learned, so this proves nothing"
         controller.hold()
         clock[0] += 60
         controller.resume()
-        assert controller.pid._integral == pytest.approx(before)
+        assert controller.pid.components[1] == pytest.approx(before)
 
     def test_and_the_output_does_not_drop(self):
         clock = [0.0]
@@ -564,12 +564,12 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         """
         clock = [0.0]
         controller = self._settled(clock)
-        before = controller.pid._last_input
+        before = controller.pid._last_input  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state read here
         assert before is not None, "nothing was measured, so this proves nothing"
         controller.hold()
         clock[0] += 60
         controller.resume()
-        assert controller.pid._last_input == pytest.approx(before), "the derivative restarted from nothing"
+        assert controller.pid._last_input == pytest.approx(before), "the derivative restarted from nothing"  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state read here
 
     def test_a_restart_also_keeps_what_the_derivative_measures_from(self):
         """The path the finding was actually about, which the first test for it did not take.
@@ -587,9 +587,9 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         fresh = self._settled([0.0])
         fresh.resume_from(state, age=0.0)
         fresh.resume()
-        assert fresh.pid._last_input == pytest.approx(state["last_input"]), "a restart lost the derivative"
+        assert fresh.pid._last_input == pytest.approx(state["last_input"]), "a restart lost the derivative"  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state read here
         if state.get("last_error") is not None:
-            assert fresh.pid._last_error == pytest.approx(state["last_error"]), "the last error was dropped"
+            assert fresh.pid._last_error == pytest.approx(state["last_error"]), "the last error was dropped"  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state read here
 
     def test_an_integral_of_exactly_zero_is_still_a_loop_being_continued(self):
         """Nought is a value the loop holds, not an absence of one.
@@ -603,13 +603,14 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         """
         clock = [0.0]
         controller = self._settled(clock)
-        before = controller.pid._last_input
+        before = controller.pid._last_input  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state read here
         controller.hold()
+        assert controller._held is not None
         controller._held["integral"] = 0.0
         clock[0] += 60
         controller.resume()
-        assert controller.pid._integral == 0.0, "the held value itself did not survive"
-        assert controller.pid._last_input == pytest.approx(before), "a held zero was read as nothing held"
+        assert controller.pid.components[1] == 0.0, "the held value itself did not survive"
+        assert controller.pid._last_input == pytest.approx(before), "a held zero was read as nothing held"  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state read here
 
     @pytest.mark.parametrize("integral", [float("nan"), float("inf"), None, "x"], ids=["nan", "inf", "none", "string"])
     def test_a_loop_with_nothing_worth_keeping_captures_nothing(self, integral):
@@ -618,7 +619,7 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         as a resumable state and return nan for every cycle after."""
         clock = [0.0]
         controller = self._settled(clock)
-        controller.pid._integral = integral
+        controller.pid._integral = integral  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state written here
         assert controller.capture() == {}, "an unusable integral was written down as loop state"
 
     def test_an_explicit_demand_does_not_buy_a_stale_reading(self):
@@ -635,7 +636,7 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         controller.hold()
         clock[0] += RESUMABLE_HOLD_SECONDS + 60
         controller.resume(last_output=3.0)
-        assert controller.pid._last_input is None, "an explicit demand carried a reading from before the gap"
+        assert controller.pid._last_input is None, "an explicit demand carried a reading from before the gap"  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state read here
 
     def test_a_long_hold_drops_it_with_the_integral(self):
         """The other half: a stale reading must not be differentiated against.
@@ -648,7 +649,7 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         controller.hold()
         clock[0] += RESUMABLE_HOLD_SECONDS + 60
         controller.resume()
-        assert controller.pid._last_input is None, "a reading from before the gap was carried over"
+        assert controller.pid._last_input is None, "a reading from before the gap was carried over"  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state read here
 
     def test_a_long_hold_still_starts_afresh(self):
         """An active period lasts eighteen hours, and what the room was doing last night says
@@ -658,7 +659,7 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         controller.hold()
         clock[0] += RESUMABLE_HOLD_SECONDS + 1
         controller.resume()
-        assert controller.pid._integral == 0
+        assert controller.pid.components[1] == 0
 
     def test_a_long_outage_holding_every_cycle_still_starts_afresh(self):
         """The test above holds once, which is not what an outage looks like.
@@ -670,24 +671,24 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         """
         clock = [0.0]
         controller = self._settled(clock)
-        assert controller.pid._integral > 0, "nothing was learned, so this proves nothing"
+        assert controller.pid.components[1] > 0, "nothing was learned, so this proves nothing"
         for _ in range(int(6 * 3600 / 30)):
             controller.hold()
             clock[0] += 30
         controller.resume()
-        assert controller.pid._integral == 0
+        assert controller.pid.components[1] == 0
 
     def test_a_short_outage_holding_every_cycle_still_carries_on(self):
         """The other side of it: repeated holds must not make a brief outage look long
         either, or the fix would be a different bug."""
         clock = [0.0]
         controller = self._settled(clock)
-        before = controller.pid._integral
+        before = controller.pid.components[1]
         for _ in range(10):
             controller.hold()
             clock[0] += 30
         controller.resume()
-        assert controller.pid._integral == pytest.approx(before)
+        assert controller.pid.components[1] == pytest.approx(before)
 
     def test_a_restored_loop_starts_held_so_the_release_decides(self):
         """A restart that lands while the control is not acting is held by nothing, and
@@ -703,7 +704,7 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         assert controller.pid.auto_mode is False, "a restored loop was left running"
         clock[0] += 6 * 3600
         controller.resume()
-        assert controller.pid._integral == 0
+        assert controller.pid.components[1] == 0
 
     def test_a_restored_loop_is_dated_from_when_it_was_written(self):
         """`loop_state` hands back state up to RESUMABLE_CYCLES cycles old, which outlasts
@@ -713,14 +714,14 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         controller = self._settled(clock)
         controller.resume_from({"integral": 90.0}, age=RESUMABLE_HOLD_SECONDS + 1)
         controller.resume()
-        assert controller.pid._integral == 0, "a restart bought more leniency than staying up would"
+        assert controller.pid.components[1] == 0, "a restart bought more leniency than staying up would"
 
     def test_an_unusable_age_spends_the_whole_lease(self):
         """A clock that went backwards must not buy extra time."""
         controller = self._settled([0.0])
         controller.resume_from({"integral": 90.0}, age=float("nan"))
         controller.resume()
-        assert controller.pid._integral == 0
+        assert controller.pid.components[1] == 0
 
     def test_stepping_while_held_says_so(self):
         """simple-pid answers with its last output while manual, which is None where it has
@@ -728,7 +729,7 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         so the complaint arrived from staging and named the rungs."""
         controller = self._settled([0.0])
         controller.hold()
-        controller.pid._last_output = None
+        controller.pid._last_output = None  # pyright: ignore[reportAttributeAccessIssue] - simple_pid's stub omits the private state written here
         with pytest.raises(ConfigError, match="held"):
             controller.step({"lux": 300.0, "target": 1000}, dt=60)
 
@@ -767,16 +768,16 @@ class TestABriefHoldDoesNotCostTheLoopWhatItLearned:
         controller.hold()
         clock[0] += 60
         controller.resume(last_output=12.0)
-        assert controller.pid._integral == pytest.approx(12.0)
+        assert controller.pid.components[1] == pytest.approx(12.0)
 
     def test_resuming_without_a_hold_changes_nothing(self):
         """The cycle calls `resume` unconditionally, so it must be a no-op while already
         running - which is what makes the ordinary path free."""
         clock = [0.0]
         controller = self._settled(clock)
-        before = controller.pid._integral
+        before = controller.pid.components[1]
         controller.resume()
-        assert controller.pid._integral == pytest.approx(before)
+        assert controller.pid.components[1] == pytest.approx(before)
 
 
 class TestTheTermsOfTheLastStep:
@@ -788,8 +789,10 @@ class TestTheTermsOfTheLastStep:
         controller = Controller(_document())
         controller.step({"inside": 16.0, "target": 18.0}, dt=CYCLE)
         terms = controller.last_step
+        assert terms is not None
         assert (terms.input, terms.setpoint) == (16.0, 18.0)
         assert (terms.p, terms.i, terms.d) == controller.pid.components
+        assert terms.p is not None and terms.i is not None and terms.d is not None
         assert (terms.kp, terms.ki, terms.kd) == (60.0, 0.02, 0.0)
         assert terms.demand == pytest.approx(terms.p + terms.i + terms.d)
 
@@ -800,11 +803,13 @@ class TestTheTermsOfTheLastStep:
         controller = Controller(_document())
         for _ in range(3):
             controller.step({"inside": 16.0, "target": 18.0}, dt=CYCLE)
+        assert controller.last_step is not None
         assert controller.last_step.i == pytest.approx(0.02 * 2.0 * CYCLE * 3)
 
     def test_the_curve_is_the_capped_ladder(self):
         controller = Controller(_document(output={"max_level": "750"}))
         controller.step({"inside": 10.0, "target": 18.0}, dt=CYCLE)
+        assert controller.last_step is not None
         assert [rung.level for rung in controller.last_step.curve] == [0.0, 750.0]
 
     def test_a_step_that_raised_leaves_the_previous_terms(self):
@@ -848,7 +853,7 @@ class TestStartingOutput:
         clock = [0.0]
         controller = self._controller(clock, starting_output=600)
         self._step(controller, clock)
-        assert controller.pid._integral == pytest.approx(600)
+        assert controller.pid.components[1] == pytest.approx(600)
         assert (controller.started_from, controller.starting_integral) == ("starting_output", 600)
         assert controller.started_now
 
@@ -857,19 +862,19 @@ class TestStartingOutput:
         controller = self._controller(clock, starting_output="50 * (setpoint - outside)")
         self._step(controller, clock, outside=6.0)
         # setpoint 18, outside 6: 50 x 12
-        assert controller.pid._integral == pytest.approx(600)
+        assert controller.pid.components[1] == pytest.approx(600)
 
     def test_it_is_clamped_to_the_ladder_and_to_the_cap(self):
         clock = [0.0]
         controller = self._controller(clock, starting_output=99999)
         self._step(controller, clock)
-        assert controller.pid._integral == pytest.approx(1500)
+        assert controller.pid.components[1] == pytest.approx(1500)
         # simple-pid clamps the integral on its own, so the report is what this pins down.
         assert controller.starting_integral == pytest.approx(1500)
         capped = self._controller(clock, starting_output=99999, max_level="900")
         self._step(capped, clock)
         # 900 caps the ladder at its 750 rung
-        assert capped.pid._integral == pytest.approx(750)
+        assert capped.pid.components[1] == pytest.approx(750)
         # The report, because simple-pid would clamp the integral to the cap on its own.
         assert capped.starting_integral == pytest.approx(750)
 
@@ -877,16 +882,16 @@ class TestStartingOutput:
         clock = [0.0]
         controller = self._controller(clock, starting_output=600, ki=0.01)
         self._step(controller, clock)
-        after_first = controller.pid._integral
+        after_first = controller.pid.components[1]
         self._step(controller, clock)
-        assert controller.pid._integral > after_first, "the integral was put back to the start"
+        assert controller.pid.components[1] > after_first, "the integral was put back to the start"
         assert not controller.started_now
 
     def test_without_it_the_loop_starts_from_zero_as_it_always_did(self):
         clock = [0.0]
         controller = self._controller(clock)
         self._step(controller, clock)
-        assert controller.pid._integral == 0
+        assert controller.pid.components[1] == 0
         assert controller.started_from == "zero"
 
     def test_a_stored_integral_that_passes_its_tests_wins(self):
@@ -895,7 +900,7 @@ class TestStartingOutput:
         controller.resume_from({"integral": 300.0}, age=0.0)
         controller.resume()
         self._step(controller, clock)
-        assert controller.pid._integral == pytest.approx(300)
+        assert controller.pid.components[1] == pytest.approx(300)
         assert (controller.started_from, controller.starting_integral) == ("resumed", 300)
 
     def test_a_stored_integral_too_old_to_resume_gives_way_to_it(self):
@@ -904,7 +909,7 @@ class TestStartingOutput:
         controller.resume_from({"integral": 300.0}, age=RESUMABLE_HOLD_SECONDS + 1)
         controller.resume()
         self._step(controller, clock)
-        assert controller.pid._integral == pytest.approx(600)
+        assert controller.pid.components[1] == pytest.approx(600)
         assert controller.started_from == "starting_output"
 
     def test_a_long_hold_starts_from_it_again(self):
@@ -912,14 +917,14 @@ class TestStartingOutput:
         controller = self._controller(clock, starting_output=600, ki=0.01)
         for _ in range(3):
             self._step(controller, clock)
-        assert controller.pid._integral != pytest.approx(600), "nothing moved, so this proves nothing"
+        assert controller.pid.components[1] != pytest.approx(600), "nothing moved, so this proves nothing"
         controller.hold()
         clock[0] += RESUMABLE_HOLD_SECONDS + 1
         controller.resume()
         clock[0] += CYCLE
         controller.step({"inside": 18.0, "outside": 5.0, "target": 18.0}, dt=CYCLE)
         # On the setpoint, so nothing is integrated on top of the start.
-        assert controller.pid._integral == pytest.approx(600)
+        assert controller.pid.components[1] == pytest.approx(600)
         assert controller.started_now
 
     def test_a_brief_hold_keeps_what_was_learned(self):
@@ -927,13 +932,13 @@ class TestStartingOutput:
         controller = self._controller(clock, starting_output=600, ki=0.01)
         for _ in range(3):
             self._step(controller, clock)
-        learned = controller.pid._integral
+        learned = controller.pid.components[1]
         controller.hold()
         clock[0] += 60
         controller.resume()
         clock[0] += CYCLE
         controller.step({"inside": 18.0, "outside": 5.0, "target": 18.0}, dt=CYCLE)
-        assert controller.pid._integral == pytest.approx(learned)
+        assert controller.pid.components[1] == pytest.approx(learned)
         assert not controller.started_now
 
     def test_a_first_cycle_that_failed_is_still_started_after_a_brief_hold(self):
@@ -943,7 +948,7 @@ class TestStartingOutput:
         clock[0] += 60
         controller.resume()
         self._step(controller, clock)
-        assert controller.pid._integral == pytest.approx(600)
+        assert controller.pid.components[1] == pytest.approx(600)
 
     def test_a_value_it_cannot_use_leaves_the_start_for_the_next_cycle(self):
         clock = [0.0]
@@ -997,6 +1002,7 @@ class TestAPlannedCycle:
         plan = controller.follow(self.BINDINGS, 1125.0, 16.5)
         assert [(dwell.stage.level, dwell.seconds) for dwell in plan] == [(750, CYCLE / 2), (1500, CYCLE / 2)]
         terms = controller.last_step
+        assert terms is not None
         assert (terms.input, terms.setpoint, terms.demand) == (15.0, 16.5, 1125.0)
         assert (terms.p, terms.i, terms.d, terms.kp, terms.ki, terms.kd) == (None,) * 6
 
@@ -1006,12 +1012,12 @@ class TestAPlannedCycle:
         for _ in range(50):
             controller.resume()
             controller.follow(self.BINDINGS, 0.0, 16.5)
-        assert controller.pid._integral == 0.0
+        assert controller.pid.components[1] == 0.0
 
     def test_a_cap_bounds_the_level_it_waits_at(self):
         controller = self._controller([0.0], output={"max_level": "750"})
         controller.follow(self.BINDINGS, 1500.0, 16.5)
-        assert controller.pid._integral == 750.0
+        assert controller.pid.components[1] == 750.0
 
     def test_the_next_pid_step_carries_on_from_the_plan_s_level(self):
         clock = [0.0]
@@ -1021,6 +1027,7 @@ class TestAPlannedCycle:
         clock[0] += CYCLE
         controller.resume()
         controller.step(self.BINDINGS, dt=CYCLE)
+        assert controller.last_step is not None
         assert controller.last_step.i == 1125.0
         assert (controller.started_from, controller.starting_integral, controller.started_now) == (
             "plan",
@@ -1042,6 +1049,7 @@ class TestAPlannedCycle:
         clock[0] += CYCLE
         controller.resume()
         controller.step({**self.BINDINGS, "inside": 7.5}, dt=CYCLE)
+        assert controller.last_step is not None
         assert controller.last_step.d == pytest.approx(-100.0 * (7.5 - 7.6) / CYCLE)
 
     def test_a_plan_that_stopped_long_ago_hands_over_nothing(self):
@@ -1055,6 +1063,7 @@ class TestAPlannedCycle:
         clock[0] += RESUMABLE_HOLD_SECONDS + 1
         controller.resume()
         controller.step(self.BINDINGS, dt=CYCLE)
+        assert controller.last_step is not None
         assert (controller.started_from, controller.last_step.i) == ("starting_output", 300.0)
 
     def test_a_level_that_is_not_a_number_fails_the_cycle_and_changes_nothing(self):

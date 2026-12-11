@@ -390,7 +390,7 @@ class TestDeviceSelection:
     logging only "list index out of range"."""
 
     @staticmethod
-    def _zappi(settings, serial="12345"):
+    def _zappi(settings, serial: "str | int" = "12345"):
         settings = {**settings}
         settings["zappi"] = {**settings["zappi"], "serial": serial}
         settings["zappi"].pop("fields", None)
@@ -557,7 +557,9 @@ class TestMultiDevice:
                 patch.object(Zappi, "get_data_from_myenergi", return_value=response),
                 patch.object(Zappi, "dayhour_results", return_value={}),
             ):
-                assert handler.get_data()["frq"] == expected
+                data = handler.get_data()
+                assert data is not None
+                assert data["frq"] == expected
 
     def test_a_label_with_line_protocol_specials_is_escaped(self):
         """The header is written verbatim, so an unescaped comma or space would end the tag

@@ -56,6 +56,7 @@ from toinflux.plant_model import PlantModel, rule_reads
 from toinflux.planner import (
     Commitment,
     Option,
+    Plan,
     PlanningError,
     PlanningTimeout,
     Step,
@@ -137,7 +138,7 @@ class Outlook:
             setpoint's widest search, so ``setpoint`` is where it stopped rather than the cheapest
     """
 
-    plan: object
+    plan: Plan
     sources: tuple
     values: tuple
     horizon: float
@@ -592,7 +593,8 @@ class Lookahead:
                     found = Value(MISSING) if change is None else Value(FORECAST, float(change[0]), lead=change[1])
                 else:
                     found = value_at(moment, now, forecasts=series)
-                if not found.found:
+                # A value is None only where nothing covered the moment, so this is the found test too.
+                if found.value is None:
                     reach = "" if found.reaches is None else f"; its forecasts reach {_rfc3339(found.reaches)}"
                     raise PlanningError(f"input {name!r} has no stored forecast for {_rfc3339(moment)}{reach}")
                 values[name] = float(found.value)
@@ -652,11 +654,12 @@ class Lookahead:
             static_cap = None if self.cap_reads_reading else self._cap(values)
         except RuleEvaluationError as exc:
             raise PlanningError(f"at {when}: {render_external(exc)}") from exc
-        inputs = {name: values[name] for name in self.model.inputs}
+        inputs = {name: values[name] for name in self.model.inputs}  # pyright: ignore[reportOptionalMemberAccess] - only `outlook` steps, and it refuses a missing model first
         # Each bound once to this step's inputs, so the planner, which asks at many
         # readings, works out only what the reading changes.
         pricing = None
-        if self.cost_reads_reading:
+        # The cost test repeats what cost_reads_reading already holds, so the type checker sees it.
+        if self.cost is not None and self.cost_reads_reading:
             pricing = _guarded(self.cost.bind(values, self.controlled).evaluate, when)
         penalty = None
         if self.penalty is not None:

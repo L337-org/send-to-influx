@@ -263,14 +263,13 @@ jobs:
         # outside tests/ falls outside these paths.
         run: pydoclint toinflux sendtoinflux.py scripts packaging
 
-  mypy-run:
-    # Static type check. Configured permissively (see pyproject.toml) since
-    # the codebase is not fully type-hinted yet - this just keeps obvious
-    # type errors from creeping in on code that does have hints.
+  pyright-run:
+    # Static type check, configured in pyproject.toml's [tool.pyright]. It infers types for
+    # unannotated code, so it checks the whole codebase rather than only what carries hints.
 
     runs-on: [ubuntu-latest]
 
-    name: Run mypy
+    name: Run pyright
     timeout-minutes: 10
     steps:
       - name: Check out source repository
@@ -288,8 +287,9 @@ jobs:
         # being silently re-resolved.
         run: uv sync --locked
 
-      - name: Run mypy
-        run: mypy toinflux sendtoinflux.py
+      - name: Run pyright
+        # No paths: [tool.pyright]'s include says what is checked.
+        run: pyright
 
   deb-build:
     # The package is built once, the way release.yaml builds the one people install, and the

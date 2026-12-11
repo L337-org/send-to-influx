@@ -69,6 +69,9 @@ jobs:
       - name: Run pydoclint
         run: pydoclint toinflux sendtoinflux.py scripts packaging
 
+      - name: Run pyright
+        run: pyright
+
       - name: Build .deb package
         run: packaging/deb/build-deb.sh
 

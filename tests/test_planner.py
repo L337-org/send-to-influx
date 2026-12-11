@@ -12,6 +12,7 @@ import math
 import random
 import sys
 import time
+from collections.abc import Callable, Iterable
 
 import pytest
 
@@ -34,7 +35,15 @@ OFF = Option(rung=0, outputs={"unit": 0.0}, power=0.0)
 ON = Option(rung=1, outputs={"unit": 1.0}, power=1.0)
 
 
-def steps(count, prices, lower=None, upper=None, inputs=None, options=(OFF, ON), seconds=QUARTER):
+def steps(
+    count,
+    prices: Callable[[int], float] | float,
+    lower=None,
+    upper=None,
+    inputs=None,
+    options: Iterable[Option] | Callable[[int], Iterable[Option]] = (OFF, ON),
+    seconds=QUARTER,
+):
     """Return a horizon of equal steps.
 
     Args:
@@ -210,6 +219,7 @@ def exhaustive(model, reading, horizon):
         excursion *= QUARTER / 3600.0
         if best is None or excursion < best[0] - 1e-9 or (abs(excursion - best[0]) <= 1e-9 and cost < best[1]):
             best = (excursion, cost)
+    assert best is not None, "no sequence of options was open"
     return best
 
 
@@ -273,6 +283,7 @@ def is_best(model, reading, horizon, plan):
         bool: True where it is
     """
     best = best_keeping(model, reading, horizon)
+    assert best is not None, "no sequence keeps every limit, so there is no best to be"
     drift = planner.drift_of(model)
     end = plan.steps[-1].reading
     total = plan.cost + planner._terminal(model, horizon, drift).slope * end
@@ -488,6 +499,7 @@ def best_total(model, reading, horizon):
             excursion += max(0.0, lower - current) * step.seconds / 3600.0
         if best is None or excursion < best[0] - 1e-9 or (abs(excursion - best[0]) <= 1e-9 and total < best[1]):
             best = (excursion, total)
+    assert best is not None, "the horizon has no sequence of options"
     return best
 
 
@@ -1113,6 +1125,7 @@ class TestWhatASwitchCommits:
         cycles = {"slow": 3}
         plan = make_plan(self.MODEL, 5.2, horizon, commitment=Commitment(300.0, cycles, 0.0, {}))
         best = best_committed(self.MODEL, 5.2, horizon, cycles, {})
+        assert best is not None
         end = plan.steps[-1].reading
         total = plan.cost + planner._terminal(self.MODEL, horizon, 1).slope * end
         assert total == pytest.approx(best[0], abs=1e-9)

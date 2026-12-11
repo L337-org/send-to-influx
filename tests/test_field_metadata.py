@@ -174,9 +174,10 @@ def _code_table(lines, field):
                 break
             continue
         cells = next(_rows([line]), None)
-        key = _code_key(cells[0]) if cells and len(cells) > 1 else None
-        if key is not None:
-            codes[key] = cells[1]
+        if cells and len(cells) > 1:
+            key = _code_key(cells[0])
+            if key is not None:
+                codes[key] = cells[1]
     return codes
 
 

@@ -101,7 +101,7 @@ def test_simulate_runs_with_every_option(tmp_path, capsys):
         "--offset",
         "-1",
     )
-    assert _summary(lines)
+    _summary(lines)  # asserts the summary line is there
 
 
 def test_simulate_steps_the_room_on_a_cycle_shorter_than_a_minute(tmp_path, capsys):
@@ -138,7 +138,8 @@ def test_a_document_in_the_7_0_layout_is_read_as_the_control_reads_it(tmp_path, 
         **{f"model_device_{name}": value for name, value in model["devices"].items()},
         **{f"model_input_{name}": value for name, value in model["inputs"].items()},
     )
-    assert _summary(_simulate(tmp_path, capsys, plant, 15.0, "--input", "outside=5", document=document))
+    # Asserts the summary line is there.
+    _summary(_simulate(tmp_path, capsys, plant, 15.0, "--input", "outside=5", document=document))
 
 
 def test_limits_are_dropped_where_the_devices_are_left_unchanged(tmp_path):
@@ -294,7 +295,7 @@ class _Answer(io.BytesIO):
         return self
 
     def __exit__(self, *exc):
-        return False
+        return None
 
 
 def _fetch(
@@ -667,4 +668,5 @@ def test_the_same_field_at_the_same_moment_is_the_same_value_live_in_a_plan_and_
     stale = type("Reading", (), {"timestamp": NOW - 7200, "value": 1.0})()
     spec = plant.document["inputs"]["outside"]
     live = control_process._forecast_for_now("outside", spec, {}, None, None, NOW, stale, 600)
+    assert live is not None
     assert live.value == value_at(NOW, NOW, forecasts=series).value

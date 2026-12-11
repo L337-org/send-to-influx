@@ -279,10 +279,8 @@ class Controller:
         tunings = document.get("pid") or {}
         self._setpoint_rule = _rule(tunings.get("setpoint"), names, "pid.setpoint")
         self._input_rule = _rule(document.get(CONTROLLED_KEY), names, CONTROLLED_KEY)
-        self._starting_rule = _rule(
-            tunings.get("starting_output"), names + (SETPOINT_NAME,), "pid.starting_output", optional=True
-        )
-        self._max_level_rule = _rule(output.get("max_level"), names, "output.max_level", optional=True)
+        self._starting_rule = _optional_rule(tunings.get("starting_output"), names + (SETPOINT_NAME,))
+        self._max_level_rule = _optional_rule(output.get("max_level"), names)
         #: Whether the next step must decide what the integral starts from, because nothing
         #: was carried into it: true for a new controller, and after a hold too long to resume.
         self._start_pending = True
@@ -511,15 +509,15 @@ class Controller:
         handover = min(high, level) if high is not None else level
         handover = max(low, handover) if low is not None else handover
         self.pid.set_auto_mode(False)
-        self.pid._integral = handover
+        self.pid._integral = handover  # pyright: ignore[reportAttributeAccessIssue] - simple-pid has no public setter for its state, and its stub leaves the private attribute out
         # **The derivative's memory moves with the reading, not with the last PID step.**
         # `resume` carries `_last_input` across a brief hold, and a planned cycle is one, so the
         # first PID step after hours of planning would otherwise differentiate against the reading
         # from before them. The last error is cleared rather than set: it is taken against the
         # PID's setpoint, which a planned cycle does not evaluate, and a cleared one only means
         # the first step back has no derivative on error, where a stale one would have a kick.
-        self.pid._last_input = process_variable
-        self.pid._last_error = None
+        self.pid._last_input = process_variable  # pyright: ignore[reportAttributeAccessIssue] - simple-pid has no public setter for its state, and its stub leaves the private attribute out
+        self.pid._last_error = None  # pyright: ignore[reportAttributeAccessIssue] - simple-pid has no public setter for its state, and its stub leaves the private attribute out
         # Fresh every planned cycle, so the hand-over is judged by how long ago the plan last
         # commanded, as any hold is, and a plan that stopped hours ago hands over nothing.
         self._held = {"integral": handover, "at": self._clock(), "plan": True}
@@ -561,7 +559,7 @@ class Controller:
                 starting = max(low, starting)
             if high is not None:
                 starting = min(high, starting)
-            self.pid._integral = starting
+            self.pid._integral = starting  # pyright: ignore[reportAttributeAccessIssue] - simple-pid has no public setter for its state, and its stub leaves the private attribute out
             self.started_from, self.starting_integral = "starting_output", starting
         self._start_pending = False
         self.started_now = True
@@ -643,7 +641,7 @@ class Controller:
         integral = getattr(self.pid, "_integral", None)
         if not isinstance(integral, (int, float)) or not math.isfinite(integral):
             return {}
-        state = {"integral": float(integral)}
+        state: dict[str, float | str | None] = {"integral": float(integral)}
         for name in ("_last_input", "_last_error"):
             value = getattr(self.pid, name, None)
             if isinstance(value, (int, float)) and math.isfinite(value):
@@ -698,7 +696,7 @@ class Controller:
             integral = max(low, integral)
         if high is not None:
             integral = min(high, integral)
-        self.pid._integral = float(integral)
+        self.pid._integral = float(integral)  # pyright: ignore[reportAttributeAccessIssue] - simple-pid has no public setter for its state, and its stub leaves the private attribute out
         for name in ("last_input", "last_error"):
             value = state.get(name)
             if isinstance(value, (int, float)) and math.isfinite(value):
@@ -805,14 +803,14 @@ class Controller:
                 # A plan commanded this level a moment ago, and a cycle that cannot plan carries on
                 # from it. Said by the next PID step, since a planned cycle sets this every time.
                 self._start_pending = False
-                self.started_from, self.starting_integral = "plan", float(last_output)
+                self.started_from, self.starting_integral = "plan", float(last_output)  # pyright: ignore[reportArgumentType] - set: handed and restored both need a brief hold, which held an integral
                 self._handed_over = True
             elif restored or explicit:
                 # A stored integral put back by `resume_from`, or a caller's own value: the
                 # start is decided, and `pid.starting_output` must not overwrite it.
                 self._start_pending = False
                 if restored:
-                    self.started_from, self.starting_integral = "resumed", float(last_output)
+                    self.started_from, self.starting_integral = "resumed", float(last_output)  # pyright: ignore[reportArgumentType] - set: handed and restored both need a brief hold, which held an integral
             elif last_output is None:
                 # Nothing carried in, which is the case `pid.starting_output` is for.
                 self._start_pending = True
@@ -864,26 +862,39 @@ def finite(value, where):
     return float(value)
 
 
-def _rule(text, names, where, optional=False):
-    """Parse one of a control's rule slots.
+def _rule(text, names, where):
+    """Parse one of a control's required rule slots.
 
     Args:
         text (str or None): the expression
         names (tuple): the input and parameter names a rule may reference
         where (str): the slot, for the message
-        optional (bool): whether an absent slot is acceptable
 
     Returns:
-        Rule or None: the parsed rule, None for an absent optional slot
+        Rule: the parsed rule
 
     Raises:
-        ConfigError: where a required slot is missing, or the expression does not parse
+        ConfigError: where the slot is missing, or the expression does not parse
     """
     if text is None:
-        if optional:
-            return None
         raise ConfigError(f"a control document needs {where}")
     return parse_rule(str(text), allowed_names=names)
+
+
+def _optional_rule(text, names):  # noqa: DOC502
+    """Parse one of a control's optional rule slots.
+
+    Args:
+        text (str or None): the expression
+        names (tuple): the input and parameter names a rule may reference
+
+    Returns:
+        Rule or None: the parsed rule, None for an absent slot
+
+    Raises:
+        ConfigError: where the expression does not parse
+    """
+    return None if text is None else parse_rule(str(text), allowed_names=names)
 
 
 def simulate(controller, plant, cycles, bindings_for, dt):

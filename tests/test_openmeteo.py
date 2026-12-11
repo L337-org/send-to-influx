@@ -271,7 +271,9 @@ class TestARefusedFieldCostsOnlyItself:
         with patch.object(handler.session, "get", side_effect=_refusing()) as get:
             handler.get_forecast()
         url = requests.Request("GET", "https://api.open-meteo.com/v1/forecast", params=get.call_args[1]["params"])
-        assert "hourly=temperature_2m,relative_humidity_2m&" in url.prepare().url
+        prepared = url.prepare().url
+        assert prepared is not None
+        assert "hourly=temperature_2m,relative_humidity_2m&" in prepared
 
     def test_the_other_fields_are_still_forecast(self, sample_settings, caplog):
         handler = _refusing_handler(sample_settings, ["temperature_2m", "bogus_x", "relative_humidity_2m"])

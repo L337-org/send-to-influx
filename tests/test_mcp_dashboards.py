@@ -14,6 +14,7 @@ guard is that our side keeps emitting it.
 from unittest.mock import MagicMock, patch
 
 import pytest
+from mcp.types import CallToolResult, TextContent
 
 from toinflux.exceptions import ToolParamError
 from toinflux.mcp_dashboards import (
@@ -470,6 +471,7 @@ class TestRegisterDashboardTools:
             result = anyio.run(
                 server.call_tool, "suggest_dashboard_panels", {"source": "nuki", "fields": ["stateValue"]}
             )
+        assert isinstance(result, CallToolResult) and isinstance(result.content[0], TextContent), result
         text = result.content[0].text
         assert '"field": "stateValue"' in text
         assert "batteryChargeState" not in text

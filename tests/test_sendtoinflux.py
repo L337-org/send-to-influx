@@ -571,7 +571,9 @@ class TestHelpers:
         handler.get_data.assert_called_once()
         handler.send_data.assert_called_once()
 
-    def test_an_influxdb_outage_does_not_cost_a_collector_its_interval(self, sample_settings, influx_posts):
+    def test_an_influxdb_outage_does_not_cost_a_collector_its_interval(
+        self, sample_settings, influx_posts, monkeypatch
+    ):
         """The failure this whole write path was rebuilt for. A write that could not reach
         InfluxDB used to raise out of collect_source_data, and the worker treated it like a
         device that could not be reached: it backed off from its interval to as long as 300s,
@@ -583,13 +585,16 @@ class TestHelpers:
         with patch("toinflux.influx.load_settings", return_value=sample_settings):
             handler = DataHandler(source="hue")
         handler.influx_header = "hue "
-        handler.get_data = MagicMock(return_value={"x": 1})
+        # The base class has no get_data of its own; a collector supplies one.
+        monkeypatch.setattr(handler, "get_data", MagicMock(return_value={"x": 1}), raising=False)
         handler.data = {"x": 1}
         influx_posts.side_effect = requests.exceptions.ConnectionError("down")
         args = SimpleNamespace(print=False, dump=False, settings=None)
 
         assert sendtoinflux.collect_source_data("hue", args, handler) == sample_settings["hue"]["interval"]
-        assert toinflux.writer.current().pending()
+        writer = toinflux.writer.current()
+        assert writer is not None
+        assert writer.pending()
 
     def test_run_workers_coerces_invalid_stagger_to_zero(self):
         """run_workers falls back to zero stagger when value is invalid."""
@@ -1102,8 +1107,10 @@ class TestSendHeartbeat:
             # Simulate a handler whose last get_data() cycle set a stale timestamp
             # (e.g. Octopus using a delayed reading's interval_start).
             handler.timestamp = 1000000000
+            writer = toinflux.writer.current()
+            assert writer is not None
             with (
-                patch.object(toinflux.writer.current()._session, "post") as mock_post,
+                patch.object(writer._session, "post") as mock_post,
                 patch("sendtoinflux.time.time", return_value=2000000000.0),
             ):
                 mock_post.return_value.raise_for_status = MagicMock()

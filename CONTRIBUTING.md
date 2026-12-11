@@ -292,7 +292,7 @@ uv lock
 .venv/bin/ruff check .
 .venv/bin/ruff format .
 .venv/bin/pydoclint toinflux sendtoinflux.py scripts packaging
-.venv/bin/mypy toinflux sendtoinflux.py
+.venv/bin/pyright
 ```
 
 ## Submitting your change
@@ -304,8 +304,9 @@ merging:
 - `ruff check` and `ruff format --check` - the rules and limits in `pyproject.toml`'s
   `[tool.ruff]`, and formatting.
 - `pydoclint` - docstrings agree with their signatures.
-- `mypy` - permissive config (see `pyproject.toml`'s `[tool.mypy]`); doesn't require exhaustive
-  type-hint coverage, but shouldn't introduce new errors.
+- `pyright` - type checking, configured in `pyproject.toml`'s `[tool.pyright]`.  A finding is
+  fixed, or suppressed on its line as `# pyright: ignore[ruleName] - <why it is safe>`;
+  `tests/test_repo_hygiene.py` fails a suppression with no rule or no reason.
 
 Run them all locally before pushing (see "Local development" above) to avoid CI failures.
 

@@ -236,7 +236,7 @@ def panel_spec(schema, field, tags):
     """
     meta = schema.metadata_for(field)
     kind = field_kind(meta, schema.field_types.get(field))
-    plan = _KIND_PANELS.get(kind, _UNDECLARED)
+    plan = _UNDECLARED if kind is None else _KIND_PANELS.get(kind, _UNDECLARED)
     spec = {
         "field": field,
         "panel_type": plan["panel_type"],

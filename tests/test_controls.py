@@ -40,7 +40,7 @@ from toinflux.controls import (
 from toinflux.exceptions import ConfigError
 
 
-def a_valid_control():
+def a_valid_control() -> dict:
     """Return a structurally sound control document.
 
     A deep copy of the example the store ships, so the shape the documentation hands out
@@ -657,7 +657,7 @@ class TestValidatingTheWholeStore:
 
     def test_one_broken_control_fails_the_check_and_names_it(self, state_dir):
         save_control("conservatory", a_valid_control())
-        broken = a_valid_control() | {"name": "landing"}
+        broken: dict = a_valid_control() | {"name": "landing"}
         del broken["output"]["stages"][0]["set"]["heater_near"]
         save_control("landing", broken)
         with pytest.raises(ConfigError) as exc:
@@ -982,7 +982,7 @@ class TestAnOmittedInstanceIsAmbiguousNotDistinct:
 
     def test_it_clashes_across_documents_too(self):
         first = a_valid_control()
-        second = dict(a_valid_control(), name="spare")
+        second: dict = dict(a_valid_control(), name="spare")
         second["devices"] = {key: dict(spec, instance="bridge1") for key, spec in second["devices"].items()}
         assert shared_actuator_problems({"conservatory": first, "spare": second})
 
@@ -1514,7 +1514,8 @@ class TestTheExamplesGainsMatchTheirOwnLadders:
         controller = Controller(document)
         error = self._full_output_error(document)
         bindings = {name: 0.0 for name in rule_names(document)}
-        setpoint = controller._setpoint_rule.evaluate(bindings)
+        assert controller.setpoint_rule is not None, "every example sets a setpoint"
+        setpoint = controller.setpoint_rule.evaluate(bindings)
         bindings[document["controls"]] = setpoint - error / 2
         plan = controller.step(bindings, dt=document["output"]["cycle_seconds"])
         cycle = document["output"]["cycle_seconds"]
@@ -2584,6 +2585,7 @@ class TestTheSevenZeroLayout:
         """`model:` with nothing indented under it is no model, not a reason to leave the terms
         in `parameters`, where nothing reads them and the control would never plan."""
         document = copy.deepcopy(SEVEN_ZERO) | {section: None}
+        current: dict
         current, moves = upgrade_layout(document)
         assert current["model"]["constant"] == 0.0 and current["parameters"] == {"floor": 8.0}
         assert current["acting"]["when"] == "outside < 12" and "enable_when" not in current

@@ -19,7 +19,7 @@ import inspect
 from mcp.server.mcpserver.exceptions import ToolError
 
 from toinflux.control_record import PLAN_SOURCE, RECORD_SOURCE, ControlRecord, PlanRecord, record_destination
-from toinflux.exceptions import ConfigError, ToInfluxError, ToolParamError
+from toinflux.exceptions import ConfigError, InternalError, ToInfluxError, ToolParamError
 from toinflux.general import (
     FORECAST_SOURCE_SUFFIX,
     INSTANCED_SOURCES,
@@ -38,7 +38,8 @@ from toinflux.influx import DataHandler, forecast_field_name
 # translation catches. It was a tuple of two types, and a tuple is a list that goes stale: ConfigError
 # was never in it, so an unconfigured device answered "Error executing tool list_fields" and nothing
 # else - exactly the failure the translation exists to prevent, left live by the enumeration.
-# Anything that is not a ToInfluxError is a bug in this server, and its text stays in the log.
+# Anything that is not a ToInfluxError is a bug in this server, and its text stays in the log;
+# InternalError is how this project raises one on purpose.
 
 # Set on every wrapper translate_failures() builds, so the surface guard in
 # tests/test_mcp_surface.py can ask the built server - rather than the source of the
@@ -228,7 +229,7 @@ class SideRecord(DataHandler):
     MCP_LIVE_STATE = False
     MCP_FORECAST_KIND = "values stamped at the time they apply"
 
-    def __init__(self, settings_file=None):  # noqa: DOC502
+    def __init__(self, settings_file=None):  # noqa: DOC503
         """Build the reader on its source's own settings section, so it reads that database.
 
         Args:
@@ -236,12 +237,18 @@ class SideRecord(DataHandler):
 
         Raises:
             ConfigError: the source has no usable section
+            InternalError: the class has no side measurement, which is a fault in this module
         """
+        side = self.SIDE
+        if side is None:
+            raise InternalError(
+                "building a side measurement's reader: the class was built directly, not by side_record_class"
+            )
         super().__init__(self.PARENT, settings_file=settings_file)
-        self.source = f"{self.PARENT}_{self.SIDE.key}"
-        self.MCP_MEASUREMENT = self.SIDE.measurement
-        self.MCP_DESCRIPTION = self.SIDE.description
-        self.MCP_FIELD_METADATA = dict(self.SIDE.fields)
+        self.source = f"{self.PARENT}_{side.key}"
+        self.MCP_MEASUREMENT = side.measurement
+        self.MCP_DESCRIPTION = side.description
+        self.MCP_FIELD_METADATA = dict(side.fields)
 
 
 @functools.cache

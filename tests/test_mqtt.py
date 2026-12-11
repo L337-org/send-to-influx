@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from paho.mqtt import client as mqtt_client
+from paho.mqtt.enums import CallbackAPIVersion
 from toinflux.mqtt import MqttDataHandler
 from toinflux.exceptions import ConfigError, SourceConnectionError
 
@@ -89,7 +90,7 @@ class TestMqttDataHandler:
         with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
             _drive_callbacks(mock_client_cls.return_value, [])
             handler.collect_mqtt_messages("nuki/+/+", WINDOW)
-            assert mock_client_cls.call_args.kwargs["callback_api_version"] is mqtt_client.CallbackAPIVersion.VERSION2
+            assert mock_client_cls.call_args.kwargs["callback_api_version"] is CallbackAPIVersion.VERSION2
 
     def test_connect_failure_raises_source_connection_error(self, sample_settings):
         """A network-level connect failure (OSError family) maps to SourceConnectionError."""
@@ -393,12 +394,12 @@ class TestStreamMqttMessages:
                 handler.settings["mqtt"], "broker.example", 1883, "nuki/+/+", queue.Queue()
             )
         with caplog.at_level(logging.WARNING):
-            client.on_disconnect(client, None, None, _FakeReasonCode(True), None)
+            client.on_disconnect(client, None, None, _FakeReasonCode(True), None)  # pyright: ignore[reportOptionalCall, reportArgumentType, reportCallIssue] - the callback the handler installed, called with stand-ins for paho's flags and reason code
         assert "connection to broker.example:1883 lost" in caplog.text
         caplog.clear()
         state["stopping"].set()
         with caplog.at_level(logging.WARNING):
-            client.on_disconnect(client, None, None, _FakeReasonCode(True), None)
+            client.on_disconnect(client, None, None, _FakeReasonCode(True), None)  # pyright: ignore[reportOptionalCall, reportArgumentType, reportCallIssue] - the callback the handler installed, called with stand-ins for paho's flags and reason code
         assert "lost" not in caplog.text
 
     def test_enables_automatic_reconnect(self, sample_settings):
@@ -567,7 +568,7 @@ class TestStreamMqttMessages:
                 interval=300,
                 should_stop=_stop_after_iterations(0),
             )
-            assert mock_client_cls.call_args.kwargs["callback_api_version"] is mqtt_client.CallbackAPIVersion.VERSION2
+            assert mock_client_cls.call_args.kwargs["callback_api_version"] is CallbackAPIVersion.VERSION2
 
 
 class TestRunStreamLoop:

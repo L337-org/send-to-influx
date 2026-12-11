@@ -19,6 +19,7 @@ def _load():
     directory the shipped-file checks read, and one a test run should leave as it found it.
     """
     spec = importlib.util.spec_from_file_location("locked_wheels", REPO_ROOT / "packaging" / "deb" / "locked_wheels.py")
+    assert spec is not None and spec.loader is not None, "packaging/deb/locked_wheels.py could not be loaded"
     module = importlib.util.module_from_spec(spec)
     previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     try:
