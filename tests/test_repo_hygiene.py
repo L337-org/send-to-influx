@@ -252,11 +252,11 @@ def _declared_minimum_pythons():
     assert floor, f"requires-python is {requires!r}, which states no 3.x lower bound"
     found["pyproject requires-python"] = int(floor.group(1))
 
-    targets = pyproject.get("tool", {}).get("black", {}).get("target-version")
-    assert targets, "could not find [tool.black] target-version in pyproject.toml"
-    minors = [int(m.group(1)) for m in map(re.compile(r"py3(\d+)").fullmatch, targets) if m]
-    assert minors, f"target-version {targets!r} names no py3XX version"
-    found["black target-version"] = min(minors)
+    target = pyproject.get("tool", {}).get("ruff", {}).get("target-version")
+    assert target, "could not find [tool.ruff] target-version in pyproject.toml"
+    minor = re.fullmatch(r"py3(\d+)", target)
+    assert minor, f"target-version {target!r} names no py3XX version"
+    found["ruff target-version"] = int(minor.group(1))
 
     build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
     deb = re.search(r"^PYTHON_MIN_SUPPORTED_MINOR=(\d+)", build, re.M)
@@ -294,7 +294,7 @@ def test_the_supported_python_floor_is_declared_consistently():
 
     `requires-python` gates installation, the .deb's PYTHON_MIN_SUPPORTED_MINOR drives its
     `Depends:` and the venv symlinks, the CI matrix decides what is actually tested, and
-    black's target-version decides what syntax the formatter may emit. Raise the floor in one
+    ruff's target-version decides what syntax the formatter may emit and the linter accepts. Raise the floor in one
     and forget another, and the failure is remote from the cause: a package that installs on a
     version nothing tested, or formatting a supported interpreter cannot parse.
 
@@ -459,63 +459,74 @@ def test_the_docstring_exemption_matches_the_decorators_in_use():
     A tool's docstring *is* its advertised description, and the schema alongside it already
     carries every parameter's type - so CS.6.14 hands it to the AI-consumer rules rather than to
     CS.6's, where D417 would demand an `Args:` block duplicating the schema on every session that
-    loads the surface. tox.ini exempts them by matching the decorator, which is a regex over
-    decorator source, and a regex goes stale silently: rename `register_tool` and the advertised
-    descriptions quietly fall under rules that are wrong for them.
+    loads the surface. pyproject.toml exempts them through ruff's `ignore-decorators`, which
+    names the decorator by its fully-qualified path, and a path goes stale silently: rename
+    `register_tool` or move it to another module and the advertised descriptions quietly fall
+    under rules that are wrong for them.
 
     Prompts and resources are **not** exempt, and are asserted absent below. Both pass
     `description=` explicitly at registration, so their docstrings reach no client at all and
     there is nothing to trade off - they follow the ordinary convention like any other code.
     They were exempt once on the assumption that "registered" meant "advertised".
 
-    Asserts in every direction. Every tool decorator in use is matched, so a rename fails here;
-    the count is floored, so a scan that found nothing cannot pass; and the two dead entries
-    cannot come back.
+    Asserts in every direction. Every tool decorator in use resolves, through its module's
+    imports, to a path the setting names, so a rename or a move fails here; the setting names
+    nothing that is not in use; the scan must find something, so a scan that found nothing
+    cannot pass; and the two dead entries cannot come back.
     """
     import ast
-    import configparser
 
-    config = configparser.ConfigParser()
-    config.read(REPO_ROOT / "tox.ini")
-    pattern = config["flake8"]["ignore-decorators"]
-    exempt = re.compile(pattern)
+    configured = _pyproject().get("tool", {}).get("ruff", {}).get("lint", {}).get("pydocstyle", {})
+    exempt = configured.get("ignore-decorators")
+    assert exempt, "could not find [tool.ruff.lint.pydocstyle] ignore-decorators in pyproject.toml"
 
-    # Decorator expressions applied to functions in the registration modules. Matched by
-    # source text rather than by name, because flake8-docstrings sees the whole call for a
-    # decorator that takes arguments.
-    found = []
-    for module in ("mcp_read.py", "mcp_write.py", "mcp_dashboards.py", "mcp_prompts.py", "mcp_resources.py"):
-        tree = ast.parse((REPO_ROOT / "toinflux" / module).read_text(encoding="utf-8"))
+    # Ruff matches a decorator by the qualified name it resolves to, so this resolves each one
+    # the same way: the bare name at the call site, looked up in the module's own imports.
+    found = {}
+    # Every module, not a list of the ones that register tools: a list of five left out
+    # mcp_controls.py and its nine tools when it arrived.
+    for path in sorted((REPO_ROOT / "toinflux").glob("*.py")):
+        module = path.name
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        imported = {
+            alias.asname or alias.name: f"{node.module}.{alias.name}"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module
+            for alias in node.names
+        }
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for decorator in node.decorator_list:
-                source = ast.unparse(decorator)
-                if "register_tool" in source:
-                    found.append(f"{module}:{node.name}: {source.splitlines()[0]}")
+                call = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if isinstance(call, ast.Name) and "register_tool" in call.id:
+                    where = f"{module}:{node.name}"
+                    found[where] = imported.get(call.id, f"<{call.id}, not imported by {module}>")
 
     # One, not a count. The floor exists so a scan that matched nothing cannot pass vacuously;
     # anything higher is the number of tools in disguise, and would fail the day one is removed
     # for reasons that have nothing to do with the exemption this checks.
     assert found, "found no tool registrations at all, so this check is not seeing the surface it protects"
     for dead in ("prompt", "_register_resource"):
-        assert dead not in pattern, (
-            f"tox.ini's ignore-decorators names {dead!r}, but that registration passes "
-            f"`description=` explicitly, so its docstring reaches no client and the exemption "
-            f"buys nothing. It follows the ordinary convention."
+        named = [entry for entry in exempt if entry.rsplit(".", 1)[-1] == dead]
+        assert not named, (
+            f"ignore-decorators names {named!r}, but that registration passes `description=` "
+            f"explicitly, so its docstring reaches no client and the exemption buys nothing. It "
+            f"follows the ordinary convention."
         )
-    unmatched = [f for f in found if not exempt.search(f.split(": ", 1)[1])]
+    unmatched = sorted(f"{where} -> {path}" for where, path in found.items() if path not in exempt)
     assert not unmatched, (
-        f"tox.ini's ignore-decorators pattern {pattern!r} no longer matches these registration "
-        f"decorators, so their advertised docstrings would fall under the CS.6 rules:\n  " + "\n  ".join(unmatched)
+        f"ignore-decorators {exempt!r} does not name the path these registration decorators "
+        f"resolve to, so their advertised docstrings would fall under the CS.6 rules:\n  " + "\n  ".join(unmatched)
     )
-
+    unused = sorted(set(exempt) - set(found.values()))
+    assert not unused, f"ignore-decorators names {unused!r}, which no tool registration uses"
 
 def test_every_tool_with_signature_hints_is_exempted_from_doc108():
     """Each @register_tool function carries `# noqa: DOC108` exactly when it needs one.
 
-    tox.ini's `ignore-decorators` covers the D codes and stops there: it is a
-    flake8-docstrings option, and pydoclint 0.9.1 has no decorator-based exemption at all.
+    ruff's `ignore-decorators` covers the D codes and stops there: pydoclint has no
+    decorator-based exemption at all.
     So the DOC half of the same exemption is per function, and nothing in the config would
     notice a new tool missing it.
 
@@ -533,8 +544,9 @@ def test_every_tool_with_signature_hints_is_exempted_from_doc108():
     # DOC101 and DOC103 too, and will carry DOC201 when that comes off the ignore list.
     marker = "DOC108"
     wrong = []
-    for module in ("mcp_read.py", "mcp_write.py", "mcp_dashboards.py"):
-        path = REPO_ROOT / "toinflux" / module
+    # Every module, for the reason the test above gives.
+    for path in sorted((REPO_ROOT / "toinflux").glob("*.py")):
+        module = path.name
         lines = path.read_text(encoding="utf-8").splitlines()
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -580,7 +592,7 @@ def test_no_docstring_uses_the_reStructuredText_field_syntax():
     """Every docstring uses Google sections, not reST field lists.
 
     CS.6.3 is one format per project, and the linter cannot enforce it here: tests/ is exempt
-    from D and DOC in tox.ini, so a `:param x:` under tests/ passes CI in silence. That is not
+    from D and DOC in pyproject.toml, so a `:param x:` under tests/ passes CI in silence. That is not
     hypothetical - three files under tests/ kept 43 reST fields through a conversion that was
     reported as covering the repository, and nothing failed.
 
@@ -641,7 +653,7 @@ def test_every_returns_entry_carries_a_type():
     """Every `Returns:` entry starts with a type, as this project's convention requires.
 
     The code is largely unannotated, so the docstring is the only place a return type is
-    written down - which is why `arg-type-hints-in-docstring` is True in tox.ini. pydoclint
+    written down - which is why `arg-type-hints-in-docstring` is True in pyproject.toml. pydoclint
     enforces that for *arguments* (DOC109, DOC110) but has no equivalent for the return, so a
     `Returns:` entry with no type passes every gate.
 
@@ -1392,10 +1404,10 @@ def _module_level_rebindings(source):
     """Return every module-level name this source assigns, defines or classes twice.
 
     Imports are deliberately not counted, and neither is a function or class redefinition
-    that shadows an import: pyflakes already reports both as F811, and flake8 is a required
+    that shadows an import: ruff already reports both as F811, and ruff is a required
     check here, so counting them again would put two failures on one fault. What F811 does
     *not* see is a plain assignment rebound - `X = re.compile(...)` twice - which is the
-    case this exists for. Verified by probing pyflakes rather than assumed.
+    case this exists for. Verified by probing ruff rather than assumed.
 
     Only the module's own top-level statements, so a name defined once in each arm of an
     `if TYPE_CHECKING:` or a `try/except ImportError` is not reported: those are one binding
@@ -1492,8 +1504,8 @@ def test_the_rebinding_guard_leaves_legitimate_code_alone(source):
     module's own top-level statements count.
 
     The last two are real faults that this guard deliberately does not report, because
-    pyflakes already reports both as F811 and flake8 is a required check. Two failures for
-    one fault teaches people to read neither. Probed against pyflakes rather than assumed:
+    ruff already reports both as F811 and is a required check. Two failures for
+    one fault teaches people to read neither. Probed against ruff rather than assumed:
     it flags a repeated import and a function shadowing one, and stays silent on a repeated
     assignment, which is the gap this fills.
     """

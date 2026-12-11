@@ -60,8 +60,11 @@ jobs:
       - name: Run pytest
         run: pytest -v -n auto
 
-      - name: Run flake8
-        run: flake8
+      - name: Run ruff lint
+        run: ruff check .
+
+      - name: Run ruff format check
+        run: ruff format --check .
 
       - name: Build .deb package
         run: packaging/deb/build-deb.sh

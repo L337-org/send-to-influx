@@ -202,12 +202,13 @@ jobs:
           INFLUX2_TEST_ORG: ci
         run: pytest -m integration -v
 
-  flake8-run:
-    # Runs flake8 as an alternative, faster(?) linter
+  ruff-run:
+    # Lint and format check. The ruff that runs is the dev-group pin resolved through uv.lock,
+    # the same one a developer's `uv sync` installs, so CI and a local run cannot disagree.
 
     runs-on: [ubuntu-latest]
 
-    name: Run flake8
+    name: Run ruff
     timeout-minutes: 10
     steps:
       - name: Check out source repository
@@ -225,8 +226,11 @@ jobs:
         # being silently re-resolved.
         run: uv sync --locked
 
-      - name: Run flake8
-        run: flake8
+      - name: Run ruff lint
+        run: ruff check .
+
+      - name: Run ruff format check
+        run: ruff format --check .
 
   mypy-run:
     # Static type check. Configured permissively (see pyproject.toml) since

@@ -51,8 +51,8 @@ uv lock                              # after changing a dependency or the versio
 .venv/bin/pytest -v tests/test_hue.py::TestClass::test_name  # single test
 
 # Lint / format
-.venv/bin/flake8
-.venv/bin/black .                    # auto-format
+.venv/bin/ruff check .
+.venv/bin/ruff format .              # auto-format; CI runs `ruff format --check .`
 .venv/bin/mypy toinflux sendtoinflux.py
 ```
 
@@ -363,7 +363,7 @@ Each has been raised before and declined with reasons recorded.
 ## Docstrings
 
 **Google style**, with the type in each `Args:` and `Returns:` entry, because this code carries
-no annotations. The convention and its exemptions live in `tox.ini`. No Sphinx `:param:` form.
+no annotations. The convention and its exemptions live in `pyproject.toml`. No Sphinx `:param:` form.
 
 - A procedure needs `-> None` on its signature, not `Returns: None`. A bare `return` counts as
   returning something to pydoclint; the annotation is what stops it asking.
