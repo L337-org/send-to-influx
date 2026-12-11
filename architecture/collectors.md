@@ -310,9 +310,9 @@ the token.
   record on the handler forgot what had been said, so an outage made a daily warning new again.
 - **The plan and the completed dispatches fail separately** (`_dispatch_problems`), each once per
   outage, because a completed dispatch leaves the API about 12 hours after it ends and a failing
-  plan must not lose it. Octopus fails plan requests often and transiently. **Every device's plan is read
-  before anything is written**, so a device that fails leaves the current plan unwritten rather
-  than written without it.
+  plan must not lose it. Octopus fails plan requests often and transiently. **Every device's plan
+  is read before anything is written**, so a device that fails leaves the current plan unwritten
+  rather than written without it.
 - **The current plan** (`octopus_planned_dispatches`) is summed over devices, one point per
   half-hour from the current one to `PLAN_AHEAD_HOURS`, **every half-hour written, 0 where none is
   planned**, so a dispatch a revision drops is overwritten, and as far as the last plan was written
