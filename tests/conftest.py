@@ -25,6 +25,19 @@ def _forget_written_fields():
 
 
 @pytest.fixture(autouse=True)
+def _forget_octopus_problems():
+    """Empty Octopus's per-worker problem records, before every test.
+
+    Module state for the same reason: they outlive a handler on purpose, so without this a
+    problem one test reports is "already said" in the next, and its WARNING becomes DEBUG.
+    """
+    from toinflux import octopus
+
+    octopus._TARIFF_PROBLEMS.clear()
+    octopus._DISPATCH_PROBLEMS.clear()
+
+
+@pytest.fixture(autouse=True)
 def _influx_writer(tmp_path, monkeypatch):
     """Give every test a writer of its own: inline, with its spool in the test's directory.
 

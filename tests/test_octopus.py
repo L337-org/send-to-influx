@@ -10,6 +10,14 @@ from toinflux.octopus import Octopus
 from toinflux.exceptions import NotPublishedError, SourceConnectionError
 
 
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch):
+    """Record the retry's pauses instead of sleeping through them."""
+    taken = []
+    monkeypatch.setattr("toinflux.octopus._pause", taken.append)
+    return taken
+
+
 def _octopus_settings(base):
     """Build minimal settings dict for Octopus tests."""
     settings = {**base}
@@ -208,7 +216,7 @@ class TestOctopus:
                 assert auth_used == ("test_api_key", "")
 
 
-# Recorded from the live API on 2 December 2026, region C. Agile
+# Recorded from the live API, region C. Agile
 # (AGILE-24-10-01/E-1R-AGILE-24-10-01-C, period 21:00Z-23:00Z): half-hour periods, newest first.
 AGILE_RATES = {
     "count": 4,
@@ -466,7 +474,7 @@ class TestRatesAhead:
             _fetch(handler)
 
     def test_a_tariff_that_publishes_nothing_is_said_and_nothing_is_written(self, sample_settings):
-        """Recorded on 2 December 2026 for IOG-SMB-VAR-24-10-29 region L: no public rates at all.
+        """Recorded for IOG-SMB-VAR-24-10-29 region L: no public rates at all.
         Nothing is invented in their place."""
         empty = {"count": 0, "next": None, "previous": None, "results": []}
         with pytest.raises(NotPublishedError, match="Octopus publishes no unit rates ahead for tariff"):
@@ -507,8 +515,8 @@ class TestRatesAhead:
         assert Octopus.forecast_lead_hours_for({"forecast_hours": [3]}) == []
 
 
-# The account's answers, recorded from the GraphQL API on 2 December 2026 with the account
-# number, MPAN and token replaced. The error is the real answer to a wrong key.
+# The account's answers, recorded from the GraphQL API with the account number, MPAN and token
+# replaced. The error is the real answer to a wrong key.
 TOKEN = {"data": {"obtainKrakenToken": {"token": "eyJ-recorded-token-replaced"}}}
 VIEWER = {"data": {"viewer": {"accounts": [{"number": "A-00000000"}]}}}
 WRONG_KEY = {
@@ -716,7 +724,7 @@ class TestTariffDiscovery:
 
 
 def test_a_tariff_with_no_current_rate_is_warned_about_once(sample_settings, caplog):
-    """Recorded on 2 December 2026: IOG-SMB-VAR-24-10-29 region L publishes no rates at all."""
+    """Recorded: IOG-SMB-VAR-24-10-29 region L publishes no rates at all."""
     import logging
 
     handler = _handler(sample_settings)
@@ -734,6 +742,23 @@ def test_a_tariff_with_no_current_rate_is_warned_about_once(sample_settings, cap
         "Octopus publishes no current unit rate for tariff 'E-1R-IOG-SMB-VAR-24-10-29-L' of product "
         "'IOG-SMB-VAR-24-10-29', so 'octopus' collects none"
     ]
+
+
+def test_a_rebuilt_handler_remembers_what_was_said(sample_settings, caplog):
+    """A worker builds a new handler after every failed collection; the daily line stays daily."""
+    import logging
+
+    reading = {"results": [{"consumption": 0.1}]}
+    empty = {"count": 0, "next": None, "previous": None, "results": []}
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            handler = _handler(sample_settings)
+            post, _ = _account(TOKEN, VIEWER, _agreements(_agreement(*IOG)))
+            get = MagicMock(side_effect=_mock_get([reading, empty]))
+            with patch.object(handler.session, "post", post), patch.object(handler.session, "get", get):
+                handler.get_data()
+    said = [r.getMessage() for r in caplog.records if "publishes no current unit rate" in r.getMessage()]
+    assert len(said) == 1
 
 
 def test_a_tariff_with_no_current_rate_is_said_again_daily_not_hourly(sample_settings, caplog):
@@ -831,8 +856,8 @@ def test_a_failed_rate_request_costs_the_rate_not_the_consumption(sample_setting
 # replaced. Every energy arrived as a string, the GraphQL Decimal's serialisation, and negative:
 # import, on the plan as on the completed dispatches. A plan's dispatch started on a half-hour,
 # and one longer than a half-hour carried -3.889 kWh per half-hour (-15.556 over two hours).
-# The shapes agree with the schema's introspection on 2 December 2026. The errors are the
-# recorded answers, which every one cleared by the next poll.
+# The shapes agree with the schema's introspection. The errors are the recorded answers, which
+# every one cleared by the next poll.
 DEVICE = "00000000-0000-4000-8000-000000000001"
 DEVICES = {"data": {"devices": [{"id": DEVICE}]}}
 NIGHT = int(datetime(2026, 11, 27, 22, 10, tzinfo=timezone.utc).timestamp())
@@ -869,6 +894,24 @@ PLANNED_ERROR = {
         }
     ],
     "data": {"flexPlannedDispatches": None},
+}
+
+# The code, message and description as logged from a live answer; the rest of its shape follows
+# PLANNED_ERROR, the refusal recorded whole.
+COMPLETED_ERROR = {
+    "errors": [
+        {
+            "message": "Unable to fetch completed dispatches.",
+            "locations": [{"line": 1, "column": 19}],
+            "path": ["completedDispatches"],
+            "extensions": {
+                "errorType": "APPLICATION",
+                "errorCode": "KT-CT-4341",
+                "errorDescription": "Unable to fetch completed dispatches.",
+            },
+        }
+    ],
+    "data": {"completedDispatches": None},
 }
 
 
@@ -1063,7 +1106,7 @@ class TestAFailedPoll:
 
         handler = _dispatch_handler(sample_settings)
         done = {"start": "2026-11-28T04:30:00+00:00", "end": "2026-11-28T05:00:00+00:00", "delta": "-1.75"}
-        post, _ = _kraken([PLANNED_ERROR, PLANNED_ERROR, _planned()], [_completed(done)] * 3)
+        post, _ = _kraken([PLANNED_ERROR] * 8 + [_planned()], [_completed(done)] * 3)
         with caplog.at_level(logging.INFO):
             first = _collect(handler, post, NIGHT)
             _collect(handler, post, NIGHT + 300)
@@ -1073,7 +1116,7 @@ class TestAFailedPoll:
         assert said == [
             f"Could not collect the planned dispatches for 'octopus': reading the planned dispatches of device "
             f"{DEVICE!r} failed: Octopus answered ['KT-CT-4340: Unable to fetch planned dispatches. "
-            "(Unable to fetch planned dispatches.)']"
+            "(Unable to fetch planned dispatches.)'] (4 attempt(s))"
         ]
         assert "Collecting the planned dispatches for 'octopus' again (after 2 failure(s))" in caplog.text
         assert _current(recovered), "and the plan is written again once it answers"
@@ -1081,24 +1124,120 @@ class TestAFailedPoll:
     def test_a_failed_plan_writes_no_revision_and_the_next_answer_is_one(self, sample_settings):
         handler = _dispatch_handler(sample_settings)
         plan = _planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00"))
-        post, _ = _kraken([plan, PLANNED_ERROR, plan], [_completed()] * 3)
+        post, _ = _kraken([plan] + [PLANNED_ERROR] * 4 + [plan], [_completed()] * 3)
         _collect(handler, post, NIGHT)
         assert _collect(handler, post, NIGHT + 300) == []
         assert _measurement(_collect(handler, post, NIGHT + 600), "octopus_planned_dispatch_revisions") == []
 
     def test_a_refused_token_is_not_used_again(self, sample_settings):
         handler = _dispatch_handler(sample_settings)
-        post, calls = _kraken([PLANNED_ERROR, _planned()], [_completed()] * 2)
+        refused = {"errors": [{"message": "Invalid data.", "extensions": {"errorCode": "KT-CT-1139"}}]}
+        post, calls = _kraken([refused, _planned()], [_completed()])
         _collect(handler, post, NIGHT)
-        _collect(handler, post, NIGHT + 300)
         assert sum("obtainKrakenToken" in call["json"]["query"] for call in calls) == 2
+
+    def test_a_token_is_kept_when_octopus_could_not_fetch_the_plan(self, sample_settings):
+        handler = _dispatch_handler(sample_settings)
+        post, calls = _kraken([PLANNED_ERROR, _planned()], [_completed()])
+        _collect(handler, post, NIGHT)
+        assert sum("obtainKrakenToken" in call["json"]["query"] for call in calls) == 1
+
+    def test_one_refusal_is_retried_within_the_cycle_and_not_warned_about(self, sample_settings, caplog, pauses):
+        import logging
+
+        handler = _dispatch_handler(sample_settings)
+        plan = _planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00"))
+        post, _ = _kraken([PLANNED_ERROR, plan], [_completed()])
+        with caplog.at_level(logging.DEBUG):
+            points = _collect(handler, post)
+        assert _current(points), "the plan is written in the cycle that was refused"
+        assert pauses == [5]
+        assert not [r for r in caplog.records if r.levelno >= logging.INFO and "dispatches" in r.getMessage()]
+        assert "trying again in 5 seconds" in caplog.text
+
+    def test_refusals_are_retried_with_a_growing_pause(self, sample_settings, pauses):
+        handler = _dispatch_handler(sample_settings)
+        post, calls = _kraken([PLANNED_ERROR] * 2 + [_planned()], [_completed()])
+        _collect(handler, post)
+        assert pauses == [5, 10]
+        assert sum("flexPlannedDispatches" in call["json"]["query"] for call in calls) == 3
+
+    def test_refusals_stop_after_three_retries(self, sample_settings, pauses):
+        handler = _dispatch_handler(sample_settings)
+        post, calls = _kraken([PLANNED_ERROR] * 4, [_completed()])
+        _collect(handler, post)
+        assert pauses == [5, 10, 20]
+        assert sum("flexPlannedDispatches" in call["json"]["query"] for call in calls) == 4
+
+    def test_a_completed_refusal_is_retried_and_keeps_the_token(self, sample_settings, pauses):
+        handler = _dispatch_handler(sample_settings)
+        post, calls = _kraken([_planned()], [COMPLETED_ERROR, COMPLETED_ERROR, _completed()])
+        _collect(handler, post)
+        assert pauses == [5, 10]
+        assert sum("obtainKrakenToken" in call["json"]["query"] for call in calls) == 1
+
+    def test_a_refusal_mixed_with_another_error_is_not_octopus_s_own(self, sample_settings, pauses):
+        handler = _dispatch_handler(sample_settings)
+        refused = {"message": "Invalid data.", "extensions": {"errorCode": "KT-CT-1139"}}
+        mixed = {"errors": PLANNED_ERROR["errors"] + [refused], "data": {"flexPlannedDispatches": None}}
+        post, calls = _kraken([mixed, mixed], [_completed()])
+        _collect(handler, post)
+        assert pauses == [5], "retried once, as any other failure"
+        # A token for each plan attempt, both dropped, and a third for the completed dispatches.
+        assert sum("obtainKrakenToken" in call["json"]["query"] for call in calls) == 3, "and the token dropped"
+
+    def test_each_attempt_writes_the_plan_from_its_own_time(self, sample_settings, monkeypatch):
+        handler = _dispatch_handler(sample_settings)
+        post, _ = _kraken([PLANNED_ERROR, _planned()], [_completed()])
+        boundary = NIGHT // 1800 * 1800 + 1800
+        clock = [boundary - 10]
+        # The retry's pause carries the clock over the half-hour boundary.
+        monkeypatch.setattr("toinflux.octopus._pause", lambda seconds: clock.__setitem__(0, boundary + 25))
+        with (
+            patch.object(handler.session, "post", post),
+            patch("toinflux.octopus.time.time", side_effect=lambda: clock[0]),
+        ):
+            points = handler.get_side_points()
+        assert min(_current(points)) == boundary
+
+    def test_a_timeout_is_retried_only_once(self, sample_settings, caplog, pauses):
+        import logging
+
+        handler = _dispatch_handler(sample_settings)
+        slow = requests.exceptions.ReadTimeout("slow")
+        post, calls = _kraken([_planned()], [slow, slow])
+        with caplog.at_level(logging.WARNING):
+            _collect(handler, post)
+        assert pauses == [5]
+        assert sum("completedDispatches" in call["json"]["query"] for call in calls) == 2
+        assert "(2 attempt(s))" in caplog.text
+
+    def test_a_completed_read_is_retried_too(self, sample_settings, caplog):
+        import logging
+
+        handler = _dispatch_handler(sample_settings)
+        done = {"start": "2026-11-28T04:30:00+00:00", "end": "2026-11-28T05:00:00+00:00", "delta": "-1.75"}
+        post, _ = _kraken([_planned()], [requests.exceptions.ReadTimeout("slow"), _completed(done)])
+        with caplog.at_level(logging.WARNING):
+            points = _collect(handler, post)
+        assert _measurement(points, "octopus_completed_dispatches")
+        assert "completed dispatches" not in caplog.text
+
+    def test_a_rebuilt_handler_does_not_repeat_a_dispatch_warning(self, sample_settings, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING):
+            for _ in range(2):
+                post, _ = _kraken([PLANNED_ERROR] * 4, [_completed()])
+                _collect(_dispatch_handler(sample_settings), post)
+        assert len([r for r in caplog.records if "planned dispatches" in r.getMessage()]) == 1
 
     def test_an_unreadable_energy_is_refused_naming_the_dispatch(self, sample_settings, caplog):
         import logging
 
         handler = _dispatch_handler(sample_settings)
         post, _ = _kraken(
-            [_planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00", "lots"))], [_completed()]
+            [_planned(_dispatch("2026-11-27T23:30:00+00:00", "2026-11-28T00:00:00+00:00", "lots"))] * 2, [_completed()]
         )
         with caplog.at_level(logging.WARNING):
             assert _collect(handler, post) == []
@@ -1109,7 +1248,7 @@ class TestAFailedPoll:
 
         handler = _dispatch_handler(sample_settings)
         backwards = {"start": "2026-11-28T05:00:00+00:00", "end": "2026-11-28T04:30:00+00:00", "delta": "-1"}
-        post, _ = _kraken([_planned()], [_completed(backwards)])
+        post, _ = _kraken([_planned()], [_completed(backwards)] * 2)
         with caplog.at_level(logging.WARNING):
             points = _collect(handler, post)
         assert _measurement(points, "octopus_completed_dispatches") == []
@@ -1195,7 +1334,7 @@ class TestTheAccount:
         import logging
 
         handler = _dispatch_handler(sample_settings)
-        post, _ = _kraken([PLANNED_ERROR], [requests.exceptions.ConnectionError("refused")])
+        post, _ = _kraken([PLANNED_ERROR] * 4, [requests.exceptions.ConnectionError("refused")] * 2)
         with caplog.at_level(logging.DEBUG):
             _collect(handler, post)
         assert "sk_live_distinctive_key_value" not in caplog.text
