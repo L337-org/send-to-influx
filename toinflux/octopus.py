@@ -410,7 +410,7 @@ class Octopus(DataHandler):
             )
         return found.pop()
 
-    def _kraken_token(self):
+    def _kraken_token(self):  # noqa: DOC502
         """Return a Kraken token for the account key, fetching one where none is held or it is due to expire.
 
         Neither the key nor the token is ever put in a message.
@@ -436,7 +436,7 @@ class Octopus(DataHandler):
         self._token, self._token_until = answer["token"], until
         return self._token
 
-    def _graphql(self, query, variables, doing, token=None):
+    def _graphql(self, query, variables, doing, token=None):  # noqa: DOC503
         """Run one GraphQL query and return its ``data``.
 
         Args:
@@ -506,7 +506,7 @@ class Octopus(DataHandler):
         return response.json()
 
     @staticmethod
-    def _parse_interval_start(interval_start):
+    def _parse_interval_start(interval_start):  # noqa: DOC502
         """Convert an Octopus API ISO-8601 ``interval_start`` string to unix epoch seconds.
 
         Args:
@@ -522,7 +522,7 @@ class Octopus(DataHandler):
             return None
         return int(datetime.fromisoformat(interval_start.replace("Z", "+00:00")).timestamp())
 
-    def get_data(self):
+    def get_data(self):  # noqa: DOC502
         """Get the latest electricity/gas consumption and optionally current unit rate from Octopus Energy.
 
         Consumption is returned as the most recent half-hourly reading (smart meter data
@@ -1057,7 +1057,7 @@ def _dispatch_times(dispatch, what):
     return begins, ends
 
 
-def _kwh(value, what, dispatch):
+def _kwh(value, what, dispatch):  # noqa: DOC503
     """Read an energy Octopus gives as a GraphQL ``Decimal``.
 
     Args:

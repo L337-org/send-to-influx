@@ -155,7 +155,7 @@ class _Token:
     offset: int
 
 
-def tokenise(text):
+def tokenise(text):  # noqa: DOC503
     """Split a rule into tokens.
 
     Args:
@@ -520,7 +520,7 @@ class _Parser:
     that looked nothing like it.
     """
 
-    def __init__(self, text, allowed_names):
+    def __init__(self, text, allowed_names):  # noqa: DOC503
         """Prepare to parse one rule.
 
         Args:
@@ -549,7 +549,7 @@ class _Parser:
         """
         return self.tokens[self.position] if self.position < len(self.tokens) else None
 
-    def take(self):
+    def take(self):  # noqa: DOC503
         """Consume and return the next token.
 
         Returns:
@@ -588,7 +588,7 @@ class _Parser:
         token = self.peek()
         return token is not None and token.kind == "operator" and token.text in operators
 
-    def _descend(self, offset):
+    def _descend(self, offset):  # noqa: DOC503
         """Count one level of nesting, refusing to go deeper than the limit.
 
         Recursive descent recurses, so nesting depth is stack depth. Unbounded, a rule
@@ -606,7 +606,7 @@ class _Parser:
         if self.depth > MAX_NESTING_DEPTH:
             raise _syntax_error(f"expression nests more than {MAX_NESTING_DEPTH} levels deep", offset)
 
-    def parse(self):
+    def parse(self):  # noqa: DOC503
         """Parse the whole rule and insist nothing is left over.
 
         Returns:
@@ -673,7 +673,7 @@ class _Parser:
                 self.depth -= 1
         return self.comparison()
 
-    def comparison(self):
+    def comparison(self):  # noqa: DOC503
         """Parse an optional comparison between two sums.
 
         Deliberately non-associative: ``a < b < c`` is refused rather than read as
@@ -741,7 +741,7 @@ class _Parser:
                 self.depth -= 1
         return self.primary()
 
-    def primary(self):
+    def primary(self):  # noqa: DOC503
         """Parse a number, a name, a call, or a parenthesised expression.
 
         Returns:
@@ -763,7 +763,7 @@ class _Parser:
             return self._name_or_call(token)
         raise _syntax_error(f"{token.text!r} cannot start an expression", token.offset)
 
-    def _name_or_call(self, token):
+    def _name_or_call(self, token):  # noqa: DOC503
         """Resolve a name token to a binding reference or a function call.
 
         Args:
@@ -789,7 +789,7 @@ class _Parser:
             )
         return _Name(token.text, token.offset)
 
-    def _call(self, token):
+    def _call(self, token):  # noqa: DOC503
         """Parse a function call and check its arity.
 
         Args:
@@ -843,7 +843,7 @@ class Rule:
     source: str
     root: object
 
-    def evaluate(self, bindings):
+    def evaluate(self, bindings):  # noqa: DOC502
         """Compute the rule's value for one set of inputs.
 
         Args:
@@ -897,7 +897,7 @@ class BoundRule:
     free: str
     bindings: object = None
 
-    def evaluate(self, value):
+    def evaluate(self, value):  # noqa: DOC502
         """Compute the rule's value with ``free`` at a value, as :meth:`Rule.evaluate` would.
 
         Args:
@@ -964,7 +964,7 @@ def _fold(node, bindings, free):
     return node
 
 
-def parse_rule(text, allowed_names=()):
+def parse_rule(text, allowed_names=()):  # noqa: DOC503
     """Parse one rule, resolving its names against what the control declared.
 
     ``allowed_names`` is normalised to a frozenset here rather than used as given: the

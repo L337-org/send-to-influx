@@ -441,7 +441,7 @@ def read_old_points(influx, keys):
     return points
 
 
-def iter_rewritten_lines(points, counts, keys_by_label):  # noqa: DOC403 - a generator, but unannotated
+def iter_rewritten_lines(points, counts, keys_by_label):  # noqa: DOC403,DOC502 - a generator, but unannotated
     """Yield new-format line protocol for each old point, one line per lock per timestamp.
 
     A generator rather than a list because the list was the migration's largest allocation:
@@ -505,7 +505,7 @@ def rewritten_lines(points):
     return lines, counts, keys_by_label
 
 
-def _dry_run(points, counts, keys_by_label):
+def _dry_run(points, counts, keys_by_label):  # noqa: DOC502
     """Report what the real run would write, writing nothing.
 
     Walks every point rather than sampling, because that is what proves every field key splits -
@@ -532,7 +532,7 @@ def _dry_run(points, counts, keys_by_label):
         print(f"  {line}")
 
 
-def _write_all(influx, points, counts, keys_by_label):
+def _write_all(influx, points, counts, keys_by_label):  # noqa: DOC502
     """Write every rewritten point in ``CHUNK``-sized batches.
 
     Lines are generated as they are written rather than built into one list first - see

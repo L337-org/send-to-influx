@@ -94,7 +94,7 @@ PREDICTION_TOLERANCE = 0.5
 _PLAN_MOVING = re.compile(r"\d+ of \d+ steps|reach \d+ minutes|step \d+")
 
 
-def gather(document, settings, session, settings_file=None, now=None, fallbacks=None, forecast=None):
+def gather(document, settings, session, settings_file=None, now=None, fallbacks=None, forecast=None):  # noqa: DOC503
     """Return name -> value for everything a control's rules may read.
 
     Parameters first, then inputs, so a parameter can never quietly shadow a reading: the
@@ -159,7 +159,7 @@ def gather(document, settings, session, settings_file=None, now=None, fallbacks=
     return bindings
 
 
-def _usable_reading(name, spec, settings, session, settings_file, now, forecast=None):
+def _usable_reading(name, spec, settings, session, settings_file, now, forecast=None):  # noqa: DOC503
     """Return one input's value, or raise saying why it cannot be acted on.
 
     **The value :func:`toinflux.lookup.value_at` gives for now**, as a plan's step gives it for
@@ -254,7 +254,7 @@ def _forecast_for_now(name, spec, settings, session, settings_file, now, reading
     return value_at(now + offset * 3600.0, now, reading=own, max_age=limit, forecasts=series)
 
 
-def command_devices(name, document, commands, settings_file=None, transitions=None, forced=False, *, enabled) -> None:
+def command_devices(name, document, commands, settings_file=None, transitions=None, forced=False, *, enabled) -> None:  # noqa: DOC503
     """Put a control's devices into the states given, and note which of them moved.
 
     Grouped by source and instance so one handler serves every device on the same bridge,
@@ -402,7 +402,7 @@ def _within_scale(control, device, parameter, state):
     return clamped
 
 
-def _command_each(targets, commanded, settings_file, enabled) -> None:
+def _command_each(targets, commanded, settings_file, enabled) -> None:  # noqa: DOC503
     """Command every device, noting in `commanded` each one that the far end accepted.
 
     Split out so the caller can record what succeeded whether this returns or raises. The
@@ -753,7 +753,7 @@ class ControlProcess:
                     problem, "Control %r has a reading young enough for input %r again", self.name, name
                 )
 
-    def cycle(self, dt=None, moment=None, sleep=time.sleep):
+    def cycle(self, dt=None, moment=None, sleep=time.sleep):  # noqa: DOC502
         """Run one cycle window to its end, and return what was decided.
 
         The window is *spent* here rather than planned and handed back, because
@@ -858,7 +858,7 @@ class ControlProcess:
             sleep(self.cycle_seconds)
             return None
 
-    def _spend_window(self, dt, sleep, moment=None) -> None:
+    def _spend_window(self, dt, sleep, moment=None) -> None:  # noqa: DOC502
         """Command each rung of this window's plan in turn, waiting out its dwell.
 
         Args:
@@ -1176,7 +1176,7 @@ class ControlProcess:
             if math.isfinite(prior):
                 self._prior = (prior, moment.timestamp() + seconds, seconds)
 
-    def _plan(self, bindings, moment, frozen=frozenset(), states=None, remaining=None):
+    def _plan(self, bindings, moment, frozen=frozenset(), states=None, remaining=None):  # noqa: DOC502
         """Plan this cycle, where the control has a plan, and learn from how the last one went.
 
         **No plan never means no control.** Where one cannot be made - no usable model, no
@@ -1604,7 +1604,7 @@ class ControlProcess:
             self.record.session.close()
 
 
-def run_control(name, settings_file=None, heartbeat=None, cycles=None, sleep=time.sleep) -> None:
+def run_control(name, settings_file=None, heartbeat=None, cycles=None, sleep=time.sleep) -> None:  # noqa: DOC502
     """Run one control until it is stopped, or for a fixed number of cycles.
 
     The process entry point. It asserts the safe state before the first cycle, beats once

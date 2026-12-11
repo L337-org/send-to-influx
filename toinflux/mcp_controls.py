@@ -776,7 +776,7 @@ def _register_model_fit(server, settings, settings_file):
             )
 
 
-def _fit_model_result(name, start, end, fields=None, extra_inputs=None, settings_file=None):
+def _fit_model_result(name, start, end, fields=None, extra_inputs=None, settings_file=None):  # noqa: DOC503
     """Fit a control's plant model over a period, off the event loop.
 
     Args:
@@ -1298,7 +1298,7 @@ def _describe_actuator(identity):
     return f"{device!r} on {source!r}" + (f" ({instance!r})" if instance else "")
 
 
-def _save_control_result(name, document, settings_file, supervisor):
+def _save_control_result(name, document, settings_file, supervisor):  # noqa: DOC502
     """Validate, store and apply one control document.
 
     Nothing is written until the document is known to be good, so a rejected save leaves
@@ -1619,7 +1619,7 @@ def _list_controls_result(settings_file, supervisor):
     return result
 
 
-def _get_control_result(name, settings_file):
+def _get_control_result(name, settings_file):  # noqa: DOC502
     """Read one document off the event loop.
 
     Args:

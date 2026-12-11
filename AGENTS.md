@@ -53,6 +53,7 @@ uv lock                              # after changing a dependency or the versio
 # Lint / format
 .venv/bin/ruff check .
 .venv/bin/ruff format .              # auto-format; CI runs `ruff format --check .`
+.venv/bin/pydoclint toinflux sendtoinflux.py scripts packaging
 .venv/bin/mypy toinflux sendtoinflux.py
 ```
 
@@ -375,8 +376,11 @@ no annotations. The convention and its exemptions live in `pyproject.toml`. No S
 - Prompts and resources are **not** exempt: both pass `description=` at registration, so their
   docstrings reach no client.
 - Tests are exempt: a test's name is its documentation.
+- `Raises:` documents what a caller can catch, including what callees raise. pydoclint only sees
+  literal raises in the body, so such a function carries `# noqa: DOC502` or `DOC503` on its
+  `def` line; `tests/test_repo_hygiene.py` fails a marker that suppresses nothing.
 
-pydoclint runs in the flake8 job because D417 only checks the parameters of a section a
+pydoclint runs in its own CI job because D417 only checks the parameters of a section a
 docstring already has, so a function documenting none of them passes pydocstyle clean.
 
 <!-- BEGIN GENERATED -->

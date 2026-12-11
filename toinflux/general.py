@@ -333,7 +333,7 @@ def flatten_dict(data, parent_key="", sep="_"):
     return flattened
 
 
-def get_class(source, settings_file=None, instance=None):
+def get_class(source, settings_file=None, instance=None):  # noqa: DOC502
     """Construct and return a DataHandler for the given data source name.
 
     Returns an *instance*, not the class - ``source_class()`` is the one that returns the
@@ -437,7 +437,7 @@ def _source_classes():
     }
 
 
-def measurement_for(source):
+def measurement_for(source):  # noqa: DOC502
     """Return the InfluxDB measurement a source writes to, from its class alone.
 
     ``MCP_MEASUREMENT`` when the class overrides it, else the source name - the same rule

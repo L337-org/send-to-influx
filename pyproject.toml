@@ -92,8 +92,8 @@ target-version = "py311"
 extend-exclude = ["build"]
 
 [tool.ruff.lint]
-# The rules enforced before ruff replaced flake8, and no more: pycodestyle (E, W), pyflakes (F), complexity (C90),
-# bugbear (B) and pydocstyle (D). Widening the set is a separate decision.
+# The rules enforced before ruff replaced flake8, and no more: pycodestyle (E, W), pyflakes (F),
+# complexity (C90), bugbear (B) and pydocstyle (D). Widening the set is a separate decision.
 #
 # Most of pycodestyle's whitespace and blank-line rules (E1, E2, E3) are preview-only in ruff.
 # `ruff format --check` refuses everything they would report except E266, a `##` comment, which
@@ -138,6 +138,14 @@ ignore-decorators = ["toinflux.mcp_common.register_tool"]
 # This code carries no annotations, so types go in the docstring entry (DOC109/DOC110 enforce
 # that) and not in the signature. The one exception is `-> None` on a procedure: that is what
 # stops DOC201 asking for a `Returns: None`, which is not this project's form.
+#
+# DOC502 and DOC503 are a decision, not a backlog: this package documents what a caller can
+# catch, including what its callees raise, and pydoclint only sees exceptions constructed
+# literally in the body. Do not "clear" them. pydoclint run on its own cannot ignore a code, so
+# each such function carries a `# noqa` for them, and tests/test_repo_hygiene.py fails a marker
+# that suppresses nothing. DOC501 - raise something and say so - is enforced.
+#
+# Run over the code, not `.`: tests/ is exempt as it is from D. CI and AGENTS.md give the paths.
 #
 # native-mode-noqa-location is load-bearing: pydoclint run on its own reads a DOC noqa from the
 # closing docstring line by default, so without it every marker on a `def` line is ignored.

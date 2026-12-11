@@ -236,7 +236,7 @@ class Controller:
     itself, held across cycles because that is where the integral lives).
     """
 
-    def __init__(self, document, time_fn=None):
+    def __init__(self, document, time_fn=None):  # noqa: DOC502
         """Build a controller from a validated control document.
 
         Args:
@@ -335,7 +335,7 @@ class Controller:
         """
         return self._max_level_rule
 
-    def reading(self, bindings):
+    def reading(self, bindings):  # noqa: DOC502
         """Return the controlled reading, ``controls`` evaluated with this cycle's bindings.
 
         For a caller that needs it before stepping, such as a planner planning from it.
@@ -441,7 +441,7 @@ class Controller:
             )
         return plan
 
-    def _ladders(self, bindings, frozen, states):
+    def _ladders(self, bindings, frozen, states):  # noqa: DOC502
         """Return this cycle's ladder to choose rungs from, and the curve to read values off.
 
         Moves the PID's output limits to follow any cap, so the integral, whoever sets it,
@@ -476,7 +476,7 @@ class Controller:
         # constrains what may be switched rather than what another device should hold.
         return reachable_ladder(ladder, frozen, states or {}), ladder
 
-    def follow(self, bindings, level, setpoint, frozen=frozenset(), states=None):
+    def follow(self, bindings, level, setpoint, frozen=frozenset(), states=None):  # noqa: DOC502
         """Run one planned cycle: command the level the plan's first step runs, not the PID's.
 
         **The plan drives; the PID waits to take over.** It is not stepped, so nothing it would

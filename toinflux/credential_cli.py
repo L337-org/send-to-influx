@@ -400,7 +400,7 @@ def _decrypt_credential(name, credstore_dir=None):
 # --------------------------------------------------------------------------- #
 
 
-def _atomic_write(path, content):
+def _atomic_write(path, content):  # noqa: DOC503
     """Write content to path atomically, preserving the original file's owner and mode.
 
     Uses a temp file plus os.replace. A naive rewrite would otherwise land owned by

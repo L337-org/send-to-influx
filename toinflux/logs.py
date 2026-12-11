@@ -267,7 +267,7 @@ def _files_by_process(directory):
     return {process: [name for _, name in sorted(files)] for process, files in grouped.items()}
 
 
-def _read_tail(path):
+def _read_tail(path):  # noqa: DOC502
     """Read a file's text, or its newest :data:`READ_CAP_BYTES` where it is larger.
 
     Args:
@@ -312,7 +312,7 @@ def parse(text, process):
     return entries
 
 
-def read_entries(directory, process=None, since=None, until=None, min_level=None, contains=None, limit=None):
+def read_entries(directory, process=None, since=None, until=None, min_level=None, contains=None, limit=None):  # noqa: DOC503
     """Read and filter the recent log, every rotated copy included.
 
     Returns rather than raises for a file it cannot read, because the other files' entries are

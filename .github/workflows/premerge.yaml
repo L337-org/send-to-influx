@@ -232,6 +232,37 @@ jobs:
       - name: Run ruff format check
         run: ruff format --check .
 
+  pydoclint-run:
+    # Checks that each docstring agrees with its signature, which ruff's D rules cannot: D417 only
+    # checks the parameters of a section a docstring already has, so a function documenting none
+    # of them passes clean. Configured in [tool.pydoclint] in pyproject.toml.
+
+    runs-on: [ubuntu-latest]
+
+    name: Run pydoclint
+    timeout-minutes: 10
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+          # Creates .venv and puts its bin/ on PATH, so the steps below run its tools.
+          activate-environment: true
+
+      - name: Install dependencies
+        # --locked: a uv.lock that no longer matches pyproject.toml fails the job instead of
+        # being silently re-resolved.
+        run: uv sync --locked
+
+      - name: Run pydoclint
+        # Paths, not `.` with an --exclude regex: tests/ is exempt, and an unanchored regex can
+        # silently match a module's name. tests/test_repo_hygiene.py fails if a tracked .py
+        # outside tests/ falls outside these paths.
+        run: pydoclint toinflux sendtoinflux.py scripts packaging
+
   mypy-run:
     # Static type check. Configured permissively (see pyproject.toml) since
     # the codebase is not fully type-hinted yet - this just keeps obvious

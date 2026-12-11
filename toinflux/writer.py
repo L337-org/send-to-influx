@@ -123,7 +123,7 @@ def is_point_rejection(status_code):
     return status_code is not None and 400 <= status_code < 500 and status_code not in TRANSIENT_CLIENT_ERRORS
 
 
-def build_write_request(source_settings, influx_settings):
+def build_write_request(source_settings, influx_settings):  # noqa: DOC502
     """Return the URL and request arguments for posting a source's points.
 
     ``bucket``, falling back to ``db``, on InfluxDB 2 (``influx.token`` set); ``db`` on InfluxDB 1.
@@ -344,7 +344,7 @@ class InfluxWriter:
             ", resuming the unsent points already there" if waiting else "",
         )
 
-    def _load_spool(self) -> None:
+    def _load_spool(self) -> None:  # noqa: DOC502
         """Read what a previous run left, and open a segment of this run's own.
 
         Raises:
@@ -550,7 +550,7 @@ class InfluxWriter:
         """
         return min((when for when, _entry in self._waiting), default=None)
 
-    def _start_segment(self) -> None:
+    def _start_segment(self) -> None:  # noqa: DOC502
         """Close the segment being appended to and start the next.
 
         Raises:
@@ -645,7 +645,7 @@ class InfluxWriter:
             )
         queue.append(entry)
 
-    def _move_memory_to_spool(self) -> None:
+    def _move_memory_to_spool(self) -> None:  # noqa: DOC502
         """Spool whatever memory is holding, first, so no worker's points go out of order.
 
         Raises:
@@ -1086,7 +1086,7 @@ class InfluxWriter:
                 return []
             self._retire(segment)
 
-    def _read_segment(self, segment, offset):
+    def _read_segment(self, segment, offset):  # noqa: DOC502
         """Return up to a chunk of points from one segment, from an offset.
 
         A line that cannot be decoded is stepped past: where it comes before any point, the

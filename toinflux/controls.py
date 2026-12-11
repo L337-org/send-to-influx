@@ -987,7 +987,7 @@ def control_dir(settings_file=None):
     return os.path.join(resolve_state_dir(settings_file), CONTROL_DIR_NAME)
 
 
-def control_path(name, settings_file=None):
+def control_path(name, settings_file=None):  # noqa: DOC502
     """Return the path of one control's document.
 
     Args:
@@ -1067,7 +1067,7 @@ def list_controls(settings_file=None):
     return names
 
 
-def load_control(name, settings_file=None):
+def load_control(name, settings_file=None):  # noqa: DOC502
     """Read one control's document, in the current layout whatever layout it is stored in.
 
     What everything that runs or checks a control reads. A document stored in the 7.0 layout
@@ -1088,7 +1088,7 @@ def load_control(name, settings_file=None):
     return load_control_moves(name, settings_file)[0]
 
 
-def load_control_moves(name, settings_file=None):
+def load_control_moves(name, settings_file=None):  # noqa: DOC502
     """Read one control's document in the current layout, with what was at a 7.0 location.
 
     Args:

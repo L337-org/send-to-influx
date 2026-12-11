@@ -120,7 +120,7 @@ class Gate:
         # transition that did not happen would be indistinguishable from one that did.
         self._acting = None
 
-    def decide(self, bindings, moment):
+    def decide(self, bindings, moment):  # noqa: DOC502
         """Return what this cycle should do, and whether that is a change.
 
         Args:
@@ -216,7 +216,7 @@ class Gate:
             return False, f"acting.when is false: {self._enable_when.source!r}"
         return True, None
 
-    def would_act(self, bindings, moment):
+    def would_act(self, bindings, moment):  # noqa: DOC502
         """Return whether the control would act at a moment, remembering nothing.
 
         For a planner asking about moments ahead: no edge is reported or consumed, and
@@ -241,7 +241,7 @@ class Gate:
         finally:
             self.extended = extended
 
-    def starting_state(self, moment):
+    def starting_state(self, moment):  # noqa: DOC502
         """Return the state this control's devices should be in as it starts.
 
         Normally ``safe_state``: a process that has just started has devices in an unknown
@@ -464,7 +464,7 @@ class DeviceGuard:
     did not mean something different at startup.
     """
 
-    def __init__(self, name, safe_state, devices, command):
+    def __init__(self, name, safe_state, devices, command):  # noqa: DOC502
         """Prepare a guard and register its exit handler.
 
         Registered here rather than after a successful start, so that a failure between
@@ -498,7 +498,7 @@ class DeviceGuard:
         self._stopped = False
         atexit.register(self._at_exit)
 
-    def assert_starting_state(self, state=None) -> None:
+    def assert_starting_state(self, state=None) -> None:  # noqa: DOC502
         """Command the devices into the state this control starts in, before the loop runs.
 
         The state is the caller's to choose because only the gate knows whether the control

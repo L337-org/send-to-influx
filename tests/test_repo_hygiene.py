@@ -566,6 +566,81 @@ def test_every_tool_with_signature_hints_is_exempted_from_doc108():
     assert not wrong, "the per-tool half of the CS.6.14 exemption is out of step:\n  " + "\n  ".join(wrong)
 
 
+def test_the_raises_markers_sit_on_real_exemptions():
+    """A `# noqa` naming DOC502 or DOC503 appears only where the docstring has a reason to differ.
+
+    This code documents what a caller can catch, which includes what its callees raise, and
+    pydoclint only sees exceptions constructed literally in the body. That is a decision rather
+    than a backlog, but pydoclint run on its own has no way to ignore a code project-wide, so it
+    is expressed per function. A marker is only defensible where the exceptions the docstring
+    names differ from those the body raises literally - a callee's exception documented, one
+    raised and caught in the same body, a subclass raised where its base is documented - or the
+    body has a raise pydoclint cannot resolve to a type: a bare `raise`, or `raise some_variable`.
+    A marker anywhere else suppresses nothing today and would hide a real mismatch tomorrow.
+    """
+    import ast
+
+    wrong = []
+    for path in _every_python_file():
+        if path.is_relative_to(REPO_ROOT / "tests"):
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for node in ast.walk(ast.parse("\n".join(lines))):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            noqa = re.search(r"#\s*noqa:\s*([\w,\s]+)", lines[node.lineno - 1])
+            codes = {c.strip() for c in noqa.group(1).split(",")} if noqa else set()
+            if not {"DOC502", "DOC503"} & codes:
+                continue
+            docstring = ast.get_docstring(node) or ""
+            section = re.search(r"^Raises:\n((?:    .*\n?)+)", docstring, re.MULTILINE)
+            documented = set(re.findall(r"^    ([\w.]+):", section.group(1), re.MULTILINE)) if section else set()
+            nested = {
+                id(inner)
+                for child in ast.walk(node)
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child is not node
+                for inner in ast.walk(child)
+            }
+            own = [x for x in ast.walk(node) if isinstance(x, ast.Raise) and id(x) not in nested]
+            raised = {ast.unparse(x.exc).split("(")[0] for x in own if x.exc}
+            unresolvable = any(x.exc is None or isinstance(x.exc, ast.Name) for x in own)
+            where = f"{path.relative_to(REPO_ROOT)}:{node.lineno} {node.name}"
+            if not documented:
+                wrong.append(f"{where}: marked DOC502/DOC503 but documents no exception")
+            elif documented == raised and not unresolvable:
+                wrong.append(
+                    f"{where}: marked DOC502/DOC503 but the body raises exactly what the docstring "
+                    f"documents, so there is nothing for the marker to suppress"
+                )
+
+    assert not wrong, "the propagated-exception markers are out of step:\n  " + "\n  ".join(wrong)
+
+
+def test_pydoclint_runs_over_every_python_file_outside_tests():
+    """Every CI step running pydoclint names paths that cover all the code but tests/.
+
+    pydoclint is given paths rather than `.`, because tests/ is exempt and an --exclude regex is
+    unanchored. A list of paths has holes by construction: a new top-level module or directory
+    would be outside it, and its docstrings unchecked while the job reports clean.
+    """
+    import shlex
+
+    code = [
+        path.relative_to(REPO_ROOT) for path in _every_python_file() if not path.is_relative_to(REPO_ROOT / "tests")
+    ]
+    assert code, "found no Python outside tests/, so this check is not seeing what it protects"
+    runs = []
+    for path, name, job in _workflow_jobs():
+        for step in job.get("steps") or []:
+            command = step.get("run") or ""
+            if command.startswith("pydoclint "):
+                runs.append((f"{path}:{name}", shlex.split(command)[1:]))
+    assert runs, "no workflow step runs pydoclint, so its checks are not enforced"
+    for where, targets in runs:
+        missed = [str(path) for path in code if not any(path.is_relative_to(target) for target in targets)]
+        assert not missed, f"{where} runs pydoclint over {targets}, which misses:\n  " + "\n  ".join(missed)
+
+
 def _every_python_file():
     """Every Python file whose docstrings this project's conventions govern.
 

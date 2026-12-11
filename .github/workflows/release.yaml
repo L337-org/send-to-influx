@@ -66,6 +66,9 @@ jobs:
       - name: Run ruff format check
         run: ruff format --check .
 
+      - name: Run pydoclint
+        run: pydoclint toinflux sendtoinflux.py scripts packaging
+
       - name: Build .deb package
         run: packaging/deb/build-deb.sh
 

@@ -153,7 +153,7 @@ class OpenMeteo(DataHandler):
         """
         return list(source_settings.get("fields", DEFAULT_FIELDS))
 
-    def get_forecast(self):
+    def get_forecast(self):  # noqa: DOC502
         """Get Open-Meteo's hourly forecast of the configured fields, one value per lead time.
 
         A request of its own rather than a second block in the current-conditions request, so

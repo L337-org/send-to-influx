@@ -420,7 +420,7 @@ class Lookahead:
             setpoint_unbounded=target.unbounded,
         )
 
-    def _setpoint(self, model, steps, plan, reading):
+    def _setpoint(self, model, steps, plan, reading):  # noqa: DOC502
         """Return where the control wants the reading: the target its devices are running for.
 
         **Each step's target is the reading cheapest to hold under that step's conditions**
@@ -728,7 +728,7 @@ class Lookahead:
         """
         return {**values, self.controlled: reading}
 
-    def _cap(self, values):
+    def _cap(self, values):  # noqa: DOC502
         """Return ``output.max_level`` at a step, or None where there is no cap.
 
         Args:
@@ -763,7 +763,7 @@ class Lookahead:
         lowest = self.ladder[0].level
         return top <= cap or (lowest > cap and top == lowest)
 
-    def _rungs(self, cycle=False):
+    def _rungs(self, cycle=False):  # noqa: DOC502
         """Return what the control may run over a step where it acts: each rung, and mixes.
 
         **A mix of two neighbouring rungs**, each held for a share of the step, as the controller
@@ -989,7 +989,7 @@ class Lookahead:
             )
         return self._option(None, states)
 
-    def _mix_power(self, position, share):
+    def _mix_power(self, position, share):  # noqa: DOC502
         """Return what a mix of a stage and the one above it draws over a step.
 
         **Per device, as the controller runs it.** A switched device is time-shared between the
@@ -1306,7 +1306,7 @@ def is_look_ahead(spec, settings):
     return forecast is not None and forecast[1] > 0
 
 
-def stored_forecasts(
+def stored_forecasts(  # noqa: DOC502
     session, settings, lookahead, now, enabled, settings_file=None, deadline=None, clock=time.monotonic
 ):
     """Return the stored forecasts for every input the plan reads that has them.
@@ -1359,7 +1359,7 @@ def stored_forecasts(
     return found
 
 
-def input_forecasts(session, settings, handler, name, spec, now, deadline=None, clock=time.monotonic):
+def input_forecasts(session, settings, handler, name, spec, now, deadline=None, clock=time.monotonic):  # noqa: DOC503
     """Return one input's stored forecasts around now, or None where its field is not forecast here.
 
     One range query per collected lead time, from a little before now to as far as that lead

@@ -100,7 +100,7 @@ class CarbonIntensity(DataHandler):
             raise SourceConnectionError(render_external(e)) from e
         return response.json()
 
-    def get_data(self):
+    def get_data(self):  # noqa: DOC502
         """Get current national grid carbon intensity, and optionally fuel mix.
 
         Both come from the National Grid ESO Carbon Intensity API.

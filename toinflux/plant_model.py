@@ -134,7 +134,7 @@ class PlantModel:
     inputs: dict
     noise: float = 0.0
 
-    def rate(self, reading, outputs, inputs):
+    def rate(self, reading, outputs, inputs):  # noqa: DOC502
         """Return how fast the reading is changing, in its units per hour.
 
         Args:
@@ -1300,7 +1300,7 @@ def _cell(row, index, name):
     return row[position] if position is not None and position < len(row) else None
 
 
-def _record_rows(handler, database, name, start, end):
+def _record_rows(handler, database, name, start, end):  # noqa: DOC502
     """Return a control's cycles and each device's share of them over a period.
 
     Args:
@@ -1516,7 +1516,7 @@ def _field_histories(chosen, document, settings, settings_file, start, end):
     return histories
 
 
-def gather_samples(document, name, settings, settings_file, start, end, chosen):
+def gather_samples(document, name, settings, settings_file, start, end, chosen):  # noqa: DOC503
     """Read a control's history over a period and return its usable steps.
 
     A step is two consecutive cycles that both ran the loop, no further apart than
@@ -1624,7 +1624,7 @@ def _describe_skipped(skipped):
     return "; ".join(reasons)
 
 
-def fit_control_model(name, document, settings, settings_file, start, end, fields=None, extra_inputs=None):
+def fit_control_model(name, document, settings, settings_file, start, end, fields=None, extra_inputs=None):  # noqa: DOC503
     """Fit a model of a control's plant from its own recorded history.
 
     Reads only: no document, setting or device is changed.

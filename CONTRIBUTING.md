@@ -289,6 +289,7 @@ uv lock
 # Lint / format / type-check
 .venv/bin/ruff check .
 .venv/bin/ruff format .
+.venv/bin/pydoclint toinflux sendtoinflux.py scripts packaging
 .venv/bin/mypy toinflux sendtoinflux.py
 ```
 
@@ -300,10 +301,11 @@ merging:
 - `pytest` (with coverage), matrixed across Python 3.11-3.14.
 - `ruff check` and `ruff format --check` - max line length 120, max complexity 10, and
   formatting.
+- `pydoclint` - docstrings agree with their signatures.
 - `mypy` - permissive config (see `pyproject.toml`'s `[tool.mypy]`); doesn't require exhaustive
   type-hint coverage, but shouldn't introduce new errors.
 
-Run all three locally before pushing (see "Local development" above) to avoid CI failures.
+Run them all locally before pushing (see "Local development" above) to avoid CI failures.
 
 ### Shared workflows
 

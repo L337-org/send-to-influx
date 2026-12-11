@@ -257,7 +257,7 @@ def panel_spec(schema, field, tags):
     return spec
 
 
-def suggest_panels_result(source, settings, settings_file, fields=None):
+def suggest_panels_result(source, settings, settings_file, fields=None):  # noqa: DOC503
     """Build the suggest_dashboard_panels payload (runs in a worker thread).
 
     Args:

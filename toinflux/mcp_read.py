@@ -951,7 +951,7 @@ def configured_instances(source, settings):
     return [instance for _, instance in expand_sources([source.lower()], settings) if instance is not None]
 
 
-def resolve_schema(source, settings, settings_file, instance=None):
+def resolve_schema(source, settings, settings_file, instance=None):  # noqa: DOC503
     """Build a fully-populated ReadSchema for a source.
 
     Its static class metadata plus the live field allowlist discovered from InfluxDB.
@@ -1398,7 +1398,7 @@ def _row_to_state(fields, columns, values):
     return data, _cell(row, index, "time")
 
 
-def _latest_recorded_per_instance(handler):
+def _latest_recorded_per_instance(handler):  # noqa: DOC502
     """Read the latest recorded point *per producer*.
 
     For a non-live source with an instance axis.
@@ -1462,7 +1462,7 @@ def _refuse_a_forecast(source, handler) -> None:
         )
 
 
-def current_state_result(source, settings, settings_file):
+def current_state_result(source, settings, settings_file):  # noqa: DOC503
     """Build the get_current_state payload (runs in a worker thread).
 
     A live source (MCP_LIVE_STATE, the default) reports from its own get_data() -
@@ -1557,7 +1557,7 @@ def current_state_result(source, settings, settings_file):
             close_session(handler.session)
 
 
-def _instance_state(handler):
+def _instance_state(handler):  # noqa: DOC502
     """Read one handler's current state as ``(annotated fields, as_of)``.
 
     Live sources report from their own ``get_data()``; a non-live source (Speedtest,
@@ -1602,7 +1602,7 @@ def _annotate_state(handler, data):
     return {name: _annotate_state_field(field_metadata, name, value) for name, value in sorted(data.items())}
 
 
-def _edge_time(handler, schema, order_query):
+def _edge_time(handler, schema, order_query):  # noqa: DOC502
     """Return the unix-seconds timestamp of one edge point, or None when there is no data.
 
     None covers every way the timestamp can be absent rather than wrong: no points matched,
@@ -1628,7 +1628,7 @@ def _edge_time(handler, schema, order_query):
     return _cell(values[0], index, "time")
 
 
-def _edge_times_per_instance(handler, schema, order):
+def _edge_times_per_instance(handler, schema, order):  # noqa: DOC502
     """Return ``{tag value: unix seconds}`` for one edge, per producer.
 
     An estate-wide range hides exactly what matters when producers differ: a host added
@@ -1660,7 +1660,7 @@ def _edge_times_per_instance(handler, schema, order):
     return out
 
 
-def data_range_result(source, settings, settings_file):
+def data_range_result(source, settings, settings_file):  # noqa: DOC502
     """Build the get_data_range payload (runs in a worker thread).
 
     Answers "how far back does this go", which none of the other read tools can: they
@@ -1871,7 +1871,7 @@ MAX_LOG_ENTRIES = 1000
 MAX_LOG_BYTES = 64 * 1024
 
 
-def _log_time(value):
+def _log_time(value):  # noqa: DOC502
     """Parse a ``read_logs`` time bound into the recent log's own timestamp form.
 
     Args:
@@ -1928,7 +1928,7 @@ def _cut_to_fit(rendered, budget) -> None:
     rendered["cut"] = True
 
 
-def _read_logs_result(settings_file, process=None, since=None, until=None, level=None, contains=None, limit=None):
+def _read_logs_result(settings_file, process=None, since=None, until=None, level=None, contains=None, limit=None):  # noqa: DOC503
     """Read the recent log for ``read_logs``: filter, cap and render it.
 
     Returns rather than raises for a log file it cannot read, naming it in ``unreadable``,
