@@ -24,12 +24,12 @@ import urllib3
 import requests
 from dataclasses import dataclass
 from datetime import datetime, UTC
-from toinflux.exceptions import ConfigError, SourceConnectionError, ToInfluxError, ToolParamError
+from toinflux.exceptions import ConfigError, InternalError, SourceConnectionError, ToInfluxError, ToolParamError
 from toinflux.general import FORECAST_LEADS_KEY, load_settings, render_external
 
 
 class InfluxWriteError(ToInfluxError):
-    """Raised when a point cannot be written at all: a newline in a key or tag value, or no header.
+    """Raised when a point cannot be written at all - a key or tag value containing a newline.
 
     Not for an outage: the writer (toinflux/writer.py) takes those, and ``send_data()`` never
     raises for one. This is the caller's bug, raised where the caller can see it.
@@ -795,7 +795,7 @@ class DataHandler:
         """
         return worker_label(self.source, self.instance)
 
-    def send_data(self, data=None, timestamp=None, use_buffer=True) -> None:
+    def send_data(self, data=None, timestamp=None, use_buffer=True) -> None:  # noqa: DOC503
         """Hand one point to this process's writer, which commits it and sends it.
 
         **Returns without waiting on InfluxDB, and never raises for an outage.** The point is
@@ -816,8 +816,8 @@ class DataHandler:
 
         Raises:
             InfluxWriteError: the point cannot be written at all - a key or tag value containing a newline, which
-                would split it in two, or a handler with no measurement header. The caller's bug rather than an
-                outage, so it is said to the caller
+                would split it in two. The caller's bug rather than an outage, so it is said to the caller
+            InternalError: the handler has not set its measurement header, which is a fault in this program
         """
         if data is None:
             data = self.data
@@ -829,10 +829,8 @@ class DataHandler:
             timestamp = self.timestamp if self.timestamp is not None else int(time.time())
         if self.influx_header is None:
             # A handler that sends before building its header is this program's fault, and said
-            # so rather than surfacing as an operator error on None.
-            raise InfluxWriteError(
-                f"writing a point for {self.source!r}: the handler has not set its measurement header"
-            )
+            # so rather than surfacing as a TypeError on None.
+            raise InternalError(f"writing a point for {self.source!r}: the handler has not set its measurement header")
         line = (
             self.influx_header
             + ",".join(f"{escape_key_or_tag_value(key)}={_format_field_value(value)}" for key, value in data.items())

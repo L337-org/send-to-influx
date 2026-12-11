@@ -300,11 +300,11 @@ def test_the_supported_python_floor_is_declared_consistently():
 
     `_declared_minimum_pythons()` lists them. `requires-python` gates installation, the .deb's
     PYTHON_MIN_SUPPORTED_MINOR drives its `Depends:` and the venv symlinks, the CI matrix
-    decides what is actually tested, ruff's
-    target-version decides what syntax the formatter may emit and the linter accepts, and
-    pyright's pythonVersion what the type check allows. Raise the floor in one and forget
-    another, and the failure is remote from the cause: a package that installs on a version
-    nothing tested, or code a supported interpreter cannot run.
+    decides what is actually tested, ruff's target-version decides what syntax the formatter
+    may emit and the linter accepts, and pyright's pythonVersion what the type check allows.
+    Raise the floor in one and forget another, and the failure is remote from the cause: a
+    package that installs on a version nothing tested, or code a supported interpreter cannot
+    run.
 
     Cheap to check, easy to forget, and the project already keeps the .deb's own range in one
     place for exactly this reason - this extends that to the rest.

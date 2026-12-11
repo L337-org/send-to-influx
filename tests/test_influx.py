@@ -10,7 +10,7 @@ from toinflux.influx import (
     escape_key_or_tag_value,
     _format_field_value,
 )
-from toinflux.exceptions import ConfigError
+from toinflux.exceptions import ConfigError, InternalError
 
 
 def _writer():
@@ -237,7 +237,7 @@ class TestDataHandler:
         with patch("toinflux.influx.load_settings", return_value=sample_settings):
             h = DataHandler(source="hue")
         assert h.influx_header is None
-        with pytest.raises(InfluxWriteError, match="'hue': the handler has not set its measurement header"):
+        with pytest.raises(InternalError, match="'hue': the handler has not set its measurement header"):
             h.send_data(data={"x": 1})
         assert not _writer().pending()
 

@@ -304,9 +304,9 @@ merging:
 - `ruff check` and `ruff format --check` - the rules and limits in `pyproject.toml`'s
   `[tool.ruff]`, and formatting.
 - `pydoclint` - docstrings agree with their signatures.
-- `pyright` - type checking, configured in `pyproject.toml`'s `[tool.pyright]`.  A finding is fixed, or suppressed on its line as
-  `# pyright: ignore[ruleName] - <why it is safe>`; `tests/test_repo_hygiene.py` fails a
-  suppression with no rule or no reason.
+- `pyright` - type checking, configured in `pyproject.toml`'s `[tool.pyright]`.  A finding is
+  fixed, or suppressed on its line as `# pyright: ignore[ruleName] - <why it is safe>`;
+  `tests/test_repo_hygiene.py` fails a suppression with no rule or no reason.
 
 Run them all locally before pushing (see "Local development" above) to avoid CI failures.
 

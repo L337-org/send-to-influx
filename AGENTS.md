@@ -217,9 +217,10 @@ disabled capability is not registered at all rather than registered-and-refusing
   a resource that ever relies on its docstring instead needs the same `cleandoc` treatment.
 - **Never widen the catch to `Exception`** - a real bug must stay a crash, logged with its traceback
   and its text withheld. A bug the code catches itself, such as a value it relies on being None,
-  raises `InternalError` (`toinflux/exceptions.py`), which is deliberately not a `ToInfluxError`. The translation catches `ToInfluxError` rather than a list of subclasses
-  precisely so that inheriting is enough: when it was a list, `ConfigError` was missing from it and
-  every unconfigured-device failure reached the model saying nothing. Inheritance is swept for by
+  raises `InternalError` (`toinflux/exceptions.py`), which is deliberately not a `ToInfluxError`.
+  The translation catches `ToInfluxError` rather than a list of subclasses precisely so that
+  inheriting is enough: when it was a list, `ConfigError` was missing from it and every
+  unconfigured-device failure reached the model saying nothing. Inheritance is swept for by
   `tests/test_mcp_common.py::TestEveryDeliberateFailureIsTranslated::test_every_project_exception_is_a_toinflux_error`;
   the widening is not, so that half is yours to check.
 - **A new tool or resource needs a test for what it says when it fails**, not only for what it
