@@ -462,7 +462,7 @@ def spawn(argv, *, env_extra=None, pass_fds=(), stderr=None):
         env["JOURNAL_STREAM"] = os.environ["JOURNAL_STREAM"]
     executable = _resolve_executable(argv[0], env.get("PATH"))
     try:
-        return subprocess.Popen(
+        return subprocess.Popen(  # noqa: S603 - the shared helper: argv list, no shell, resolved path
             [executable, *argv[1:]],
             env=env,
             shell=False,
@@ -513,7 +513,7 @@ def run_command(argv, *, timeout, stdin_bytes=None, env_extra=None, output_limit
     resolved_argv = [executable, *argv[1:]]
 
     try:
-        process = subprocess.Popen(
+        process = subprocess.Popen(  # noqa: S603 - the shared helper: argv list, no shell, resolved path
             resolved_argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

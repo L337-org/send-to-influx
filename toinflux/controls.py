@@ -987,7 +987,7 @@ def control_dir(settings_file=None):
     return os.path.join(resolve_state_dir(settings_file), CONTROL_DIR_NAME)
 
 
-def control_path(name, settings_file=None):
+def control_path(name, settings_file=None):  # noqa: DOC502
     """Return the path of one control's document.
 
     Args:
@@ -1067,7 +1067,7 @@ def list_controls(settings_file=None):
     return names
 
 
-def load_control(name, settings_file=None):
+def load_control(name, settings_file=None):  # noqa: DOC502
     """Read one control's document, in the current layout whatever layout it is stored in.
 
     What everything that runs or checks a control reads. A document stored in the 7.0 layout
@@ -1088,7 +1088,7 @@ def load_control(name, settings_file=None):
     return load_control_moves(name, settings_file)[0]
 
 
-def load_control_moves(name, settings_file=None):
+def load_control_moves(name, settings_file=None):  # noqa: DOC502
     """Read one control's document in the current layout, with what was at a 7.0 location.
 
     Args:
@@ -1120,7 +1120,7 @@ def load_stored_control(name, settings_file=None):
     """
     path = control_path(name, settings_file)
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             document = yaml.safe_load(handle)
     except FileNotFoundError as exc:
         raise ConfigError(f"no control named {name!r} at {path!r}") from exc
@@ -1514,8 +1514,7 @@ def _check_one_stage(where, stage, device_names, driven, errors) -> None:
     missing = device_names - set(assignments)
     if missing:
         errors.append(
-            f"{where}.set: does not say what to do with {_render_names(missing)} - "
-            f"every stage must assign every device"
+            f"{where}.set: does not say what to do with {_render_names(missing)} - every stage must assign every device"
         )
     # **The state must be a real boolean, and this is the dangerous direction.** The loop
     # commands `on=bool(state)`, and every non-empty string is truthy - so a quoted

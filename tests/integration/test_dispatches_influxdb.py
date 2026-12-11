@@ -67,7 +67,7 @@ def dispatching(tmp_path, influx_server, influx_database):
 
 
 def _iso(seconds):
-    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    return datetime.datetime.fromtimestamp(seconds, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
 
 def _collect(settings_file, planned, completed, now=None):

@@ -603,7 +603,7 @@ class Hue(DataHandler):
             #
             # Every part of this query is a literal - no device name or other input reaches
             # it - so there is nothing here to escape or validate.
-            query = f'SELECT last("class") FROM "{SCHEMA_MEASUREMENT}" GROUP BY "device", "host"'
+            query = f'SELECT last("class") FROM "{SCHEMA_MEASUREMENT}" GROUP BY "device", "host"'  # noqa: S608 - constants only
             series = run_query(self.session, influx_settings, db, query)
         except Exception as exc:
             logging.debug("Could not read Hue device classes: %s", self._redact(str(exc)))
@@ -660,7 +660,7 @@ class Hue(DataHandler):
             entry["unit"] = HUE_TEMPERATURE_UNITS.get(configured, HUE_DEFAULT_TEMPERATURE_UNIT)
         return entry
 
-    def send_data(self, data=None, timestamp=None, use_buffer=True):
+    def send_data(self, data=None, timestamp=None, use_buffer=True):  # noqa: DOC502
         """Write the readings, then describe the devices they came from.
 
         The data write is unchanged and its contract is untouched: it happens first, and
@@ -967,7 +967,7 @@ class Hue(DataHandler):
 
         return data
 
-    def _fetch_lights(self):
+    def _fetch_lights(self):  # noqa: DOC502
         """Return ``{light_id(str): light_object(dict)}`` for every light and plug.
 
         Fetched via the collector's own authenticated GET. The light objects carry the
@@ -1115,7 +1115,7 @@ class Hue(DataHandler):
             return [0.0, 0.0]
         return [round(x / total, 4), round(y / total, 4)]
 
-    def mcp_list_writable_devices(self):
+    def mcp_list_writable_devices(self):  # noqa: DOC502
         """Return the controllable Hue lights and plugs, with the controls each supports.
 
         Each entry carries its id, name and supported controls. This is both the write
@@ -1161,7 +1161,7 @@ class Hue(DataHandler):
         scaled = round(percent / 100 * self.HUE_BRI_MAX)
         return max(self.HUE_BRI_MIN, min(scaled, self.HUE_BRI_MAX))
 
-    def mcp_set_device_state(self, device, *, on=None, brightness_pct=None, color_temp_k=None, color=None):
+    def mcp_set_device_state(self, device, *, on=None, brightness_pct=None, color_temp_k=None, color=None):  # noqa: DOC503
         """Set a Hue light/plug's state, the MCP write action for this source.
 
         Resolves ``device`` (a bridge light id or its exact name) against the live

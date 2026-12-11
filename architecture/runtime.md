@@ -78,7 +78,7 @@ Flags:
 - `--version`: prints `__version__` and exits, parsed before settings load so it works with
   no `settings.yaml` present.
 - `--check-config`: validates via `load_settings()`, through `_check_config_and_exit()` (split
-  out of `main()` to keep its cyclomatic complexity within the flake8 limit). Prints
+  out of `main()` to keep its cyclomatic complexity within the lint limit). Prints
   `Configuration OK` and exits 0 only if validation passes **and** `_requested_sources()` is
   non-empty - "OK" must not mean "nothing will happen"; a config that validates and configures
   nothing prints the same failure a real run would. With `--source`, that source's block is

@@ -73,10 +73,12 @@ POSTing to InfluxDB are all handled once, in one place.
 
 ## Conventions
 
-- Line length is 120 characters (enforced by `flake8`/`black`).
+- Line length is 120 characters (enforced by `ruff`).
+- Security findings (ruff's `S` rules) are fixed, or marked on the line with the reason it is
+  safe: `# noqa: S608 - every value quoted above`. A marker without a reason is not accepted.
 - Docstrings are Google style, with a type in each `Args:` and `Returns:` entry, because this
-  code carries no annotations. The convention and its exemptions live in `tox.ini`, and
-  `flake8` enforces them. The Sphinx `:param:`/`:rtype:` form is rejected.
+  code carries no annotations. The convention and its exemptions live in `pyproject.toml`, and
+  `ruff` and `pydoclint` enforce them. The Sphinx `:param:`/`:rtype:` form is rejected.
 - Raise `SourceConnectionError` for a transient problem talking to a source's API (network error,
   bad auth, bad response) - the worker loop retries these with backoff. Raise `ConfigError` for a
   fatal, non-retryable problem (missing/invalid settings, unknown source) - these exit immediately
@@ -94,6 +96,7 @@ minimal example, from `tests/test_octopus.py`:
 ```python
 from unittest.mock import patch
 from toinflux.octopus import Octopus
+
 
 def test_get_data_sets_timestamp_from_interval_start(sample_settings):
     with patch("toinflux.influx.load_settings") as mock_load_settings:
@@ -286,8 +289,9 @@ uv lock
 .venv/bin/pytest -v tests/test_hue.py::TestClass::test_name   # single test
 
 # Lint / format / type-check
-.venv/bin/flake8
-.venv/bin/black .
+.venv/bin/ruff check .
+.venv/bin/ruff format .
+.venv/bin/pydoclint toinflux sendtoinflux.py scripts packaging
 .venv/bin/mypy toinflux sendtoinflux.py
 ```
 
@@ -297,11 +301,13 @@ CI (`.github/workflows/premerge.yaml`) runs on every push and pull request, and 
 merging:
 
 - `pytest` (with coverage), matrixed across Python 3.11-3.14.
-- `flake8` - max line length 120, max complexity 10.
+- `ruff check` and `ruff format --check` - the rules and limits in `pyproject.toml`'s
+  `[tool.ruff]`, and formatting.
+- `pydoclint` - docstrings agree with their signatures.
 - `mypy` - permissive config (see `pyproject.toml`'s `[tool.mypy]`); doesn't require exhaustive
   type-hint coverage, but shouldn't introduce new errors.
 
-Run all three locally before pushing (see "Local development" above) to avoid CI failures.
+Run them all locally before pushing (see "Local development" above) to avoid CI failures.
 
 ### Shared workflows
 

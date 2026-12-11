@@ -52,7 +52,7 @@ class TestBuildPanelQuery:
     def test_uses_grafana_macros_not_concrete_bounds(self):
         query = build_panel_query(_schema(), "stateValue", "last", ["device"])
         assert query == (
-            'SELECT LAST("stateValue") FROM "nuki" WHERE $timeFilter ' 'GROUP BY time($__interval), "device" fill(none)'
+            'SELECT LAST("stateValue") FROM "nuki" WHERE $timeFilter GROUP BY time($__interval), "device" fill(none)'
         )
 
     def test_carries_the_sources_disambiguating_tags(self):

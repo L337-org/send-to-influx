@@ -400,7 +400,7 @@ def _decrypt_credential(name, credstore_dir=None):
 # --------------------------------------------------------------------------- #
 
 
-def _atomic_write(path, content):
+def _atomic_write(path, content):  # noqa: DOC503
     """Write content to path atomically, preserving the original file's owner and mode.
 
     Uses a temp file plus os.replace. A naive rewrite would otherwise land owned by
@@ -564,8 +564,7 @@ def _append_field_to_section(settings_path, text, section_node, field, new_value
     indent = " " * first_key.start_mark.column
     if indent == "":
         raise CredentialCliError(
-            f"{settings_path}: cannot add {field} automatically - the section looks flow-style; "
-            "edit it by hand instead"
+            f"{settings_path}: cannot add {field} automatically - the section looks flow-style; edit it by hand instead"
         )
     insert_at = _last_scalar_line(section_node) + 1
     # Double-quoted, exactly as the replace path writes a value: _yaml_double_quoted_escape
@@ -878,7 +877,7 @@ def _detect_influx_version(url):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
         try:
-            resp = requests.get(f"{url.rstrip('/')}/health", verify=False, timeout=HTTP_TIMEOUT_SECONDS)
+            resp = requests.get(f"{url.rstrip('/')}/health", verify=False, timeout=HTTP_TIMEOUT_SECONDS)  # noqa: S501 - sends no credential; see the docstring
             if resp.status_code == 200:
                 data = resp.json()
                 if str(data.get("version", "")).startswith("2."):
@@ -887,7 +886,7 @@ def _detect_influx_version(url):
             pass
 
         try:
-            resp = requests.get(f"{url.rstrip('/')}/ping", verify=False, timeout=HTTP_TIMEOUT_SECONDS)
+            resp = requests.get(f"{url.rstrip('/')}/ping", verify=False, timeout=HTTP_TIMEOUT_SECONDS)  # noqa: S501 - sends no credential; see the docstring
             version = resp.headers.get("X-Influxdb-Version", "")
             if version.startswith("1."):
                 return "v1"

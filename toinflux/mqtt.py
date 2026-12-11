@@ -475,7 +475,7 @@ class MqttDataHandler(DataHandler):
         client.reconnect_delay_set(min_delay=RECONNECT_MIN_DELAY, max_delay=RECONNECT_MAX_DELAY)
         return client, state
 
-    def _await_initial_connection(self, host, port, failures, connected):
+    def _await_initial_connection(self, host, port, failures, connected):  # noqa: DOC502
         """Block until the initial CONNACK + subscribe resolves, then raise if it failed.
 
         Polls the ``failures``/``connected`` accumulators the on_connect callback writes

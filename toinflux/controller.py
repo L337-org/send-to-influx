@@ -236,7 +236,7 @@ class Controller:
     itself, held across cycles because that is where the integral lives).
     """
 
-    def __init__(self, document, time_fn=None):
+    def __init__(self, document, time_fn=None):  # noqa: DOC502
         """Build a controller from a validated control document.
 
         Args:
@@ -270,10 +270,10 @@ class Controller:
         # measures a gap inside one process, where a wall clock could step and a restart is
         # somebody else's problem - `TransitionLog` covers that, in epoch seconds, on disk.
         self._clock = time_fn or time.monotonic
-        self._held: "dict | None" = None
+        self._held: dict | None = None
         #: The terms of the last step that produced a plan, or None before the first. Kept so
         #: the loop can record them without this module knowing anything is recorded.
-        self.last_step: "StepTerms | None" = None
+        self.last_step: StepTerms | None = None
         names = rule_names(document)
         # Only the starting output may read the setpoint - see `CONTROL_RULE_SLOTS`.
         tunings = document.get("pid") or {}
@@ -291,9 +291,9 @@ class Controller:
         #: before, on a planned control), ``starting_output`` or ``zero``. None before the
         #: first step. Reported by `get_control_state`, because which one happened is
         #: otherwise invisible and is the first question when a loop opens high or low.
-        self.started_from: "str | None" = None
+        self.started_from: str | None = None
         #: The integral that stretch began from, alongside `started_from`.
-        self.starting_integral: "float | None" = None
+        self.starting_integral: float | None = None
         #: Whether the step just taken was the one that decided the start, so the process,
         #: which knows the control's name, can say so once.
         self.started_now = False
@@ -335,7 +335,7 @@ class Controller:
         """
         return self._max_level_rule
 
-    def reading(self, bindings):
+    def reading(self, bindings):  # noqa: DOC502
         """Return the controlled reading, ``controls`` evaluated with this cycle's bindings.
 
         For a caller that needs it before stepping, such as a planner planning from it.
@@ -441,7 +441,7 @@ class Controller:
             )
         return plan
 
-    def _ladders(self, bindings, frozen, states):
+    def _ladders(self, bindings, frozen, states):  # noqa: DOC502
         """Return this cycle's ladder to choose rungs from, and the curve to read values off.
 
         Moves the PID's output limits to follow any cap, so the integral, whoever sets it,
@@ -476,7 +476,7 @@ class Controller:
         # constrains what may be switched rather than what another device should hold.
         return reachable_ladder(ladder, frozen, states or {}), ladder
 
-    def follow(self, bindings, level, setpoint, frozen=frozenset(), states=None):
+    def follow(self, bindings, level, setpoint, frozen=frozenset(), states=None):  # noqa: DOC502
         """Run one planned cycle: command the level the plan's first step runs, not the PID's.
 
         **The plan drives; the PID waits to take over.** It is not stepped, so nothing it would

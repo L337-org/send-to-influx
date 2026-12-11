@@ -247,7 +247,7 @@ def source_handler(source, enabled, settings_file=None, instance=None):  # noqa:
             close_session(opened)
 
 
-def stored_reading(session, settings, source, field, instance=None, settings_file=None, now=None):
+def stored_reading(session, settings, source, field, instance=None, settings_file=None, now=None):  # noqa: DOC502
     """Return the newest point InfluxDB holds for one field, or None.
 
     Reads are ``epoch=s``, so the time column is already unix seconds and there is no
@@ -278,7 +278,7 @@ def stored_reading(session, settings, source, field, instance=None, settings_fil
         return handler_reading(session, settings, handler, field, now)
 
 
-def resolve_max_age(source, settings):
+def resolve_max_age(source, settings):  # noqa: DOC502
     """Return how long a source's readings stay worth acting on.
 
     Three answers in order, the same shape as :func:`resolve_minimum_interval`: the
@@ -394,7 +394,7 @@ def _refuse_reserved_field(field):
         )
 
 
-def handler_reading(session, settings, handler, field, now=None):
+def handler_reading(session, settings, handler, field, now=None):  # noqa: DOC502
     """Return the newest stored point for a field, using a handler the caller owns.
 
     Split from :func:`stored_reading` so a caller reading the same source twice - which
@@ -420,7 +420,7 @@ def handler_reading(session, settings, handler, field, now=None):
     return points[0] if points else None
 
 
-def handler_points(session, settings, handler, field, now=None, limit=1, lead_hours=None):
+def handler_points(session, settings, handler, field, now=None, limit=1, lead_hours=None):  # noqa: DOC503
     """Return the newest stored points for a field, newest first.
 
     A forecast field is read from the source's forecast measurement, and its age judged
@@ -508,7 +508,7 @@ def handler_points(session, settings, handler, field, now=None, limit=1, lead_ho
     return points
 
 
-def _written_ahead_age(session, settings, handler, db, measurement, field, side, moment):
+def _written_ahead_age(session, settings, handler, db, measurement, field, side, moment):  # noqa: DOC502
     """Return how long ago a side measurement written ahead was last written, or None.
 
     Each collection writes it to ``side.ahead_hours`` ahead, so the newest point falls that far
@@ -542,7 +542,7 @@ def _written_ahead_age(session, settings, handler, db, measurement, field, side,
     return _usable_age(float(stamp), moment + side.ahead_hours * 3600, handler.source, field, future_ok=True)
 
 
-def history_points(session, settings, handler, field, start, end, limit, ahead=False):
+def history_points(session, settings, handler, field, start, end, limit, ahead=False):  # noqa: DOC503
     """Return every stored point of an input's field between two times, oldest first.
 
     Read from the same measurement and with the same producer filters as a control's own read
@@ -871,7 +871,7 @@ def fetch_lock(  # noqa: DOC403 - a generator, but unannotated
     # failure it prevents is a hang: a non-finite budget makes the deadline non-finite, and
     # monotonic() >= nan is False for ever, so the wait loop can never exit.
     budget = _as_seconds(budget, "fetch lock budget")
-    rng = random.Random() if rng is None else rng
+    rng = random.Random() if rng is None else rng  # noqa: S311 - retry jitter, not a secret
     sleep = time.sleep if sleep is None else sleep
     monotonic = time.monotonic if monotonic is None else monotonic
     path = fetch_lock_path(source, settings_file)
@@ -945,7 +945,7 @@ def _acquire(handle, path, source, deadline, rng, sleep, monotonic):
             ) from exc
 
 
-def input_max_age(spec, settings):
+def input_max_age(spec, settings):  # noqa: DOC502
     """Return how old one control input's reading may be before it stops being usable.
 
     The input's own ``max_age`` where it names one; otherwise the source section's
@@ -1004,7 +1004,7 @@ def input_max_age(spec, settings):
     return _as_seconds(declared, f"max_age for input {field!r}")
 
 
-def read_input(session, settings, spec, settings_file=None, now=None):
+def read_input(session, settings, spec, settings_file=None, now=None):  # noqa: DOC503
     """Return the current value of one declared control input.
 
     InfluxDB first. A live fetch happens only when the stored point is older than this
@@ -1080,7 +1080,7 @@ def read_input(session, settings, spec, settings_file=None, now=None):
     return _difference(reading, seen, source, field) if difference else reading
 
 
-def _current_reading(session, settings, handler, spec, seen, trigger, settings_file, now, depth):
+def _current_reading(session, settings, handler, spec, seen, trigger, settings_file, now, depth):  # noqa: DOC502
     """Return the newest value of an input: the stored one where it will do, otherwise live.
 
     The body of :func:`read_input`, apart so the difference can be taken from whatever this
@@ -1170,7 +1170,7 @@ def _difference(reading, seen, source, field):
     return replace(reading, value=reading.value - previous.value)
 
 
-def _live_reading(handler, source, field, instance, stored, now):
+def _live_reading(handler, source, field, instance, stored, now):  # noqa: DOC502
     """Fetch from the source, write it back, and return it.
 
     A failed fetch degrades to the stored value rather than propagating. The device being

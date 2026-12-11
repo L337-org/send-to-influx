@@ -732,7 +732,7 @@ def _envelope(model, reading, steps):
     return bounds
 
 
-def _grid_plan(model, reading, steps, bounds, points, deadline, clock):
+def _grid_plan(model, reading, steps, bounds, points, deadline, clock):  # noqa: DOC503
     """Return the plan made on a grid of readings: unkeepable limits, a cost on the reading, or a penalty.
 
     The planner before the exact cost still to come, kept for the cases that cannot use it:
@@ -1683,7 +1683,7 @@ def _carried(model, steps, blocks, end):
     return carried
 
 
-def _on_time(deadline, clock, steps, last) -> None:
+def _on_time(deadline, clock, steps, last) -> None:  # noqa: DOC503
     """Raise where planning has run past its deadline.
 
     Args:
@@ -1838,7 +1838,7 @@ class _Commitments:
         return found
 
 
-def _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock):
+def _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock):  # noqa: DOC502
     """Return the cost still to come at every boundary, backward from the horizon's end.
 
     Within the one-cycle steps there is one set per state the plan can be in there.
@@ -1895,7 +1895,7 @@ def _costs_to_go(model, steps, bounds, commitments, drift, deadline, clock):
     return later, within, blocks
 
 
-def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=time.monotonic, commitment=None):
+def make_plan(model, reading, steps, points=GRID_POINTS, deadline=None, clock=time.monotonic, commitment=None):  # noqa: DOC502
     """Return the plan that keeps the reading within its limits wherever it can, most cheaply.
 
     **Where the limits can be kept from the reading now, exactly**: the cost still to come at

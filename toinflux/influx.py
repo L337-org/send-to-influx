@@ -23,7 +23,7 @@ import warnings
 import urllib3
 import requests
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from toinflux.exceptions import ConfigError, SourceConnectionError, ToInfluxError, ToolParamError
 from toinflux.general import FORECAST_LEADS_KEY, load_settings, render_external
 
@@ -129,7 +129,7 @@ def rfc3339(seconds):
     Returns:
         str: such as ``2026-12-02T11:00:00Z``, to the whole second
     """
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def forecast_field_parts(handler, field):
@@ -615,7 +615,7 @@ class DataHandler:
         """
         return self.forecast_lead_hours_for(self.source_settings)
 
-    def get_forecast(self):
+    def get_forecast(self):  # noqa: DOC502
         """Fetch this source's forecast for its configured lead times, or its published values ahead.
 
         Separate from ``get_data()`` on purpose. ``get_data()`` is also what a control's live
@@ -636,7 +636,7 @@ class DataHandler:
         """
         return []
 
-    def get_side_points(self):
+    def get_side_points(self):  # noqa: DOC502
         """Fetch the points this source writes to its side measurements that are switched on.
 
         Separate from ``get_data()`` and ``get_forecast()`` for the same reasons the forecast
@@ -795,7 +795,7 @@ class DataHandler:
         """
         return worker_label(self.source, self.instance)
 
-    def send_data(self, data=None, timestamp=None, use_buffer=True) -> None:
+    def send_data(self, data=None, timestamp=None, use_buffer=True) -> None:  # noqa: DOC502
         """Hand one point to this process's writer, which commits it and sends it.
 
         **Returns without waiting on InfluxDB, and never raises for an outage.** The point is
@@ -837,7 +837,7 @@ class DataHandler:
         writer.set_destination(self.source, *self._build_write_request(self.settings["influx"]))
         writer.submit(self.source, self.instance, line, buffered=use_buffer)
 
-    def send_forecast(self, points) -> None:
+    def send_forecast(self, points) -> None:  # noqa: DOC502
         """Hand forecast points to the writer under this source's forecast measurement.
 
         Reuses ``send_data()`` with the forecast header swapped in, the idiom the heartbeat
@@ -855,7 +855,7 @@ class DataHandler:
             return
         self.send_side_points([(self.FORECAST_HEADER, timestamp, fields) for timestamp, fields in points])
 
-    def send_side_points(self, points) -> None:
+    def send_side_points(self, points) -> None:  # noqa: DOC502
         """Hand points to the writer, each under the header it names.
 
         The idiom of ``send_forecast()``, which uses it: ``send_data()`` with the header swapped
@@ -1061,7 +1061,7 @@ def _build_single_point_query(measurement, tag_filters, fields, order, group_by_
         select = "*"
     else:
         select = ", ".join(_quote_identifier(_validate_identifier(f, "field")) for f in sorted(fields))
-    query = f"SELECT {select} FROM {_quote_identifier(measurement)}"
+    query = f"SELECT {select} FROM {_quote_identifier(measurement)}"  # noqa: S608 - every value quoted or validated above
     conditions = []
     for tag_key, tag_value in sorted(tag_filters.items()):
         _validate_identifier(tag_key, "tag")
@@ -1101,7 +1101,7 @@ def build_latest_query(measurement, tag_filters, fields, group_by_tag=None, limi
     return _build_single_point_query(measurement, tag_filters, fields, "DESC", group_by_tag, limit, before)
 
 
-def build_range_query(measurement, tag_filters, fields, start, end, limit, group_by_tags=()):
+def build_range_query(measurement, tag_filters, fields, start, end, limit, group_by_tags=()):  # noqa: DOC503
     """Build an InfluxQL SELECT for every point of some fields between two times, oldest first.
 
     For reading a stretch of history rather than one end of it, as fitting a model of a
@@ -1135,7 +1135,7 @@ def build_range_query(measurement, tag_filters, fields, start, end, limit, group
     for tag_key, tag_value in sorted(tag_filters.items()):
         _validate_identifier(tag_key, "tag")
         conditions.append(f"{_quote_identifier(tag_key)} = {_quote_string_literal(tag_value)}")
-    query = f"SELECT {select} FROM {_quote_identifier(measurement)} WHERE {' AND '.join(conditions)}"
+    query = f"SELECT {select} FROM {_quote_identifier(measurement)} WHERE {' AND '.join(conditions)}"  # noqa: S608 - every value quoted or validated above
     if group_by_tags:
         query += " GROUP BY " + ", ".join(_quote_identifier(_validate_identifier(t, "tag")) for t in group_by_tags)
     return query + f" ORDER BY time ASC LIMIT {limit}"
@@ -1187,7 +1187,7 @@ def _influx_read_request(influx_settings, db, query):
     """
     timeout = influx_settings.get("timeout", 5)
     params = {"db": db, "q": query, "epoch": "s"}
-    url = f'{influx_settings["url"]}/query'
+    url = f"{influx_settings['url']}/query"
     if influx_settings.get("token"):
         # The v1-compatibility /query endpoint resolves the bucket via its DBRP
         # mapping (keyed by db) and the token is already org-scoped, so org isn't
@@ -1195,7 +1195,7 @@ def _influx_read_request(influx_settings, db, query):
         # and disambiguating a token with access to more than one org.
         if influx_settings.get("org"):
             params["org"] = influx_settings["org"]
-        kwargs = {"headers": {"Authorization": f'Token {influx_settings["token"]}'}, "params": params}
+        kwargs = {"headers": {"Authorization": f"Token {influx_settings['token']}"}, "params": params}
     else:
         kwargs = {"auth": (influx_settings["user"], influx_settings["password"]), "params": params}
     kwargs["verify"] = not influx_settings.get("insecure", False)
@@ -1334,7 +1334,7 @@ def _key_column(all_series, column):  # noqa: DOC403 - a generator, but unannota
                 yield series, row, row[index]
 
 
-def discover_measurement_keys(session, influx_settings, db, measurement):
+def discover_measurement_keys(session, influx_settings, db, measurement):  # noqa: DOC502
     """Return a measurement's field keys (with their types) and tag keys.
 
     One request carrying two statements, not two requests: InfluxQL accepts

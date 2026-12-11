@@ -423,7 +423,7 @@ def read_old_points(influx, keys):
         list: the points read, ready to be rewritten
     """
     selected = ", ".join(f'"{escape_influxql_identifier(key)}"' for key in keys)
-    columns, values = influx.query(f'SELECT {selected} FROM "{MEASUREMENT}"')
+    columns, values = influx.query(f'SELECT {selected} FROM "{MEASUREMENT}"')  # noqa: S608 - keys escaped, measurement a constant
     index = {name: position for position, name in enumerate(columns)}
     points = {}
     for row in values:
@@ -441,7 +441,7 @@ def read_old_points(influx, keys):
     return points
 
 
-def iter_rewritten_lines(points, counts, keys_by_label):  # noqa: DOC403 - a generator, but unannotated
+def iter_rewritten_lines(points, counts, keys_by_label):  # noqa: DOC403,DOC502 - a generator, but unannotated
     """Yield new-format line protocol for each old point, one line per lock per timestamp.
 
     A generator rather than a list because the list was the migration's largest allocation:
@@ -505,7 +505,7 @@ def rewritten_lines(points):
     return lines, counts, keys_by_label
 
 
-def _dry_run(points, counts, keys_by_label):
+def _dry_run(points, counts, keys_by_label):  # noqa: DOC502
     """Report what the real run would write, writing nothing.
 
     Walks every point rather than sampling, because that is what proves every field key splits -
@@ -532,7 +532,7 @@ def _dry_run(points, counts, keys_by_label):
         print(f"  {line}")
 
 
-def _write_all(influx, points, counts, keys_by_label):
+def _write_all(influx, points, counts, keys_by_label):  # noqa: DOC502
     """Write every rewritten point in ``CHUNK``-sized batches.
 
     Lines are generated as they are written rather than built into one list first - see
@@ -797,7 +797,7 @@ def phase_delete(influx, args):
         ) from exc
     if manifest.get("database") != args.database:
         raise MigrationError(
-            f"the manifest was written for database {manifest.get('database')!r}, not "
+            f"the manifest was written for database {manifest.get('database')!r}, not "  # noqa: S608 - an error message, not a query
             f"{args.database!r}. Refusing to delete from a database this manifest does not describe"
         )
     hosts = manifest.get("old_series_hosts") or []

@@ -231,7 +231,7 @@ class TestEveryEntrySaysSomething:
         # Not derivable from the value, and the failure it prevents is invisible: a mean
         # of a cumulative counter is a number, drawn on a chart, that means nothing.
         assert meta.get("kind") in FIELD_KINDS, (
-            f"{source}.{field} declares kind {meta.get('kind')!r}; it must be one of " f"{sorted(FIELD_KINDS)}"
+            f"{source}.{field} declares kind {meta.get('kind')!r}; it must be one of {sorted(FIELD_KINDS)}"
         )
 
     def test_the_declared_surface_has_not_silently_shrunk(self):
@@ -255,8 +255,7 @@ class TestDescriptionsEarnTheirBytes:
         # "doorsensorStateValue" cannot be "described" as "door sensor state value".
         from_name |= set(re.findall(r"[a-z0-9]+", re.sub(r"(?<!^)(?=[A-Z])", " ", field).lower()))
         assert words - from_name, (
-            f"{source}.{field}'s description only restates its name; say what the name "
-            f"cannot, or drop the description"
+            f"{source}.{field}'s description only restates its name; say what the name cannot, or drop the description"
         )
 
     @pytest.mark.parametrize("source,field,meta", DESCRIBED, ids=_ids(DESCRIBED))
@@ -342,7 +341,7 @@ class TestUnitsDocumentationAgrees:
             pytest.skip("no unit declared")
         cells = _unit_cells(SECTIONS.get(source, [])).get(field, [])
         assert any(unit in cell for cell in cells), (
-            f"{source}.{field} declares unit {unit!r}, which appears in none of its UNITS.md " f"unit cells {cells}"
+            f"{source}.{field} declares unit {unit!r}, which appears in none of its UNITS.md unit cells {cells}"
         )
 
     CODED = [(s, f, m) for s, f, m in DECLARED if m.get("codes")]
@@ -377,7 +376,7 @@ class TestWhatTheExampleShips:
         """
         import yaml
 
-        with open(UNITS_MD.parent / "example_settings.yaml", "r", encoding="utf-8") as handle:
+        with open(UNITS_MD.parent / "example_settings.yaml", encoding="utf-8") as handle:
             return yaml.safe_load(handle)
 
     @classmethod

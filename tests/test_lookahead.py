@@ -37,7 +37,7 @@ from toinflux.staging import bracket, cap_ladder
 HOUR = 3600.0
 
 #: 20:00 in London on a Tuesday in December, which is 20:00 UTC.
-NOW = datetime.datetime(2026, 12, 1, 20, 0, tzinfo=datetime.timezone.utc).timestamp()
+NOW = datetime.datetime(2026, 12, 1, 20, 0, tzinfo=datetime.UTC).timestamp()
 
 
 def heating(**changes):
@@ -343,7 +343,7 @@ class TestTheGate:
         document = heating(acting={"period": {"from": "23:30", "to": "05:30", "end_state": "unenergised"}})
         outlook = Lookahead(document).outlook(READING, BINDINGS, NOW, outside_forecast())
         for planned in outlook.plan.steps:
-            local = datetime.datetime.fromtimestamp(planned.step.start, datetime.timezone.utc)
+            local = datetime.datetime.fromtimestamp(planned.step.start, datetime.UTC)
             inside = local.time() >= datetime.time(23, 30) or local.time() < datetime.time(5, 30)
             assert (len(planned.step.options) == ACTING) is inside
             if not inside:

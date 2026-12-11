@@ -305,7 +305,7 @@ def kept_cycling(endpoint, period, tolerance=3.0, ignore_before=None, until=None
             violations.append(f"nothing was asked for {later - earlier:.2f}s, more than {tolerance} cycles")
     if moments and ended - moments[-1] > period * tolerance:
         violations.append(
-            f"nothing was asked for the last {ended - moments[-1]:.2f}s of the window, " f"more than {tolerance} cycles"
+            f"nothing was asked for the last {ended - moments[-1]:.2f}s of the window, more than {tolerance} cycles"
         )
     if not moments:
         violations.append("the endpoint was never asked for anything at all")

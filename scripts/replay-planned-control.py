@@ -108,7 +108,7 @@ from toinflux.controls import (  # noqa: E402
 from toinflux.exceptions import ConfigError  # noqa: E402
 from toinflux.general import source_class  # noqa: E402
 from toinflux.credentials import PLACEHOLDER_VALUES, SENTINEL_PREFIX  # noqa: E402
-from toinflux.influx import FORECAST_FIELD_RE, resolve_db  # noqa: E402
+from toinflux.influx import FORECAST_FIELD_RE, _quote_identifier, _quote_string_literal, resolve_db  # noqa: E402
 from toinflux.lookahead import Lookahead  # noqa: E402
 from toinflux.lookup import value_at  # noqa: E402
 from toinflux.planner import drift_of  # noqa: E402
@@ -339,11 +339,11 @@ class Replay(Lookahead):
 
 
 def _clock(moment):
-    return datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).strftime("%H:%M")
+    return datetime.datetime.fromtimestamp(moment, datetime.UTC).strftime("%H:%M")
 
 
 def _rfc3339(moment):
-    return datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.datetime.fromtimestamp(moment, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _unix(text):
@@ -399,6 +399,11 @@ def fetch(args):
     url = args.url or influx.get("url")
     database = args.database or record_destination(settings)
     _require(url, "InfluxDB's URL", "influx.url", "--url", args)
+    # Before anything is asked for, a password included, and before urlopen, which would
+    # otherwise open a file: URL as readily as an http: one.
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        where = "give --url" if args.url else f"set influx.url in {args.settings_used!r}, or give --url"
+        sys.exit(f"fetch: InfluxDB's URL {url!r} is not http or https; {where} as http:// or https://")
     _require(database, "the control records' database", f"{RECORD_SOURCE}.db", "--database", args)
     measurements = _input_measurements(_document(args.document)) if args.document else {}
     databases = {}
@@ -415,12 +420,14 @@ def fetch(args):
             + f" in {_described(args)}; set the section's db, or name each with --source-database SOURCE=DB"
         )
     credential = _credential(influx)
-    control = args.control.replace("'", "\\'")
+    # Every value through the same quoting the server's own queries use: escaping the quote
+    # alone lets a trailing backslash escape the escape.
+    control, start, end = (_quote_string_literal(value) for value in (args.control, args.from_, args.to))
     saved = _query(
         url,
         database,
         credential,
-        f"SELECT * FROM control WHERE control='{control}' AND time >= '{args.from_}' AND time <= '{args.to}'",
+        f"SELECT * FROM control WHERE control={control} AND time >= {start} AND time <= {end}",  # noqa: S608 - quoted
         f"control {args.control!r}",
     )
     if args.document:
@@ -564,12 +571,16 @@ def _query(server, database, credential, query, what):
     Returns:
         dict: the parsed answer
     """
-    url = server.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": database, "q": query, "epoch": "s"})
-    request = urllib.request.Request(url)
-    request.add_header("Authorization", "Basic " + base64.b64encode(credential.encode()).decode())
     attempt = f"querying {server!r} database {database!r} for {what}"
+    # fetch() refuses this first, with the setting to correct; checked here as well so that
+    # urlopen never sees a file: URL whichever caller reached it.
+    if urllib.parse.urlsplit(server).scheme not in ("http", "https"):
+        sys.exit(f"{attempt}: the URL is not http or https")
+    url = server.rstrip("/") + "/query?" + urllib.parse.urlencode({"db": database, "q": query, "epoch": "s"})
+    request = urllib.request.Request(url)  # noqa: S310 - scheme checked above
+    request.add_header("Authorization", "Basic " + base64.b64encode(credential.encode()).decode())
     try:
-        with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:
+        with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT) as response:  # noqa: S310 - scheme checked above
             raw = response.read(MAX_ANSWER_BYTES + 1)
     except OSError as exc:
         sys.exit(f"{attempt} failed: {exc}")
@@ -590,7 +601,8 @@ def _query(server, database, credential, query, what):
 
 
 def _range_query(measurement, start, end):
-    return f"SELECT * FROM \"{measurement}\" WHERE time >= '{start}' AND time <= '{end}'"
+    start, end = _quote_string_literal(start), _quote_string_literal(end)
+    return f"SELECT * FROM {_quote_identifier(measurement)} WHERE time >= {start} AND time <= {end}"  # noqa: S608 - quoted
 
 
 def _input_measurements(document):
@@ -781,7 +793,7 @@ def simulate(args):
     cycle = replay._cycle_seconds
     tick, delay = _ticks(cycle, args.delay)
     idle = {name: 0.0 for name in base.devices}
-    generator = random.Random(args.seed)
+    generator = random.Random(args.seed)  # noqa: S311 - a reproducible simulation, not a secret
     bias, state = replay.estimators()
     if not args.learn_bias:
         bias = None

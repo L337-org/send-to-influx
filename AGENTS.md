@@ -51,10 +51,14 @@ uv lock                              # after changing a dependency or the versio
 .venv/bin/pytest -v tests/test_hue.py::TestClass::test_name  # single test
 
 # Lint / format
-.venv/bin/flake8
-.venv/bin/black .                    # auto-format
+.venv/bin/ruff check .
+.venv/bin/ruff format .              # auto-format; CI runs `ruff format --check .`
+.venv/bin/pydoclint toinflux sendtoinflux.py scripts packaging
 .venv/bin/mypy toinflux sendtoinflux.py
 ```
+
+A security finding (ruff's `S` rules) is fixed, or marked `# noqa: S608 - <why it is safe>`;
+`tests/test_repo_hygiene.py` fails a marker with no reason.
 
 ## Architecture
 
@@ -363,7 +367,7 @@ Each has been raised before and declined with reasons recorded.
 ## Docstrings
 
 **Google style**, with the type in each `Args:` and `Returns:` entry, because this code carries
-no annotations. The convention and its exemptions live in `tox.ini`. No Sphinx `:param:` form.
+no annotations. The convention and its exemptions live in `pyproject.toml`. No Sphinx `:param:` form.
 
 - A procedure needs `-> None` on its signature, not `Returns: None`. A bare `return` counts as
   returning something to pydoclint; the annotation is what stops it asking.
@@ -375,8 +379,11 @@ no annotations. The convention and its exemptions live in `tox.ini`. No Sphinx `
 - Prompts and resources are **not** exempt: both pass `description=` at registration, so their
   docstrings reach no client.
 - Tests are exempt: a test's name is its documentation.
+- `Raises:` documents what a caller can catch, including what callees raise. pydoclint only sees
+  literal raises in the body, so such a function carries `# noqa: DOC502` or `DOC503` on its
+  `def` line; `tests/test_repo_hygiene.py` fails a marker that suppresses nothing.
 
-pydoclint runs in the flake8 job because D417 only checks the parameters of a section a
+pydoclint is needed beside ruff because D417 only checks the parameters of a section a
 docstring already has, so a function documenting none of them passes pydocstyle clean.
 
 <!-- BEGIN GENERATED -->

@@ -285,15 +285,15 @@ class TestZappi:
             mock_load_settings.return_value = sample_settings
             zappi = Zappi(source="zappi")
             myenergi_data = {"zappi": [{"sno": "12345", "frq": 50}]}
-            fixed_utc_now = datetime.datetime(2025, 6, 30, 23, 30, tzinfo=datetime.timezone.utc)
+            fixed_utc_now = datetime.datetime(2025, 6, 30, 23, 30, tzinfo=datetime.UTC)
             day_data = {"Charge": 0, "Import": 0, "Export": 0, "Genera": 0}
             with patch.object(Zappi, "get_data_from_myenergi", return_value=myenergi_data):
                 with patch("toinflux.myenergi.datetime") as mock_datetime_module:
                     mock_datetime_module.datetime.now.return_value = fixed_utc_now
-                    mock_datetime_module.timezone.utc = datetime.timezone.utc
+                    mock_datetime_module.UTC = datetime.UTC
                     with patch.object(Zappi, "dayhour_results", return_value=day_data) as mock_dayhour:
                         zappi.parse_zappi_data()
-                        mock_datetime_module.datetime.now.assert_called_once_with(datetime.timezone.utc)
+                        mock_datetime_module.datetime.now.assert_called_once_with(datetime.UTC)
                         mock_dayhour.assert_called_once_with("2025", "06", "30", 23)
 
 

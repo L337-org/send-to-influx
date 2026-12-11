@@ -430,7 +430,7 @@ def parse_time_bound(value, *, now=None):
         ToolParamError: if the value can't be parsed
     """
     if now is None:
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
     if not isinstance(value, str) or not value.strip():
         raise ToolParamError(f"invalid time value: {value!r}")
     text = value.strip()
@@ -446,11 +446,11 @@ def parse_time_bound(value, *, now=None):
         parsed = datetime.datetime.fromisoformat(iso)
     except ValueError:
         raise ToolParamError(
-            f"invalid time value: {value!r} - use 'now', a relative offset like '-24h', " "or an ISO 8601 timestamp"
+            f"invalid time value: {value!r} - use 'now', a relative offset like '-24h', or an ISO 8601 timestamp"
         ) from None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
-    return parsed.astimezone(datetime.timezone.utc)
+        parsed = parsed.replace(tzinfo=datetime.UTC)
+    return parsed.astimezone(datetime.UTC)
 
 
 def _rfc3339(dt):
@@ -462,7 +462,7 @@ def _rfc3339(dt):
     Returns:
         str: the same moment as an RFC 3339 UTC timestamp
     """
-    return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _clamp_limit(limit):
@@ -525,7 +525,7 @@ def build_query(
     # One reference time for both bounds, so a query with two relative bounds
     # (start='-24h', end='-1h') describes a self-consistent window rather than
     # measuring each end against a slightly different "now".
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     start_dt = parse_time_bound(start, now=now)
     end_dt = parse_time_bound(end, now=now)
     if start_dt >= end_dt:
@@ -576,7 +576,7 @@ def build_query(
         where.append(f"{_quote_identifier(schema.instance_tag)} = {_quote_string_literal(instance)}")
 
     return (
-        f"SELECT {select_expr} FROM {_quote_identifier(schema.measurement)} "
+        f"SELECT {select_expr} FROM {_quote_identifier(schema.measurement)} "  # noqa: S608 - every value quoted or validated above
         f"WHERE {' AND '.join(where)}{group_clause} "
         f"ORDER BY time DESC LIMIT {limit_value}"
     )
@@ -672,7 +672,7 @@ def build_panel_query(schema, field, aggregation, group_by_tags=()):
         _validate_identifier(tag_key, "tag")
         where.append(f"{_quote_identifier(tag_key)} = {_quote_string_literal(tag_value)}")
     return (
-        f"SELECT {func}({_quote_identifier(field)}) FROM {_quote_identifier(schema.measurement)} "
+        f"SELECT {func}({_quote_identifier(field)}) FROM {_quote_identifier(schema.measurement)} "  # noqa: S608 - every value quoted or validated above
         f"WHERE {' AND '.join(where)} GROUP BY time($__interval){tags} fill(none)"
     )
 
@@ -804,12 +804,12 @@ def _influx_buckets_request(influx_settings, bucket):
     if influx_settings.get("org"):
         params["org"] = influx_settings["org"]
     kwargs = {
-        "headers": {"Authorization": f'Token {influx_settings["token"]}'},
+        "headers": {"Authorization": f"Token {influx_settings['token']}"},
         "params": params,
         "verify": not influx_settings.get("insecure", False),
         "timeout": influx_settings.get("timeout", 5),
     }
-    return f'{influx_settings["url"]}/api/v2/buckets', kwargs
+    return f"{influx_settings['url']}/api/v2/buckets", kwargs
 
 
 def _v1_retention(session, influx_settings, db):
@@ -951,7 +951,7 @@ def configured_instances(source, settings):
     return [instance for _, instance in expand_sources([source.lower()], settings) if instance is not None]
 
 
-def resolve_schema(source, settings, settings_file, instance=None):
+def resolve_schema(source, settings, settings_file, instance=None):  # noqa: DOC503
     """Build a fully-populated ReadSchema for a source.
 
     Its static class metadata plus the live field allowlist discovered from InfluxDB.
@@ -1184,7 +1184,7 @@ def _validate_instance(schema, instance) -> None:
         # something untrue about the very value being offered as an alternative.
         known = ", ".join(sorted(schema.instance_values)) or "(none configured or recorded yet)"
         raise ToolParamError(
-            f"unknown {schema.instance_tag} {instance!r} for source {schema.source!r}; " f"accepted values: {known}"
+            f"unknown {schema.instance_tag} {instance!r} for source {schema.source!r}; accepted values: {known}"
         )
 
 
@@ -1398,7 +1398,7 @@ def _row_to_state(fields, columns, values):
     return data, _cell(row, index, "time")
 
 
-def _latest_recorded_per_instance(handler):
+def _latest_recorded_per_instance(handler):  # noqa: DOC502
     """Read the latest recorded point *per producer*.
 
     For a non-live source with an instance axis.
@@ -1462,7 +1462,7 @@ def _refuse_a_forecast(source, handler) -> None:
         )
 
 
-def current_state_result(source, settings, settings_file):
+def current_state_result(source, settings, settings_file):  # noqa: DOC503
     """Build the get_current_state payload (runs in a worker thread).
 
     A live source (MCP_LIVE_STATE, the default) reports from its own get_data() -
@@ -1514,7 +1514,7 @@ def current_state_result(source, settings, settings_file):
                 # single MQTT subscription. get_data() already returns {instance: {field:
                 # value}}, so no InfluxDB read is needed and the answer is genuinely live for
                 # every lock rather than only the handler's own.
-                as_of = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+                as_of = int(datetime.datetime.now(datetime.UTC).timestamp())
                 result["instance_tag"] = first.MCP_INSTANCE_TAG
                 result["instances"] = {
                     key: {"fields": _annotate_state(first, fields), "as_of": as_of}
@@ -1557,7 +1557,7 @@ def current_state_result(source, settings, settings_file):
             close_session(handler.session)
 
 
-def _instance_state(handler):
+def _instance_state(handler):  # noqa: DOC502
     """Read one handler's current state as ``(annotated fields, as_of)``.
 
     Live sources report from their own ``get_data()``; a non-live source (Speedtest,
@@ -1574,7 +1574,7 @@ def _instance_state(handler):
     """
     if handler.MCP_LIVE_STATE:
         data = handler.get_data() or {}
-        as_of = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+        as_of = int(datetime.datetime.now(datetime.UTC).timestamp())
     else:
         data, as_of = _latest_recorded(handler)
     return _annotate_state(handler, data), as_of
@@ -1602,7 +1602,7 @@ def _annotate_state(handler, data):
     return {name: _annotate_state_field(field_metadata, name, value) for name, value in sorted(data.items())}
 
 
-def _edge_time(handler, schema, order_query):
+def _edge_time(handler, schema, order_query):  # noqa: DOC502
     """Return the unix-seconds timestamp of one edge point, or None when there is no data.
 
     None covers every way the timestamp can be absent rather than wrong: no points matched,
@@ -1628,7 +1628,7 @@ def _edge_time(handler, schema, order_query):
     return _cell(values[0], index, "time")
 
 
-def _edge_times_per_instance(handler, schema, order):
+def _edge_times_per_instance(handler, schema, order):  # noqa: DOC502
     """Return ``{tag value: unix seconds}`` for one edge, per producer.
 
     An estate-wide range hides exactly what matters when producers differ: a host added
@@ -1660,7 +1660,7 @@ def _edge_times_per_instance(handler, schema, order):
     return out
 
 
-def data_range_result(source, settings, settings_file):
+def data_range_result(source, settings, settings_file):  # noqa: DOC502
     """Build the get_data_range payload (runs in a worker thread).
 
     Answers "how far back does this go", which none of the other read tools can: they
@@ -1871,7 +1871,7 @@ MAX_LOG_ENTRIES = 1000
 MAX_LOG_BYTES = 64 * 1024
 
 
-def _log_time(value):
+def _log_time(value):  # noqa: DOC502
     """Parse a ``read_logs`` time bound into the recent log's own timestamp form.
 
     Args:
@@ -1928,7 +1928,7 @@ def _cut_to_fit(rendered, budget) -> None:
     rendered["cut"] = True
 
 
-def _read_logs_result(settings_file, process=None, since=None, until=None, level=None, contains=None, limit=None):
+def _read_logs_result(settings_file, process=None, since=None, until=None, level=None, contains=None, limit=None):  # noqa: DOC503
     """Read the recent log for ``read_logs``: filter, cap and render it.
 
     Returns rather than raises for a log file it cannot read, naming it in ``unreadable``,

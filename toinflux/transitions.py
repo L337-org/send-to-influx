@@ -194,7 +194,7 @@ def transition_dir(settings_file=None):
     return os.path.join(resolve_state_dir(settings_file), TRANSITION_DIR_NAME)
 
 
-def transition_path(name, settings_file=None):
+def transition_path(name, settings_file=None):  # noqa: DOC502
     """Return the path of one control's transition log.
 
     Args:

@@ -308,7 +308,7 @@ class Supervisor:
     :meth:`poll` saw).
     """
 
-    def __init__(self, names, settings_file=None, argv_for=None, clock=time.monotonic, backoff=None, *, enabled):
+    def __init__(self, names, settings_file=None, argv_for=None, clock=time.monotonic, backoff=None, *, enabled):  # noqa: DOC502
         """Prepare to supervise a set of controls without starting them.
 
         Args:
@@ -452,7 +452,7 @@ class Supervisor:
             argv += ["--settings", self.settings_file]
         return argv
 
-    def start(self, name) -> None:
+    def start(self, name) -> None:  # noqa: DOC503
         """Start one control and register its heartbeat pipe.
 
         Args:

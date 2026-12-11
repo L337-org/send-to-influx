@@ -1365,12 +1365,12 @@ class TestReadingTheFile:
         minimum = lambda device: 600.0  # noqa: E731 - one line, used twice below
 
         assert log.frozen(minimum, ("heater",)) == frozenset({"heater"}), "the clock alone should hold it"
-        assert (
-            log.frozen(minimum, ("heater",), identities={"heater": device_identity(now_points_at)}) == frozenset()
-        ), "a state recorded against another switch held the new one"
-        assert log.frozen(minimum, ("heater",), identities={"heater": device_identity(was)}) == frozenset(
-            {"heater"}
-        ), "an unchanged device stopped being held"
+        assert log.frozen(minimum, ("heater",), identities={"heater": device_identity(now_points_at)}) == frozenset(), (
+            "a state recorded against another switch held the new one"
+        )
+        assert log.frozen(minimum, ("heater",), identities={"heater": device_identity(was)}) == frozenset({"heater"}), (
+            "an unchanged device stopped being held"
+        )
 
     @pytest.mark.parametrize("at", [10**1000, -(10**1000)], ids=["huge", "hugely-negative"])
     def test_an_integer_too_large_to_convert_is_refused_not_raised(self, at, state_directory):
@@ -1381,7 +1381,7 @@ class TestReadingTheFile:
         path = transition_path("conservatory", state_directory.settings_file)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write('{"devices": {"lamp": {"state": 40, "at": %d}}, "pid": {}}' % at)
+            handle.write(json.dumps({"devices": {"lamp": {"state": 40, "at": at}}, "pid": {}}))
         log = TransitionLog("conservatory", state_directory.settings_file, clock=lambda: 1000.0)
         assert log.states() == {}, "an unconvertible moment was kept"
 

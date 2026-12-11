@@ -224,7 +224,7 @@ class TestOAuthStateStore:
         tmp_leftover = f"{path}.tmp"
         with open(tmp_leftover, "w", encoding="utf8") as f:
             f.write("stale")
-        os.chmod(tmp_leftover, 0o666)
+        os.chmod(tmp_leftover, 0o666)  # noqa: S103 - the permissive leftover under test
         store = OAuthStateStore(path)
         store.save()
         assert os.stat(path).st_mode & 0o777 == 0o600

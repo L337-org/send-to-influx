@@ -192,7 +192,7 @@ def clock_reading(field, moment, zone):
     Raises:
         ConfigError: where the field is not one the clock gives
     """
-    local = datetime.datetime.fromtimestamp(moment, datetime.timezone.utc).astimezone(zone)
+    local = datetime.datetime.fromtimestamp(moment, datetime.UTC).astimezone(zone)
     if field == "minute_of_day":
         return float(local.hour * 60 + local.minute)
     if field == "day_of_week":
@@ -201,7 +201,7 @@ def clock_reading(field, moment, zone):
     raise ConfigError(f"the clock has no field {field!r}: it gives {render_values(CLOCK_FIELDS)}")
 
 
-def is_inside(period, moment):
+def is_inside(period, moment):  # noqa: DOC502
     """Whether a moment falls within an active period.
 
     The moment is converted to the control's zone and compared by wall-clock time, which is

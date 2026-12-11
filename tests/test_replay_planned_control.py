@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import re
+import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 
@@ -297,7 +298,13 @@ class _Answer(io.BytesIO):
 
 
 def _fetch(
-    tmp_path, *bodies, extra=(), where=("--url", "http://influx.invalid:8086", "--database", "db"), typed="user:secret"
+    tmp_path,
+    *bodies,
+    extra=(),
+    where=("--url", "http://influx.invalid:8086", "--database", "db"),
+    typed="user:secret",
+    control="room",
+    span=("2026-12-06T23:00:00Z", "2026-12-07T07:00:00Z"),
 ):
     """Run fetch against stubbed answers, with no settings file unless ``extra`` names one.
 
@@ -305,8 +312,8 @@ def _fetch(
         tuple: the output path, the stubbed urlopen, and the stubbed prompt
     """
     output = tmp_path / "night.json"
-    argv = ["fetch", *where, "--control", "room"]
-    argv += ["--from", "2026-12-06T23:00:00Z", "--to", "2026-12-07T07:00:00Z", "--output", str(output), *extra]
+    argv = ["fetch", *where, "--control", control]
+    argv += ["--from", span[0], "--to", span[1], "--output", str(output), *extra]
     with (
         # Never the developer's own settings.yaml in the project root.
         patch.object(replay, "DEFAULT_SETTINGS", str(tmp_path / "absent.yaml")),
@@ -325,6 +332,71 @@ def test_fetch_saves_the_answer_and_sends_the_credential_in_a_header(tmp_path, c
     assert "secret" not in request.full_url
     assert request.get_header("Authorization").startswith("Basic ")
     assert "control%3D%27room%27" in request.full_url
+
+
+def _asked(opened, index=0):
+    """The InfluxQL a stubbed urlopen was sent.
+
+    Returns:
+        str: the decoded ``q`` parameter
+    """
+    query = urllib.parse.urlsplit(opened.call_args_list[index].args[0].full_url).query
+    return urllib.parse.parse_qs(query)["q"][0]
+
+
+EMPTY = json.dumps({"results": [{"statement_id": 0, "series": []}]}).encode()
+
+
+def test_fetch_quotes_a_control_name_ending_in_a_backslash(tmp_path):
+    # Escaping the quote alone turns `room\` into `'room\\'`, where the backslash escapes the
+    # escape and the quote closes the literal early.
+    _, opened, _ = _fetch(tmp_path, EMPTY, control="room\\")
+    assert _asked(opened).startswith("SELECT * FROM control WHERE control='room\\\\' AND time >= ")
+
+
+def test_fetch_quotes_the_times_it_is_given(tmp_path):
+    span = ("2026-12-06T23:00:00Z' OR 1=1 --", "2026-12-07T07:00:00Z")
+    _, opened, _ = _fetch(tmp_path, EMPTY, span=span)
+    assert "time >= '2026-12-06T23:00:00Z\\' OR 1=1 --' AND time <= '2026-12-07T07:00:00Z'" in _asked(opened)
+
+
+def test_a_measurement_is_quoted_as_an_identifier():
+    query = replay._range_query('we"ird', "2026-12-06T23:00:00Z", "2026-12-07T07:00:00Z")
+    assert query.startswith('SELECT * FROM "we\\"ird" WHERE ')
+
+
+def test_a_query_refuses_a_url_that_is_not_http_whoever_calls_it():
+    with patch.object(replay.urllib.request, "urlopen") as opened, pytest.raises(SystemExit) as refused:
+        replay._query("file:///etc/passwd", "db", "user:secret", "SELECT 1", "a test")
+    assert str(refused.value) == "querying 'file:///etc/passwd' database 'db' for a test: the URL is not http or https"
+    opened.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "where, said",
+    [
+        (("--url", "file:///etc/passwd", "--database", "db"), "give --url as http:// or https://"),
+        ((), "set influx.url in "),
+    ],
+    ids=["from the command line", "from the settings file"],
+)
+def test_fetch_refuses_a_url_that_is_not_http_before_asking_for_anything(tmp_path, where, said):
+    extra = ()
+    if not where:
+        settings = _settings_file(tmp_path, {**INFLUX, "url": "file:///etc/passwd"}, controls={"db": "db"})
+        extra = ("--settings", settings)
+    with (
+        patch.object(replay, "DEFAULT_SETTINGS", str(tmp_path / "absent.yaml")),
+        patch.object(replay.getpass, "getpass") as prompted,
+        patch.object(replay.urllib.request, "urlopen") as opened,
+        pytest.raises(SystemExit) as refused,
+    ):
+        replay.main(["fetch", *where, "--control", "room", "--from", "a", "--to", "b", "--output", "x", *extra])
+    message = str(refused.value)
+    assert message.startswith("fetch: InfluxDB's URL 'file:///etc/passwd' is not http or https; ")
+    assert said in message
+    prompted.assert_not_called()
+    opened.assert_not_called()
 
 
 @pytest.mark.parametrize(

@@ -240,7 +240,7 @@ class TestTheGateAcrossADaylightSavingChange:
             list: ``(HH:MM UTC, edge)`` for each edge, in order
         """
         gate = Gate(_document(period=window))
-        start = datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc)
+        start = datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.UTC)
         edges = []
         for minute in range(hours * 60):
             moment = start + datetime.timedelta(minutes=minute)
@@ -476,9 +476,9 @@ class TestTheStartupAssertion:
         with caplog.at_level(logging.INFO):
             DeviceGuard("conservatory", "leave_unchanged", ["far"], command).assert_starting_state()
         assert "leave_unchanged" in caplog.text and "conservatory" in caplog.text
-        assert not [
-            record for record in caplog.records if record.levelno >= logging.WARNING
-        ], "the configuration the operator chose is not a warning"
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING], (
+            "the configuration the operator chose is not a warning"
+        )
 
     def test_a_failure_reaches_the_caller_with_its_own_type(self):
         """A device that is missing and a bridge that is briefly unreachable want opposite
@@ -712,7 +712,7 @@ class TestTheNaiveMomentContractHoldsOnEveryPath:
             self._gate(**overrides).decide({}, self.NAIVE)
 
     def test_an_aware_moment_is_accepted_on_all_of_them(self):
-        aware = datetime.datetime(2026, 1, 1, 12, 0, tzinfo=datetime.timezone.utc)
+        aware = datetime.datetime(2026, 1, 1, 12, 0, tzinfo=datetime.UTC)
         for overrides in ({"enabled": False}, {}, {"period": {"from": "09:00", "to": "17:00"}}):
             assert self._gate(**overrides).decide({}, aware) is not None
 
@@ -785,8 +785,8 @@ class TestAControlThatStartsOutsideItsWindow:
     way.
     """
 
-    NOON = datetime.datetime(2026, 9, 25, 12, 0, tzinfo=datetime.timezone.utc)
-    NIGHT = datetime.datetime(2026, 9, 25, 1, 0, tzinfo=datetime.timezone.utc)
+    NOON = datetime.datetime(2026, 9, 25, 12, 0, tzinfo=datetime.UTC)
+    NIGHT = datetime.datetime(2026, 9, 25, 1, 0, tzinfo=datetime.UTC)
 
     @staticmethod
     def _gate(**overrides):

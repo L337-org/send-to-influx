@@ -228,7 +228,7 @@ class SideRecord(DataHandler):
     MCP_LIVE_STATE = False
     MCP_FORECAST_KIND = "values stamped at the time they apply"
 
-    def __init__(self, settings_file=None):
+    def __init__(self, settings_file=None):  # noqa: DOC502
         """Build the reader on its source's own settings section, so it reads that database.
 
         Args:
@@ -244,7 +244,7 @@ class SideRecord(DataHandler):
         self.MCP_FIELD_METADATA = dict(self.SIDE.fields)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def side_record_class(name):
     """Return the reader class for a side measurement's source name, or None.
 
@@ -369,7 +369,7 @@ class ForecastRecord(DataHandler):
                 self.MCP_FIELD_METADATA[forecast_field_name(field, lead)] = meaning
 
 
-def handler_class(source):
+def handler_class(source):  # noqa: DOC502
     """Return the class a readable source name is read through, without building it.
 
     The same dispatch as :func:`_construct`, for a caller that needs only the class's
@@ -394,7 +394,7 @@ def handler_class(source):
     return side_record_class(name) or source_class(name)
 
 
-def _construct(source, settings_file, instance=None):
+def _construct(source, settings_file, instance=None):  # noqa: DOC502
     """Build the handler a source name means, for the read and write tools alike.
 
     Args:

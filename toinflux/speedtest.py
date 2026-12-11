@@ -186,7 +186,7 @@ class Speedtest(DataHandler):
         """
         return {"host": self.collector_host()}
 
-    def mcp_trigger_run(self, host=None):
+    def mcp_trigger_run(self, host=None):  # noqa: DOC503
         """Run a speed test now and return the result.
 
         The MCP write action for this source, recorded to InfluxDB like a scheduled run: the

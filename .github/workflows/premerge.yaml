@@ -202,12 +202,13 @@ jobs:
           INFLUX2_TEST_ORG: ci
         run: pytest -m integration -v
 
-  flake8-run:
-    # Runs flake8 as an alternative, faster(?) linter
+  ruff-run:
+    # Lint and format check. The ruff that runs is the dev-group pin resolved through uv.lock,
+    # the same one a developer's `uv sync` installs, so CI and a local run cannot disagree.
 
     runs-on: [ubuntu-latest]
 
-    name: Run flake8
+    name: Run ruff
     timeout-minutes: 10
     steps:
       - name: Check out source repository
@@ -225,8 +226,42 @@ jobs:
         # being silently re-resolved.
         run: uv sync --locked
 
-      - name: Run flake8
-        run: flake8
+      - name: Run ruff lint
+        run: ruff check .
+
+      - name: Run ruff format check
+        run: ruff format --check .
+
+  pydoclint-run:
+    # Checks that each docstring agrees with its signature, which ruff's D rules cannot: D417 only
+    # checks the parameters of a section a docstring already has, so a function documenting none
+    # of them passes clean. Configured in [tool.pydoclint] in pyproject.toml.
+
+    runs-on: [ubuntu-latest]
+
+    name: Run pydoclint
+    timeout-minutes: 10
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+          # Creates .venv and puts its bin/ on PATH, so the steps below run its tools.
+          activate-environment: true
+
+      - name: Install dependencies
+        # --locked: a uv.lock that no longer matches pyproject.toml fails the job instead of
+        # being silently re-resolved.
+        run: uv sync --locked
+
+      - name: Run pydoclint
+        # Paths, not `.` with an --exclude regex: tests/ is exempt, and an unanchored regex can
+        # silently match a module's name. tests/test_repo_hygiene.py fails if a tracked .py
+        # outside tests/ falls outside these paths.
+        run: pydoclint toinflux sendtoinflux.py scripts packaging
 
   mypy-run:
     # Static type check. Configured permissively (see pyproject.toml) since

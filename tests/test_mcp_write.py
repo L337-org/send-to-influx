@@ -200,8 +200,7 @@ class TestHueSetLight:
         handler.settings["hue"]["user"] = "SUPERSECRETHUETOKEN123"
         _wire_bridge(handler)
         handler.session.put.side_effect = requests.exceptions.HTTPError(
-            "503 Server Error: Service Unavailable for url: "
-            "https://hue.local/api/SUPERSECRETHUETOKEN123/lights/2/state"
+            "503 Server Error: Service Unavailable for url: https://hue.local/api/SUPERSECRETHUETOKEN123/lights/2/state"
         )
         with pytest.raises(SourceConnectionError) as excinfo:
             handler.mcp_set_device_state("2", on=False)

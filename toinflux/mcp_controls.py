@@ -345,7 +345,7 @@ def register_control_tools(server, settings, settings_file=None, supervisor=None
     # heater on this second. WARNING is kept for a configuration that will not do what was
     # asked - `mcp_write.py` uses it for a source that is write-enabled with no tools wired.
     logging.info(
-        "MCP control-write tools enabled: a client may create, change and delete control " "loops (controls.mcp_write)"
+        "MCP control-write tools enabled: a client may create, change and delete control loops (controls.mcp_write)"
     )
 
     @register_tool(
@@ -776,7 +776,7 @@ def _register_model_fit(server, settings, settings_file):
             )
 
 
-def _fit_model_result(name, start, end, fields=None, extra_inputs=None, settings_file=None):
+def _fit_model_result(name, start, end, fields=None, extra_inputs=None, settings_file=None):  # noqa: DOC503
     """Fit a control's plant model over a period, off the event loop.
 
     Args:
@@ -808,7 +808,7 @@ def _fit_model_result(name, start, end, fields=None, extra_inputs=None, settings
     if extra_inputs is not None and not isinstance(extra_inputs, dict):
         raise ToolParamError(f"extra_inputs must map a name to an input declaration, got {extra_inputs!r}")
     document = load_control(name, settings_file)
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     start_at, end_at = parse_time_bound(start, now=now), parse_time_bound(end, now=now)
     if start_at >= end_at:
         raise ToolParamError(f"start ({_rfc3339(start_at)}) must be before end ({_rfc3339(end_at)})")
@@ -858,7 +858,7 @@ def _control_devices_result(name, start, end, settings_file=None):
     # for a settings file edited since the server started.
     if not database:
         raise ToolParamError(f"no control's devices are recorded: set {RECORD_SOURCE}.db in the settings to keep them")
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     start_at, end_at = parse_time_bound(start, now=now), parse_time_bound(end, now=now)
     if start_at >= end_at:
         raise ToolParamError(f"start ({_rfc3339(start_at)}) must be before end ({_rfc3339(end_at)})")
@@ -1298,7 +1298,7 @@ def _describe_actuator(identity):
     return f"{device!r} on {source!r}" + (f" ({instance!r})" if instance else "")
 
 
-def _save_control_result(name, document, settings_file, supervisor):
+def _save_control_result(name, document, settings_file, supervisor):  # noqa: DOC502
     """Validate, store and apply one control document.
 
     Nothing is written until the document is known to be good, so a rejected save leaves
@@ -1619,7 +1619,7 @@ def _list_controls_result(settings_file, supervisor):
     return result
 
 
-def _get_control_result(name, settings_file):
+def _get_control_result(name, settings_file):  # noqa: DOC502
     """Read one document off the event loop.
 
     Args:

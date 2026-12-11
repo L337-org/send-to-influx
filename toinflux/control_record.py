@@ -312,7 +312,7 @@ class ControlRecord(DataHandler):
         },
     }
 
-    def __init__(self, settings_file=None, instance=None):
+    def __init__(self, settings_file=None, instance=None):  # noqa: DOC502
         """Build the record for one control, or for reading every control's.
 
         Args:
@@ -548,7 +548,7 @@ class PlanRecord(DataHandler):
         },
     }
 
-    def __init__(self, settings_file=None):
+    def __init__(self, settings_file=None):  # noqa: DOC502
         """Build the reader for every control's plan.
 
         Args:

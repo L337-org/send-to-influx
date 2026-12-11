@@ -202,7 +202,7 @@ def _hue_matches_across_bridges(handlers, device, bridge):
     return matches, unreachable
 
 
-def _resolve_hue_target(handlers, device, bridge):
+def _resolve_hue_target(handlers, device, bridge):  # noqa: DOC503
     """Resolve ``device`` (and optional ``bridge``) to exactly one light on one bridge.
 
     Cross-bridge arbitration lives here rather than on the Hue class because it is about

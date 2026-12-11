@@ -166,9 +166,9 @@ def test_an_outage_loses_nothing_and_replays_no_heartbeat(influx_server, influx_
     for source in ("hue", "octopus"):
         values = sorted(row[1] for row in _rows(server, database, f'SELECT n FROM "{source}"'))
         assert values == list(range(60)), f"{source}: InfluxDB holds {len(values)} of 60 points"
-    assert (
-        _rows(server, database, 'SELECT ok FROM "collector_status"') == []
-    ), "a heartbeat from the outage was replayed"
+    assert _rows(server, database, 'SELECT ok FROM "collector_status"') == [], (
+        "a heartbeat from the outage was replayed"
+    )
     drained = [body for down, body in proxy.writes[writes_before_recovery:] if not down]
     points = sum(len(body.split("\n")) for body in drained)
     # Two databases' worth of interleaved points, so one post each per chunk rather than one

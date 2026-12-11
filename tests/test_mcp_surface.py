@@ -398,16 +398,15 @@ class TestToolDescriptionsDiscriminate:
             lowered = _prose(tool.description).lower()
             if tool.annotations.read_only_hint:
                 assert READ_ONLY_PHRASE in lowered, (
-                    f"{tool.name} is read-only but does not say so in prose " f"(expected {READ_ONLY_PHRASE!r})"
+                    f"{tool.name} is read-only but does not say so in prose (expected {READ_ONLY_PHRASE!r})"
                 )
             else:
                 phrase = WRITE_EFFECT_PHRASES.get(tool.name)
                 assert phrase, (
-                    f"{tool.name} writes but WRITE_EFFECT_PHRASES does not say what it "
-                    f"changes - decide, then assert it"
+                    f"{tool.name} writes but WRITE_EFFECT_PHRASES does not say what it changes - decide, then assert it"
                 )
                 assert phrase in lowered, (
-                    f"{tool.name} writes but its description does not say so " f"(expected {phrase!r})"
+                    f"{tool.name} writes but its description does not say so (expected {phrase!r})"
                 )
 
 
@@ -506,10 +505,10 @@ class TestSurfaceBudget:
         total = sum(sizes.values())
         biggest, biggest_size = max(sizes.items(), key=lambda item: item[1])
         assert biggest_size <= MAX_SINGLE_TOOL_BYTES, (
-            f"`{biggest}` is {biggest_size} bytes, over the {MAX_SINGLE_TOOL_BYTES}-byte " f"per-tool ceiling"
+            f"`{biggest}` is {biggest_size} bytes, over the {MAX_SINGLE_TOOL_BYTES}-byte per-tool ceiling"
         )
         assert total <= MAX_TOOL_BYTES, (
-            f"tool descriptions total {total} bytes, over the {MAX_TOOL_BYTES}-byte budget: " f"{sizes}"
+            f"tool descriptions total {total} bytes, over the {MAX_TOOL_BYTES}-byte budget: {sizes}"
         )
 
     def test_prompt_descriptions_stay_within_budget(self, surface):
@@ -596,6 +595,6 @@ class TestEveryAdvertisedThingExplainsItsFailures:
         # and points at the guard above, which has to keep covering both kinds.
         assert not templates, f"a resource template appeared ({[t.uri_template for t in templates]}) - see above"
         assert all(callable(getattr(tool, "fn", None)) for tool in tools), "Tool.fn is no longer the callable"
-        assert all(
-            callable(getattr(resource, "fn", None)) for resource in resources
-        ), "Resource.fn is no longer the callable"
+        assert all(callable(getattr(resource, "fn", None)) for resource in resources), (
+            "Resource.fn is no longer the callable"
+        )
