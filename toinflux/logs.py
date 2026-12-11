@@ -161,7 +161,8 @@ def attach(process, settings_file=None, directory=None):
     except BlockingIOError:
         # A manual run beside the service, say. Two handlers on one file rotate each other's
         # copies away, so the first keeps it and this one keeps none.
-        lock.close()
+        if lock is not None:
+            lock.close()
         logging.warning("This process keeps no recent log, because another process is already keeping %r", path)
         return None
     except OSError as exc:
@@ -176,10 +177,10 @@ def attach(process, settings_file=None, directory=None):
     _LOCK = lock
     handler.addFilter(OwnRecordsOnly())
     handler.setFormatter(RecentLogFormatter("%(asctime)s %(levelname)s %(message)s"))
-    handler._recent_log_handler = True
+    handler._recent_log_handler = True  # pyright: ignore[reportAttributeAccessIssue] - a marker of our own, read back with getattr
     # Also tagged as configure_logging's own, so a later reconfiguration removes it with the
     # rest rather than leaving it writing beside a fresh set.
-    handler._send_to_influx_handler = True
+    handler._send_to_influx_handler = True  # pyright: ignore[reportAttributeAccessIssue] - a marker of our own, read back with getattr
     logging.getLogger().addHandler(handler)
     return handler
 

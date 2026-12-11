@@ -53,6 +53,7 @@ import functools
 import heapq
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from toinflux.exceptions import ToInfluxError
@@ -146,15 +147,15 @@ class Step:
     start: float
     seconds: float
     inputs: dict
-    lower: object
-    upper: object
+    lower: float | None
+    upper: float | None
     price: float
     options: tuple
-    allowed: object = None
-    pricing: object = None
-    penalty: object = None
+    allowed: Callable[[float, Option], bool] | None = None
+    pricing: Callable[[float], float] | None = None
+    penalty: Callable[[float], float] | None = None
     holds: bool = False
-    limits: object = None
+    limits: tuple | None = None
 
     def open_from(self, reading):
         """Return the options open from a reading at the step's start.
@@ -606,7 +607,7 @@ def _limits(step):
     return (-math.inf if step.lower is None else step.lower, math.inf if step.upper is None else step.upper)
 
 
-def _keepable(model, steps, bounds=None):
+def _keepable(model, steps, bounds):
     """Return, per step boundary, the readings from which every later step can end within its limits.
 
     Worked backward exactly rather than on the grid: the model is affine in the reading and the
@@ -622,8 +623,8 @@ def _keepable(model, steps, bounds=None):
     Args:
         model (PlantModel): the plant
         steps (list): every Step
-        bounds (list or None): from :func:`_envelope`, the readings reachable at each boundary;
-            needed where a step's options depend on the reading
+        bounds (list): from :func:`_envelope`, the readings reachable at each boundary; read
+            where a step's options depend on the reading
 
     Returns:
         list: per boundary, the readings from which the limits can be kept from there on; set
@@ -1146,21 +1147,28 @@ def cheapest_hold(model, step, reading, drift=0):
         fixed.update(holding.places.values())
     low, high = min(fixed), max(fixed)
     span = (high - low) or max(1.0, abs(reading))
-    for _ in range(HOLD_WIDENINGS + 1):
+    # A while rather than a for over the widenings, so the grid and what it found are bound on
+    # every path out of it, not only when the loop body ran.
+    widenings = 0
+    while True:
         grid = _spread(low - span, high + span)
         found = holding.best(fixed | set(grid))
         if found is None:
             failure = holding.failures[-1]
             raise PlanningError(f"no reading the control could aim for can be costed: {failure}") from failure
         at_edge = found <= grid[0] or found >= grid[-1]
-        if not at_edge:
+        if not at_edge or widenings == HOLD_WIDENINGS:
             break
         span *= 4
+        widenings += 1
     # Finer, between the readings either side of the best, twice: a kink in the penalty falls
     # between the readings tried, and the setpoint would otherwise stop up to one short of it.
     spacing = (grid[-1] - grid[0]) / (GRID_POINTS - 1)
     for _ in range(2):
-        found = holding.best(set(_spread(found - spacing, found + spacing)) | {found})
+        # The set always holds the reading found above, which was costed, so a best exists.
+        refined = holding.best(set(_spread(found - spacing, found + spacing)) | {found})
+        if refined is not None:
+            found = refined
         spacing *= 2 / (GRID_POINTS - 1)
     if drift and not at_edge:
         found = holding.edge(found, grid, drift)

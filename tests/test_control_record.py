@@ -180,11 +180,13 @@ class TestAFailedWrite:
         on, and the point is sent once InfluxDB is back."""
         from toinflux import writer
 
-        monkeypatch.setattr(writer.current()._session, "post", _refuse)
+        current = writer.current()
+        assert current is not None
+        monkeypatch.setattr(current._session, "post", _refuse)
         record.write(FAIL_SAFE, timestamp=1700000000)
-        assert writer.current().pending()
+        assert current.pending()
         monkeypatch.undo()
-        writer.current().run_until_idle()
+        current.run_until_idle()
         assert _written(influx) == ['control,control=back\\ room state="fail_safe" 1700000000']
 
 
@@ -215,7 +217,7 @@ class TestThePlanSource:
         assert PlanRecord.MCP_FORECAST is True and PlanRecord.MCP_LIVE_STATE is False
 
     @staticmethod
-    def _described(monkeypatch, keys=None, failure=None):
+    def _described(monkeypatch, keys=(), failure=None):
         """Return the plan source's metadata where InfluxDB holds these field keys, or fails."""
         from types import SimpleNamespace
 
@@ -231,7 +233,7 @@ class TestThePlanSource:
         monkeypatch.setattr(mcp_read, "run_query", query)
         monkeypatch.setattr(mcp_read, "resolve_db", lambda section, influx: "control_db")
         record = PlanRecord.__new__(PlanRecord)
-        record.settings, record.source_settings, record.session = {"influx": {}}, {}, None
+        record.settings, record.source_settings, record.session = {"influx": {}}, {}, requests.Session()
         return record.mcp_field_metadata()
 
     def test_each_input_field_is_described_by_its_own_key(self, monkeypatch):

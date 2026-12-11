@@ -40,6 +40,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
+from typing import cast
 
 from tests.harness.certificates import write_self_signed
 
@@ -87,7 +88,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         ``kept_cycling`` report a stall that never happened - failing a correct run, which
         is how an invariant ends up switched off.
         """
-        endpoint = self.server.endpoint
+        endpoint = cast("_Server", self.server).endpoint
         with endpoint.lock:
             endpoint.attempts.append(time.monotonic())
         try:
@@ -140,7 +141,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             method (str): the HTTP method
             body (object): the parsed request body
         """
-        endpoint = self.server.endpoint
+        endpoint = cast("_Server", self.server).endpoint
         # Checked here, where the request has arrived, rather than anywhere earlier in the
         # connection's life. HTTP/1.1 keeps a connection open for many requests, and the
         # server thread sits *inside* its request loop blocked on reading the next request

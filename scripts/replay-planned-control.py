@@ -151,8 +151,11 @@ class Replay(Lookahead):
         self.fixed = fixed
         self.stored = stored or {}
         self.limits_only_while_acting = limits_only_while_acting
-        if self.model is None:
+        model = self.model
+        if model is None:
             sys.exit(f"the document's model cannot be used: {self.model_problem}")
+        #: The model, which a replay always has: ``model`` as its type cannot say so.
+        self.plant = model
         if self.horizon_seconds is None:
             sys.exit("the document has no plan.horizon_hours, which a replay needs in place of stored forecasts")
 
@@ -332,10 +335,10 @@ class Replay(Lookahead):
         """
         stages = section(self.document, "output").get("stages") or []
         bias = BiasEstimate(
-            hours=bias_hours(self.model, self.bias_hours),
-            bound=bias_bound(self.model, stages, parameter_devices(self.devices)),
+            hours=bias_hours(self.plant, self.bias_hours),
+            bound=bias_bound(self.plant, stages, parameter_devices(self.devices)),
         )
-        return bias, (StateEstimate(noise=self.model.noise) if self.model.noise else None)
+        return bias, (StateEstimate(noise=self.plant.noise) if self.plant.noise else None)
 
 
 def _clock(moment):
@@ -390,7 +393,8 @@ def fetch(args):
         args (argparse.Namespace): the parsed command line
     """
     settings = _settings(args)
-    influx = settings.get("influx") if isinstance(settings.get("influx"), dict) else {}
+    influx = settings.get("influx")
+    influx = influx if isinstance(influx, dict) else {}
     if _real(influx.get("token"), "influx-token"):
         sys.exit(
             f"fetch: {args.settings_used!r} sets influx.token, so the installation writes to InfluxDB 2.x, "
@@ -699,7 +703,7 @@ def estimator(args):
     document = _document(args.document)
     replay = Replay(document, dict(args.input), stored=_stored_inputs(_load(args.records), document))
     rows = _records(args.records, planned_only=False)
-    base = replay.model
+    base = replay.plant
     cycle = replay._cycle_seconds
     replay.values_at(rows[0]["time"], base.inputs)  # refuse missing inputs before printing anything
     bias, state = replay.estimators()
@@ -754,7 +758,7 @@ def plans(args):
         previous = row.get("delivered") or 0
         if wanted and _clock(now) not in wanted:
             continue
-        model = dataclasses.replace(replay.model, constant=replay.model.constant + (row.get("model_bias") or 0))
+        model = dataclasses.replace(replay.plant, constant=replay.plant.constant + (row.get("model_bias") or 0))
         plan = replay.plan(row["estimate"], now, model, row.get("backoff") or 0.0, states)
         lead = None if plan.shortfall_at is None else plan.shortfall_at - plan.steps[0].step.start
         # Only for a plan with a penalty, so a replay of one without reads as it always has.
@@ -788,7 +792,7 @@ def simulate(args):
         document = json.loads(json.dumps(document))
         section(document, "model")["noise"] = args.noise
     replay = Replay(document, dict(args.input), args.limits_only_while_acting)
-    base = replay.model
+    base = replay.plant
     room = dataclasses.replace(base, constant=base.constant + args.offset)
     cycle = replay._cycle_seconds
     tick, delay = _ticks(cycle, args.delay)
@@ -902,10 +906,10 @@ def main(argv=None):
     Args:
         argv (list or None): the arguments, or None for the process's own
     """
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
-    command = commands.add_parser("fetch", help=fetch.__doc__.split("\n", 1)[0])
+    command = commands.add_parser("fetch", help=(fetch.__doc__ or "").split("\n", 1)[0])
     command.add_argument(
         "--settings",
         help="the installation's settings file (default: settings.yaml in the project root, if there is one)",
@@ -928,7 +932,7 @@ def main(argv=None):
     command.set_defaults(run=fetch)
 
     for name, run in (("estimator", estimator), ("plans", plans), ("simulate", simulate)):
-        command = commands.add_parser(name, help=run.__doc__.split("\n", 1)[0])
+        command = commands.add_parser(name, help=(run.__doc__ or "").split("\n", 1)[0])
         command.add_argument("document", help="the control document, as JSON")
         if name != "simulate":
             command.add_argument("records", help="the control's records, as fetch saves them")

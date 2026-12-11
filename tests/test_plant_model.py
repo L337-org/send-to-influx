@@ -951,6 +951,7 @@ class TestTheBiasEstimate:
             error = reading - expected
             estimate.learn(model, error, 300.0)
         assert estimate.value == pytest.approx(-2.0, abs=1e-3)
+        assert error is not None
         assert abs(error) < 1e-4
 
     def test_it_never_passes_its_bound(self):
@@ -989,6 +990,7 @@ class TestTheStateEstimate:
         slope = math.exp(-0.787 * 300.0 / 3600.0)
         disturbance = plant_model.DISTURBANCE_SHARE * 0.0075
         variance = disturbance
+        predicted = iterated = math.nan
         for _ in range(500):
             predicted = slope * slope * variance + disturbance
             iterated = predicted / (predicted + 0.0075)

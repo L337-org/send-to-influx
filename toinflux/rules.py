@@ -39,6 +39,7 @@ import dataclasses
 import math
 import re
 from dataclasses import dataclass
+from typing import Protocol
 from toinflux.exceptions import ConfigError, ToInfluxError
 from toinflux.general import render_values
 
@@ -213,6 +214,21 @@ def tokenise(text):  # noqa: DOC503
     return tokens
 
 
+class _Node(Protocol):
+    """What every node of a parsed rule offers: its value under a set of bindings."""
+
+    def evaluate(self, bindings) -> float:
+        """Compute the node's value.
+
+        Args:
+            bindings (dict): name -> value for every name the rule reads
+
+        Returns:
+            float: the value; a comparison or a logical operator gives a bool
+        """
+        ...
+
+
 @dataclass(frozen=True)
 class _Number:
     """A literal value.
@@ -287,7 +303,7 @@ class _Unary:
         operand (object): the node being negated
     """
 
-    operand: object
+    operand: _Node
 
     def evaluate(self, bindings):
         """Negate the operand.
@@ -313,8 +329,8 @@ class _Binary:
     """
 
     operator: str
-    left: object
-    right: object
+    left: _Node
+    right: _Node
     offset: int
 
     def evaluate(self, bindings):
@@ -353,7 +369,7 @@ class _Not:
         operand (object): the node whose truth is inverted
     """
 
-    operand: object
+    operand: _Node
 
     def evaluate(self, bindings):
         """Return the inverse truth of the operand.
@@ -378,8 +394,8 @@ class _Logical:
     """
 
     operator: str
-    left: object
-    right: object
+    left: _Node
+    right: _Node
 
     def evaluate(self, bindings):
         """Combine both sides, evaluating the right only when it can change the answer.
@@ -576,6 +592,18 @@ class _Parser:
         token = self.peek()
         return token is not None and token.kind == "name" and token.text == keyword
 
+    def _at_kind(self, kind):
+        """Whether the next token is of a particular kind.
+
+        Args:
+            kind (str): the kind to test for, such as ``(``
+
+        Returns:
+            bool: True when the next token is of that kind
+        """
+        token = self.peek()
+        return token is not None and token.kind == kind
+
     def _at_operator(self, operators):
         """Whether the next token is one of a set of operators.
 
@@ -692,7 +720,9 @@ class _Parser:
             token = self.take()
             node = _Binary(token.text, node, self.sum(), token.offset)
             if self._at_operator(tuple(COMPARISONS)):
-                following = self.peek()
+                # Taken rather than peeked: the rule is refused either way, and take() cannot
+                # return nothing.
+                following = self.take()
                 raise _syntax_error(
                     f"cannot chain comparisons - write 'a < b and b < c' instead of 'a < b {following.text} c'",
                     following.offset,
@@ -778,7 +808,7 @@ class _Parser:
         """
         if token.text in KEYWORDS:
             raise _syntax_error(f"{token.text!r} is an operator and cannot be used here", token.offset)
-        if self.peek() is not None and self.peek().kind == "(":
+        if self._at_kind("("):
             return self._call(token)
         if token.text not in self.allowed_names:
             # Caught here rather than at evaluation, so an operator sees it at
@@ -809,9 +839,9 @@ class _Parser:
             )
         self.take()
         arguments = []
-        if not (self.peek() is not None and self.peek().kind == ")"):
+        if not (self._at_kind(")")):
             arguments.append(self.expression())
-            while self.peek() is not None and self.peek().kind == ",":
+            while self._at_kind(","):
                 self.take()
                 arguments.append(self.expression())
         closing = self.take()
@@ -841,7 +871,7 @@ class Rule:
     """
 
     source: str
-    root: object
+    root: _Node
 
     def evaluate(self, bindings):  # noqa: DOC502
         """Compute the rule's value for one set of inputs.
@@ -893,9 +923,9 @@ class BoundRule:
     """
 
     source: str
-    root: object
+    root: _Node
     free: str
-    bindings: object = None
+    bindings: dict | None = None
 
     def evaluate(self, value):  # noqa: DOC502
         """Compute the rule's value with ``free`` at a value, as :meth:`Rule.evaluate` would.

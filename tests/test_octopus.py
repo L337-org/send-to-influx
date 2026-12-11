@@ -872,7 +872,7 @@ def _planned(*dispatches):
     return {"data": {"flexPlannedDispatches": list(dispatches)}}
 
 
-def _dispatch(start, end, energy="-3.889", kind="SMART"):
+def _dispatch(start, end, energy: "str | float | None" = "-3.889", kind="SMART"):
     return {"start": start, "end": end, "type": kind, "energyAddedKwh": energy}
 
 
@@ -925,6 +925,7 @@ def _kraken(planned, completed, token=None):
 
     def post(url, json=None, headers=None, timeout=None):
         calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+        assert json is not None, "every Kraken request is a GraphQL body"
         query = json["query"]
         if "obtainKrakenToken" in query:
             answer = token or TOKEN
@@ -1281,6 +1282,7 @@ class TestTheAccount:
 
         def post(url, json=None, headers=None, timeout=None):
             calls.append(json)
+            assert json is not None, "every Kraken request is a GraphQL body"
             query = json["query"]
             if "obtainKrakenToken" in query:
                 answer = TOKEN

@@ -35,6 +35,7 @@ def _load_migration():
     """
     path = Path(__file__).resolve().parent.parent / "scripts" / "migrate-nuki-device-tag.py"
     spec = importlib.util.spec_from_file_location("migrate_nuki_device_tag", path)
+    assert spec is not None and spec.loader is not None, path
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

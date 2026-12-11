@@ -274,7 +274,9 @@ def _device_from_entry(position, entry, block_fields):
     if entry.get("serial") is None:
         return None, [f"{position} has no serial"]
     serial, errors = _checked_serial(position, entry["serial"])
-    if errors:
+    # The checks return no value exactly when they return errors; both tested, so a type
+    # checker sees the value is there.
+    if errors or serial is None:
         return None, errors
     fields, errors = _checked_fields(position, entry.get("fields", block_fields))
     if errors:
@@ -285,7 +287,7 @@ def _device_from_entry(position, entry, block_fields):
             f"since the label is what identifies the device in InfluxDB and in answers"
         ]
     label, errors = _checked_label(position, entry["label"])
-    if errors:
+    if errors or label is None:
         return None, errors
     return MyEnergiDevice(serial=serial, label=label, fields=fields), []
 

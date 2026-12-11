@@ -330,4 +330,5 @@ class TestHostTagEscaping:
         ):
             handler.get_data()
             heartbeat_value = handler.heartbeat_tags()["host"]
+        assert handler.influx_header is not None
         assert f"host={escape_key_or_tag_value(heartbeat_value)} " in handler.influx_header

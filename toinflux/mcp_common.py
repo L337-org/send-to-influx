@@ -228,7 +228,7 @@ class SideRecord(DataHandler):
     MCP_LIVE_STATE = False
     MCP_FORECAST_KIND = "values stamped at the time they apply"
 
-    def __init__(self, settings_file=None):  # noqa: DOC502
+    def __init__(self, settings_file=None):  # noqa: DOC503
         """Build the reader on its source's own settings section, so it reads that database.
 
         Args:
@@ -236,12 +236,18 @@ class SideRecord(DataHandler):
 
         Raises:
             ConfigError: the source has no usable section
+            ToInfluxError: the class has no side measurement, which is a fault in this module
         """
+        side = self.SIDE
+        if side is None:
+            raise ToInfluxError(
+                "building a side measurement's reader: the class was built directly, not by side_record_class"
+            )
         super().__init__(self.PARENT, settings_file=settings_file)
-        self.source = f"{self.PARENT}_{self.SIDE.key}"
-        self.MCP_MEASUREMENT = self.SIDE.measurement
-        self.MCP_DESCRIPTION = self.SIDE.description
-        self.MCP_FIELD_METADATA = dict(self.SIDE.fields)
+        self.source = f"{self.PARENT}_{side.key}"
+        self.MCP_MEASUREMENT = side.measurement
+        self.MCP_DESCRIPTION = side.description
+        self.MCP_FIELD_METADATA = dict(side.fields)
 
 
 @functools.cache

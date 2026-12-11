@@ -22,7 +22,7 @@ from toinflux.credentials import (
     CREDENTIAL_FIELDS,
     SENTINEL_PREFIX,
     apply_credential_substitution,
-    credential_field,
+    known_credential_field,
     placeholder_for,
     slot_credential_names,
 )
@@ -182,7 +182,7 @@ def configure_logging(
     # journalctl and /var/log/send-to-influx.log are unaffected.
     stderr_handler = logging.StreamHandler(sys.stderr)
     stderr_handler.setFormatter(stderr_fmt)
-    stderr_handler._send_to_influx_handler = True
+    stderr_handler._send_to_influx_handler = True  # pyright: ignore[reportAttributeAccessIssue] - a marker of our own, read back with getattr
     root.addHandler(stderr_handler)
 
     if logfile:
@@ -195,7 +195,7 @@ def configure_logging(
                 "README's 'Running as a systemd service' section for how to log to a file under systemd."
             ) from exc
         file_handler.setFormatter(fmt)
-        file_handler._send_to_influx_handler = True
+        file_handler._send_to_influx_handler = True  # pyright: ignore[reportAttributeAccessIssue] - a marker of our own, read back with getattr
         root.addHandler(file_handler)
 
 
@@ -1461,7 +1461,8 @@ def _local(when, zone):
     """
     # astimezone() with no argument gives the machine's offset at that instant, not a fixed one.
     moment = datetime.datetime.fromtimestamp(when, zone) if zone else datetime.datetime.fromtimestamp(when).astimezone()
-    return moment.hour * 60 + moment.minute, moment.utcoffset().total_seconds()
+    offset = moment.utcoffset()
+    return moment.hour * 60 + moment.minute, offset.total_seconds()  # pyright: ignore[reportOptionalMemberAccess] - aware on both paths above, so never None
 
 
 def _collects_at(when, hour, minute, zone):
@@ -1759,7 +1760,7 @@ def _contains_real_secret(settings):
     # into hue.user2 must count, or the group/other-readable check below would pass a file
     # that does contain a secret.
     for name in [*CREDENTIAL_FIELDS, *slot_credential_names(settings)]:
-        top_key, field = credential_field(name)
+        top_key, field = known_credential_field(name)
         block = settings.get(top_key)
         if not isinstance(block, dict):
             continue
@@ -1857,7 +1858,7 @@ def _clear_unsubstituted_credential_sentinels(settings):
     # holding sentinel text with no credential behind it would otherwise pass validation's
     # truthiness checks and then fail authentication forever.
     for name in [*CREDENTIAL_FIELDS, *slot_credential_names(settings)]:
-        top_key, field = credential_field(name)
+        top_key, field = known_credential_field(name)
         block = settings.get(top_key)
         if not isinstance(block, dict):
             continue

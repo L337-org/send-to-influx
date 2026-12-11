@@ -503,10 +503,12 @@ def build_mcp_server(settings, settings_file=None, supervisor=None):
             "this send-to-influx installation collects data from, and the history of its "
             "control loops."
         ),
-        auth_server_provider=provider,
+        # Structurally short of the protocol's exchange_identity_assertion only: the SDK refuses that
+        # grant before reaching the provider while identity_assertion_enabled keeps its default, off.
+        auth_server_provider=provider,  # pyright: ignore[reportArgumentType] - see above; the SDK is imported lazily, so the class cannot subclass its protocol
         auth=AuthSettings(
             issuer_url=public_url,
-            resource_server_url=resource_server_url,
+            resource_server_url=resource_server_url,  # pyright: ignore[reportArgumentType] - pydantic validates the string into its URL type
             # A bearer token is accepted only where it was issued for this resource. Off by
             # omission until now, which the SDK warns about and 3.0 changes: it becomes the
             # default wherever resource_server_url is set. Turning it on without stamping

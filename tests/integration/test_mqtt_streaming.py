@@ -23,6 +23,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from paho.mqtt import client as mqtt_client
+from paho.mqtt.enums import CallbackAPIVersion
 
 import sendtoinflux
 from toinflux.nuki import Nuki
@@ -47,7 +48,7 @@ def _broker_reachable():
 
 
 def _new_client():
-    return mqtt_client.Client(callback_api_version=mqtt_client.CallbackAPIVersion.VERSION2)
+    return mqtt_client.Client(callback_api_version=CallbackAPIVersion.VERSION2)
 
 
 def _publish(topic, payload, retain=True):
@@ -115,9 +116,9 @@ def streaming_nuki(broker, sample_settings):
     posts = []
     ok_response = MagicMock(status_code=204, text="")
     ok_response.raise_for_status = MagicMock()
-    writer.current()._session.post = MagicMock(
-        side_effect=lambda url, data=None, **kwargs: (posts.append(data), ok_response)[1]
-    )
+    current = writer.current()
+    assert current is not None, "the handler built no writer"
+    current._session.post = MagicMock(side_effect=lambda url, data=None, **kwargs: (posts.append(data), ok_response)[1])
     return handler, posts
 
 

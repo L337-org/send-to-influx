@@ -57,15 +57,15 @@ dev = [
     # Runs the suite across the runner's cores in CI (`-n auto`). Not in addopts, so a local
     # `pytest` stays serial and a single test still runs in-process under a debugger.
     "pytest-xdist~=3.8.0",
-    "mypy~=2.4.1",
+    # Type checking, configured in [tool.pyright] below. The PyPI package fetches a Node runtime
+    # on first run.
+    "pyright~=1.1.414",
     # For the SPDX licence-list check in tests/test_repo_hygiene.py. pytest already pulls
     # packaging in, but only at >=22, and packaging.licenses arrived in 24.2 - so a floor
     # that actually has the module is declared here rather than inherited by luck.
     "packaging~=26.4.0",
     # The test harness generates its stub Hue bridge's TLS certificate with it, per run.
     "cryptography~=51.0.1",
-    "types-PyYAML~=6.0.12",
-    "types-requests~=2.33.0",
 ]
 
 [tool.uv]
@@ -185,8 +185,16 @@ markers = [
     "chaos: a long seeded run against randomly injected faults - the control processes, and the writer under load; run by its own workflow, short per pull request and long nightly",
 ]
 
-
-[tool.mypy]
-ignore_missing_imports = true
-check_untyped_defs = false
-disallow_untyped_defs = false
+[tool.pyright]
+include = ["toinflux", "sendtoinflux.py", "scripts", "packaging", "tests"]
+# The minimum supported interpreter, as requires-python and the ruff target-version state it.
+pythonVersion = "3.11"
+# pyright's own default: basic plus possibly-unbound variables, incompatible overrides and
+# non-standard attribute access on functions. Strict would demand annotations this code does not
+# carry.
+typeCheckingMode = "standard"
+# Only `# pyright: ignore[rule]` suppresses a finding, so every suppression names what it
+# silences; a bare `# type: ignore` would silence everything on its line.
+enableTypeIgnoreComments = false
+# A suppression that no longer suppresses anything is an error, not dead text.
+reportUnnecessaryTypeIgnoreComment = "error"

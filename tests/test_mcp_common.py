@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import anyio
 import pytest
+from mcp.types import CallToolResult, TextContent
 
 from toinflux.exceptions import ConfigError, SourceConnectionError, ToInfluxError, ToolParamError
 from toinflux.influx import InfluxWriteError
@@ -223,6 +224,7 @@ class TestRegisterToolErrorTranslation:
         assert not inspect.iscoroutinefunction(sync_tool)
         # And it still runs: the SDK calls a sync tool without awaiting it.
         result = anyio.run(server.call_tool, "sync_tool", {})
+        assert isinstance(result, CallToolResult) and isinstance(result.content[0], TextContent), result
         assert json.loads(result.content[0].text) == {"ok": True}
 
     def test_the_advertised_schema_still_comes_from_the_tool_signature(self):

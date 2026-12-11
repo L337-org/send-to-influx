@@ -50,15 +50,16 @@ uv lock                              # after changing a dependency or the versio
 .venv/bin/pytest -v -n auto          # all tests, across every core, as CI runs it
 .venv/bin/pytest -v tests/test_hue.py::TestClass::test_name  # single test
 
-# Lint / format
+# Lint / format / type-check
 .venv/bin/ruff check .
 .venv/bin/ruff format .              # auto-format; CI runs `ruff format --check .`
 .venv/bin/pydoclint toinflux sendtoinflux.py scripts packaging
-.venv/bin/mypy toinflux sendtoinflux.py
+.venv/bin/pyright                    # type-check, as [tool.pyright] configures it
 ```
 
 A security finding (ruff's `S` rules) is fixed, or marked `# noqa: S608 - <why it is safe>`;
-`tests/test_repo_hygiene.py` fails a marker with no reason.
+a pyright finding is fixed, or marked `# pyright: ignore[ruleName] - <why it is safe>`.
+`tests/test_repo_hygiene.py` fails either marker with no reason.
 
 ## Architecture
 

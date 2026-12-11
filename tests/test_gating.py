@@ -85,6 +85,7 @@ class TestTheThreeConditions:
         also reported as being outside its window, even though it is: the first answer is
         the one that explains the situation."""
         decision = Gate(_document(enabled=False)).decide({"outside": 20.0}, DAY)
+        assert decision.reason is not None
         assert "disabled" in decision.reason
 
     def test_a_control_with_no_period_or_gate_just_runs(self):
@@ -117,6 +118,7 @@ class TestTheThreeConditions:
         """A newline is ordinary whitespace to the rule parser, so a rule can carry one -
         and this reason reaches a log line. Quoted, it cannot write a second entry."""
         decision = Gate(_document(when="outside <\n 15")).decide({"outside": 20.0}, NIGHT)
+        assert decision.reason is not None
         assert "\n" not in decision.reason
 
     def test_a_gate_that_cannot_be_evaluated_is_this_cycle_not_this_control(self):
@@ -171,6 +173,7 @@ class TestEdges:
         gate.decide({"outside": 5.0}, NIGHT)
         decision = gate.decide({"outside": 20.0}, NIGHT)
         assert (decision.actuating, decision.edge, decision.apply) == (False, "closed", "unenergised")
+        assert decision.reason is not None
         assert "acting.when" in decision.reason
 
     def test_opening_reports_an_edge_and_nothing_to_apply(self):
@@ -302,6 +305,7 @@ class TestANumericSafeState:
     @pytest.mark.parametrize("value", [0, 40, 100])
     def test_a_period_accepts_one_as_its_end_state(self, value):
         period = parse_active_period(_document(period={"from": "23:35", "to": "05:25", "end_state": value}))
+        assert period is not None
         assert period.end_state == value
 
     def test_it_reaches_the_devices_as_the_value_to_set(self):
@@ -439,6 +443,7 @@ def _run_child(script, signal_number=None):
         text=True,
         env={**os.environ, "PYTHONPATH": ""},
     )
+    assert child.stdout is not None
     if signal_number is not None:
         assert child.stdout.readline().strip() == "ready"
         child.send_signal(signal_number)
@@ -933,7 +938,11 @@ class TestActingOutsideTheActivePeriod:
     def test_it_does_not_act_outside_the_window_when_the_rule_does_not_hold(self):
         gate = Gate(self._widened())
         decision = gate.decide({"surplus": 0.0, "outside": 5.0}, DAY)
-        assert decision.actuating is False and "outside the active period" in decision.reason
+        assert (
+            decision.actuating is False
+            and decision.reason is not None
+            and "outside the active period" in decision.reason
+        )
 
     def test_it_returns_to_its_end_state_when_the_rule_stops_holding(self):
         gate = Gate(self._widened(period={"from": "23:35", "to": "05:25", "end_state": "energised"}))
@@ -944,7 +953,7 @@ class TestActingOutsideTheActivePeriod:
 
     def test_acting_when_still_applies_to_an_extended_cycle(self):
         decision = Gate(self._widened()).decide({"surplus": 1200.0, "outside": 20.0}, DAY)
-        assert decision.actuating is False and "acting.when" in decision.reason
+        assert decision.actuating is False and decision.reason is not None and "acting.when" in decision.reason
 
     def test_inside_the_window_it_is_not_read(self):
         """A control should not pay for a sensor read to be told what the clock already says."""

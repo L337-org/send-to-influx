@@ -18,6 +18,7 @@ import anyio
 import pytest
 import yaml
 from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult
 
 from tests.harness.installation import conservatory, record_command
 from toinflux.controls import CONTROL_EXAMPLES, load_control
@@ -734,7 +735,9 @@ class TestWhatTheToolAnnotationsClaim:
         server = MCPServer(name="annotations-test")
         register_control_tools(server, {"controls": {"enabled": True, "mcp_write": True}}, None)
         tools = {tool.name: tool for tool in anyio.run(server.list_tools)}
-        return tools[name].annotations
+        annotations = tools[name].annotations
+        assert annotations is not None, name
+        return annotations
 
     def test_saving_is_not_idempotent(self):
         """The file would end up identical, but a second save requests another reload, and a
@@ -918,7 +921,9 @@ class TestEachToolReachesItsOwnWorker:
         server = MCPServer(name="wiring-test")
         settings = {"sources": ["hue"], "controls": {"enabled": True, "mcp_write": True}}
         register_control_tools(server, settings, settings_file, supervisor=supervisor)
-        return anyio.run(server.call_tool, name, arguments)
+        result = anyio.run(server.call_tool, name, arguments)
+        assert isinstance(result, CallToolResult), result
+        return result
 
     def test_list_controls_returns_this_installation_s_controls(self, stored):
         result = self._call("list_controls", {}, stored.settings_file)

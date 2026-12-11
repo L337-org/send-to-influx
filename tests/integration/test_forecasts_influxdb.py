@@ -18,6 +18,7 @@ import time
 import anyio
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 
 from tests.harness.installation import Installation
 from toinflux.general import load_settings
@@ -70,7 +71,10 @@ def _call(settings_file, tool, **arguments):
     """
     server = build_mcp_server(load_settings(settings_file), settings_file)
     result = anyio.run(server.call_tool, tool, arguments)
-    return json.loads("".join(block.text for block in result.content))
+    assert isinstance(result, CallToolResult), result
+    blocks = [block for block in result.content if isinstance(block, TextContent)]
+    assert blocks == result.content, result.content
+    return json.loads("".join(block.text for block in blocks))
 
 
 def test_a_slot_written_twice_holds_one_value_the_later(forecasting):

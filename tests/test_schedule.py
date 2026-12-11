@@ -169,7 +169,9 @@ class TestBuildingOne:
             _period("23:35", "05:25", end_state="explode")
 
     def test_the_end_state_defaults_to_unenergised(self):
-        assert _period("23:35", "05:25").end_state == "unenergised"
+        period = _period("23:35", "05:25")
+        assert period is not None
+        assert period.end_state == "unenergised"
 
     def test_no_active_period_is_none_rather_than_an_empty_window(self):
         assert parse_active_period({}) is None

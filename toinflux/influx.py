@@ -754,9 +754,9 @@ class DataHandler:
         # settings-block key, the get_class() lookup name, the heartbeat's `source` tag
         # and the MCP measurement fallback, none of which vary per instance.
         self.instance = instance
-        self.influx_header = None
-        self.data = None
-        self.timestamp = None
+        self.influx_header: str | None = None
+        self.data: dict | None = None
+        self.timestamp: int | None = None
         self.session = requests.Session()
 
         if self.source and self.source in self.settings:
@@ -795,7 +795,7 @@ class DataHandler:
         """
         return worker_label(self.source, self.instance)
 
-    def send_data(self, data=None, timestamp=None, use_buffer=True) -> None:  # noqa: DOC502
+    def send_data(self, data=None, timestamp=None, use_buffer=True) -> None:
         """Hand one point to this process's writer, which commits it and sends it.
 
         **Returns without waiting on InfluxDB, and never raises for an outage.** The point is
@@ -816,7 +816,8 @@ class DataHandler:
 
         Raises:
             InfluxWriteError: the point cannot be written at all - a key or tag value containing a newline, which
-                would split it in two. The caller's bug rather than an outage, so it is said to the caller
+                would split it in two, or a handler with no measurement header. The caller's bug rather than an
+                outage, so it is said to the caller
         """
         if data is None:
             data = self.data
@@ -826,6 +827,12 @@ class DataHandler:
             return
         if timestamp is None:
             timestamp = self.timestamp if self.timestamp is not None else int(time.time())
+        if self.influx_header is None:
+            # A handler that sends before building its header is this program's fault, and said
+            # so rather than surfacing as an operator error on None.
+            raise InfluxWriteError(
+                f"writing a point for {self.source!r}: the handler has not set its measurement header"
+            )
         line = (
             self.influx_header
             + ",".join(f"{escape_key_or_tag_value(key)}={_format_field_value(value)}" for key, value in data.items())

@@ -46,6 +46,7 @@ import os
 import stat
 import tempfile
 import time
+from typing import TypeGuard
 
 from toinflux.controls import require_valid_control_name
 from toinflux.exceptions import ConfigError
@@ -72,7 +73,7 @@ TRANSITION_DIR_NAME = "transitions"
 #: definition shorter than the minimum wherever this code decides anything at all.
 
 
-def usable_number(value):
+def usable_number(value) -> TypeGuard[float]:
     """Whether a stored number is one this module can actually use.
 
     **Finite, and not a bool.** `isinstance(x, (int, float))` admits both, and a hand-edited

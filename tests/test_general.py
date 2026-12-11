@@ -1277,6 +1277,19 @@ class TestRenderingSomethingExternal:
         assert "forged" in render_external(ValueError("bad\nforged"))
 
 
+def _format_of(handler):
+    """Return the format string a handler's formatter was built with.
+
+    Args:
+        handler (logging.Handler): a handler that ``configure_logging`` installed
+
+    Returns:
+        str: the format
+    """
+    assert handler.formatter is not None and handler.formatter._fmt is not None, handler
+    return handler.formatter._fmt
+
+
 class TestWhoStampsTheTimestamp:
     """Under systemd the journal stamps every line, and an rsyslog rule copying it to a file
     stamps it again, so ours was the second timestamp on an already long line."""
@@ -1291,8 +1304,8 @@ class TestWhoStampsTheTimestamp:
         streams = [h for h in installed if not isinstance(h, RotatingFileHandler)]
         files = [h for h in installed if isinstance(h, RotatingFileHandler)]
         assert streams and files, [type(h).__name__ for h in installed]
-        assert all("asctime" not in h.formatter._fmt for h in streams), [h.formatter._fmt for h in streams]
-        assert all("asctime" in h.formatter._fmt for h in files), [h.formatter._fmt for h in files]
+        assert all("asctime" not in _format_of(h) for h in streams), [_format_of(h) for h in streams]
+        assert all("asctime" in _format_of(h) for h in files), [_format_of(h) for h in files]
 
     def test_run_by_hand_the_timestamp_stays(self, monkeypatch):
         """Deliberately not a tty check: output redirected to a file from a shell has nothing
@@ -1301,7 +1314,7 @@ class TestWhoStampsTheTimestamp:
         configure_logging()
         installed = [h for h in logging.getLogger().handlers if getattr(h, "_send_to_influx_handler", False)]
         assert installed
-        assert all("asctime" in h.formatter._fmt for h in installed), [h.formatter._fmt for h in installed]
+        assert all("asctime" in _format_of(h) for h in installed), [_format_of(h) for h in installed]
 
 
 class TestNoCredentialReachesALogLine:
@@ -1333,7 +1346,7 @@ class TestNoCredentialReachesALogLine:
                 self.end_headers()
                 self.wfile.write(b"{}")
 
-            def log_message(self, *args):
+            def log_message(self, format, *args):
                 pass
 
         server = http.server.HTTPServer(("127.0.0.1", 0), Handler)

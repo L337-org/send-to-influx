@@ -357,7 +357,11 @@ def _hourly_series(response):
         ) from e
     hourly = body.get("hourly") if isinstance(body, dict) else None
     times = hourly.get("time") if isinstance(hourly, dict) else None
-    if not isinstance(times, list) or not all(isinstance(t, (int, float)) for t in times):
+    if (
+        not isinstance(hourly, dict)
+        or not isinstance(times, list)
+        or not all(isinstance(t, (int, float)) for t in times)
+    ):
         raise SourceConnectionError(
             f"Open-Meteo answered the forecast request without an hourly time series (got {body!r:.200})"
         )

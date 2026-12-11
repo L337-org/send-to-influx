@@ -16,6 +16,7 @@ import anyio
 import pytest
 import requests
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 
 from tests.harness.installation import Installation
 from toinflux.control_record import ControlRecord
@@ -24,7 +25,7 @@ from toinflux.influx import run_query
 from toinflux.lookahead import Outlook
 from toinflux.mcpserver import build_mcp_server
 from toinflux.plant_model import PlantModel
-from toinflux.planner import Option, Step, make_plan
+from toinflux.planner import Option, Plan, Step, make_plan
 
 pytestmark = pytest.mark.integration
 
@@ -106,6 +107,7 @@ def test_a_penalised_plan_writes_the_penalty_at_each_step_and_the_read_tools_des
     with requests.Session() as session:
         (series,) = run_query(session, settings["influx"], influx_database, "SELECT * FROM control_plan")
     rows = [dict(zip(series.columns, row)) for row in series.values]
+    assert isinstance(outlook.plan, Plan), outlook.plan
     expected = [max(8.0 - planned.reading, 0.0) * 3.0 for planned in outlook.plan.steps[:-1]]
     assert [row["penalty"] for row in rows] == pytest.approx(expected)
 
@@ -125,7 +127,10 @@ def _call(settings_file, tool, **arguments):
     """
     server = build_mcp_server(load_settings(settings_file), settings_file)
     result = anyio.run(server.call_tool, tool, arguments)
-    return json.loads("".join(block.text for block in result.content))
+    assert isinstance(result, CallToolResult), result
+    blocks = [block for block in result.content if isinstance(block, TextContent)]
+    assert blocks == result.content, result.content
+    return json.loads("".join(block.text for block in blocks))
 
 
 def test_the_read_tools_see_the_plan_and_refuse_its_present(installation):

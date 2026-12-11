@@ -2,6 +2,7 @@
 light control, Speedtest trigger), the Hue capability handling, and the opt-in,
 least-privilege write-tool registration."""
 
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import anyio
@@ -18,7 +19,7 @@ from toinflux.mcp_write import (
 )
 
 
-def make_hue(mcp_read_write=True, insecure=True):
+def make_hue(mcp_read_write: object = True, insecure=True):
     from toinflux.philipshue import Hue
 
     settings = {
@@ -70,9 +71,36 @@ def _bridge_lights():
     }
 
 
+def _session(handler):
+    """Return the handler's session, which the make_* helpers replaced with a mock."""
+    session = handler.session
+    assert isinstance(session, MagicMock)
+    return session
+
+
+class _FakePut:
+    """A fake bridge PUT that records the url, body and verify flag of the last call."""
+
+    def __init__(self, put_result):
+        self.put_result = put_result
+        # Any: whatever the code under test sent, which is what the tests assert on.
+        self.url: Any = None
+        self.body: Any = None
+        self.verify: Any = None
+
+    def __call__(self, url, **kwargs):
+        self.url = url
+        self.body = kwargs.get("json")
+        self.verify = kwargs.get("verify")
+        resp = MagicMock()
+        resp.json.return_value = self.put_result
+        resp.raise_for_status.return_value = None
+        return resp
+
+
 def _wire_bridge(handler, put_result=None, lights=None):
     """Point the handler's mocked session at a fake bridge GET (device list) and
-    PUT (state change), recording the PUT url/body on the returned closure."""
+    PUT (state change), recording the PUT url/body on the returned recorder."""
     put_result = put_result if put_result is not None else [{"success": {"/lights/1/state/on": True}}]
     lights = _bridge_lights() if lights is None else lights
 
@@ -82,15 +110,7 @@ def _wire_bridge(handler, put_result=None, lights=None):
         resp.raise_for_status.return_value = None
         return resp
 
-    def fake_put(url, **kwargs):
-        fake_put.url = url
-        fake_put.body = kwargs.get("json")
-        fake_put.verify = kwargs.get("verify")
-        resp = MagicMock()
-        resp.json.return_value = put_result
-        resp.raise_for_status.return_value = None
-        return resp
-
+    fake_put = _FakePut(put_result)
     handler.session.get.side_effect = fake_get
     handler.session.put.side_effect = fake_put
     return fake_put
@@ -137,7 +157,7 @@ class TestHueListDevices:
             resp.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "", 0)
             return resp
 
-        handler.session.get.side_effect = fake_get
+        _session(handler).get.side_effect = fake_get
         with pytest.raises(SourceConnectionError, match="unparseable response"):
             handler.mcp_list_writable_devices()
 
@@ -153,7 +173,7 @@ class TestHueListDevices:
             resp.json.return_value = "totally unexpected"
             return resp
 
-        handler.session.get.side_effect = fake_get
+        _session(handler).get.side_effect = fake_get
         with pytest.raises(SourceConnectionError, match="unexpected response type"):
             handler.mcp_list_writable_devices()
 
@@ -199,7 +219,7 @@ class TestHueSetLight:
         handler = make_hue()
         handler.settings["hue"]["user"] = "SUPERSECRETHUETOKEN123"
         _wire_bridge(handler)
-        handler.session.put.side_effect = requests.exceptions.HTTPError(
+        _session(handler).put.side_effect = requests.exceptions.HTTPError(
             "503 Server Error: Service Unavailable for url: https://hue.local/api/SUPERSECRETHUETOKEN123/lights/2/state"
         )
         with pytest.raises(SourceConnectionError) as excinfo:
@@ -358,7 +378,7 @@ class TestHueSetLight:
     def test_transport_failure_surfaces(self):
         handler = make_hue()
         _wire_bridge(handler)
-        handler.session.put.side_effect = requests.exceptions.ConnectionError("bridge down")
+        _session(handler).put.side_effect = requests.exceptions.ConnectionError("bridge down")
         with pytest.raises(SourceConnectionError):
             handler.mcp_set_device_state("Kitchen", on=True)
 
@@ -374,7 +394,7 @@ class TestHueSetLight:
             resp.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "", 0)
             return resp
 
-        handler.session.put.side_effect = bad_json_put
+        _session(handler).put.side_effect = bad_json_put
         with pytest.raises(SourceConnectionError, match="unparseable response"):
             handler.mcp_set_device_state("Kitchen", on=True)
 
@@ -501,12 +521,12 @@ class TestWriteToolRegistration:
                 color=None,
             )
         assert result["device"] == "Kitchen"
-        handler.session.close.assert_called_once()
+        _session(handler).close.assert_called_once()
 
     def test_hue_set_light_closes_session_on_error(self):
         handler = make_hue(mcp_read_write=True)
         _wire_bridge(handler)
-        handler.session.put.side_effect = requests.exceptions.ConnectionError("down")
+        _session(handler).put.side_effect = requests.exceptions.ConnectionError("down")
         with patch("toinflux.mcp_write.resolve_handlers", return_value=[("hue.local", handler)]):
             with pytest.raises(SourceConnectionError):
                 _hue_set_light_result(
@@ -518,7 +538,7 @@ class TestWriteToolRegistration:
                     color_temp_k=None,
                     color=None,
                 )
-        handler.session.close.assert_called_once()
+        _session(handler).close.assert_called_once()
 
     def test_hue_list_devices_dispatches_and_closes_session(self):
         handler = make_hue(mcp_read_write=True)
@@ -526,7 +546,7 @@ class TestWriteToolRegistration:
         with patch("toinflux.mcp_write.resolve_handlers", return_value=[("hue.local", handler)]):
             result = _hue_list_devices_result(self._hue_settings(), None)
         assert result["source"] == "hue" and any(d["name"] == "Kitchen" for d in result["devices"])
-        handler.session.close.assert_called_once()
+        _session(handler).close.assert_called_once()
 
     def test_speedtest_run_result_dispatches_and_closes_session(self):
         handler = make_speedtest(True)
@@ -534,7 +554,7 @@ class TestWriteToolRegistration:
         with patch("toinflux.mcp_write.resolve_handler", return_value=handler):
             result = _speedtest_run_result(self._speedtest_settings(), None)
         assert result["source"] == "speedtest"
-        handler.session.close.assert_called_once()
+        _session(handler).close.assert_called_once()
 
 
 class TestHueMultiBridgeWrites:
@@ -550,7 +570,7 @@ class TestHueMultiBridgeWrites:
         upstairs_name = "Kitchen" if same_name else "Landing"
         _wire_bridge(upstairs, lights={"1": {"name": upstairs_name, "state": {"on": False, "bri": 10}}})
         if second_fails:
-            upstairs.session.get.side_effect = requests.exceptions.ConnectionError("upstairs down")
+            _session(upstairs).get.side_effect = requests.exceptions.ConnectionError("upstairs down")
         return [("downstairs.example.com", downstairs), ("upstairs.example.com", upstairs)]
 
     def _settings(self):
@@ -696,7 +716,7 @@ class TestHueMultiBridgeWrites:
         assert "Pass 'bridge'" in message
         # Nothing was actuated on either bridge.
         for _, handler in handlers:
-            handler.session.put.assert_not_called()
+            _session(handler).put.assert_not_called()
 
     def test_duplicate_names_on_one_bridge_advise_the_id_not_the_bridge(self):
         """Hue allows two lights to share a name on a single bridge, and there 'bridge'
@@ -730,7 +750,7 @@ class TestHueMultiBridgeWrites:
         assert "Use the light id" in message
         # Must not send the caller down a dead end, or misdescribe the cause.
         assert "bridge" not in message.replace("on bridge only.example.com", "")
-        handler.session.put.assert_not_called()
+        _session(handler).put.assert_not_called()
 
     def test_an_id_alone_is_ambiguous_across_bridges(self):
         """Every bridge has a light "1", so a bare id is ambiguous by nature."""
@@ -762,8 +782,8 @@ class TestHueMultiBridgeWrites:
                 bridge="upstairs.example.com",
             )
         assert result["bridge"] == "upstairs.example.com"
-        handlers[0][1].session.put.assert_not_called()  # downstairs untouched
-        handlers[1][1].session.put.assert_called_once()
+        _session(handlers[0][1]).put.assert_not_called()  # downstairs untouched
+        _session(handlers[1][1]).put.assert_called_once()
 
     def test_unknown_bridge_is_refused_with_the_configured_ones_listed(self):
         handlers = self._two_bridges()
@@ -813,4 +833,4 @@ class TestHueMultiBridgeWrites:
                     color=None,
                 )
         for _, handler in handlers:
-            handler.session.close.assert_called_once()
+            _session(handler).close.assert_called_once()

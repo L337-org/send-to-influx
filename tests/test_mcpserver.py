@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import anyio
-from pydantic import AnyUrl
+from pydantic import AnyHttpUrl, AnyUrl
 from starlette.requests import Request
 import pytest
 from starlette.testclient import TestClient
@@ -84,7 +84,7 @@ def _make_auth_code(expires_at):
         expires_at=expires_at,
         client_id="c",
         code_challenge="chal",
-        redirect_uri=REDIRECT_URI,
+        redirect_uri=AnyUrl(REDIRECT_URI),
         redirect_uri_provided_explicitly=True,
     )
 
@@ -475,7 +475,9 @@ class TestHttpSurface:
         _verifier, challenge = _pkce_pair()
         txn = _authorize_to_login_txn(http_client, client_id, challenge)
         page = http_client.get("/login", params={"txn": txn})
-        action = re.search(r'<form[^>]*action="([^"]*)"', page.text).group(1)
+        form = re.search(r'<form[^>]*action="([^"]*)"', page.text)
+        assert form is not None, page.text
+        action = form.group(1)
         assert action == "/login"
         # Robust even under a trailing-slash base a relative action would break on.
         assert urlparse(urljoin(f"{MCP_PUBLIC_URL}/login/?txn={txn}", action)).path == "/login"
@@ -586,7 +588,7 @@ class TestProviderInternals:
     def test_live_access_token_expiry_is_bounded(self, provider):
         from mcp.shared.auth import OAuthClientInformationFull
 
-        client = OAuthClientInformationFull(client_id="c", redirect_uris=[REDIRECT_URI])
+        client = OAuthClientInformationFull(client_id="c", redirect_uris=[AnyUrl(REDIRECT_URI)])
         tokens = provider._issue_tokens(client, [], subject=MCP_USER)
         access = anyio.run(provider.load_access_token, tokens.access_token)
         assert access is not None
@@ -604,7 +606,7 @@ class TestProviderInternals:
     def test_revoke_refresh_token_persists_removal(self, provider, tmp_path):
         from mcp.shared.auth import OAuthClientInformationFull
 
-        client = OAuthClientInformationFull(client_id="c", redirect_uris=[REDIRECT_URI])
+        client = OAuthClientInformationFull(client_id="c", redirect_uris=[AnyUrl(REDIRECT_URI)])
         tokens = provider._issue_tokens(client, [], subject=MCP_USER)
         refresh = anyio.run(provider.load_refresh_token, client, tokens.refresh_token)
         assert refresh is not None
@@ -662,7 +664,7 @@ class TestProviderInternals:
             state="s",
             scopes=[],
             code_challenge="chal",
-            redirect_uri=REDIRECT_URI,
+            redirect_uri=AnyUrl(REDIRECT_URI),
             redirect_uri_provided_explicitly=True,
         )
         provider._transactions["txn"] = {"client_id": "c", "params": params, "created_at": time.time()}
@@ -832,6 +834,7 @@ class TestPreviousReleaseStateFile:
         assert client is not None, "a client registered under mcp 1.28.1 no longer loads"
         assert client.client_id == "abc-123"
         assert client.token_endpoint_auth_method == "client_secret_post"
+        assert client.redirect_uris is not None
         assert [str(u) for u in client.redirect_uris] == ["https://claude.ai/api/mcp/auth_callback"]
 
 
@@ -862,7 +865,7 @@ class TestTokensAreBoundToThisResource:
         # The same wrapper the SDK puts round an auth_server_provider, so this drives the
         # real path rather than a convenient one.
         return BearerAuthBackend(
-            token_verifier=ProviderTokenVerifier(provider), resource_server_url=RESOURCE_SERVER_URL
+            token_verifier=ProviderTokenVerifier(provider), resource_server_url=AnyHttpUrl(RESOURCE_SERVER_URL)
         )
 
     @staticmethod
@@ -937,6 +940,7 @@ class TestTokensAreBoundToThisResource:
 
     def test_the_server_turns_the_check_on(self, mcp_settings):
         server = build_mcp_server(mcp_settings)
+        assert server.settings.auth is not None
         assert server.settings.auth.validate_token_resource is True
 
     def test_the_token_and_the_check_use_one_url(self, mcp_settings, tmp_path, monkeypatch):
@@ -964,4 +968,5 @@ class TestTokensAreBoundToThisResource:
 
         monkeypatch.setattr(mcpserver, "SendToInfluxOAuthProvider", capture)
         server = build_mcp_server(mcp_settings)
+        assert server.settings.auth is not None
         assert str(server.settings.auth.resource_server_url) == str(built["provider"].resource_server_url)

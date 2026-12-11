@@ -1588,7 +1588,9 @@ class TestResumingTheLoopAfterARestart:
         log, now = _log(state_directory)
         log.record_loop({"integral": 42.0}, self.FINGERPRINT)
         reopened, _ = _log(state_directory, now=now)
-        assert reopened.loop_state(self.FINGERPRINT, 300)["integral"] == 42.0
+        state = reopened.loop_state(self.FINGERPRINT, 300)
+        assert state is not None
+        assert state["integral"] == 42.0
 
     def test_a_different_document_is_not_resumed(self, state_directory):
         """An integral is in the output's units, so the same number means one thing under one
@@ -1629,7 +1631,9 @@ class TestResumingTheLoopAfterARestart:
         log.record_loop({"integral": 42.0}, self.FINGERPRINT)
         reopened, _ = _log(state_directory, now=now)
         assert reopened.states() == {"heater": True}
-        assert reopened.loop_state(self.FINGERPRINT, 300)["integral"] == 42.0
+        state = reopened.loop_state(self.FINGERPRINT, 300)
+        assert state is not None
+        assert state["integral"] == 42.0
 
 
 class TestWhatTheControllerKeepsAndPutsBack:
@@ -1663,7 +1667,9 @@ class TestWhatTheControllerKeepsAndPutsBack:
     def test_the_integral_is_what_is_kept(self, state_directory):
         controller = self._controller()
         controller.step({"inside": 18.0, "target": 20.0}, dt=60)
-        assert controller.capture()["integral"] > 0
+        integral = controller.capture()["integral"]
+        assert isinstance(integral, float), integral
+        assert integral > 0
 
     def test_putting_it_back_shortens_the_climb(self, state_directory):
         # A small error and a gentle integral, so neither run saturates at the top rung -
@@ -1689,14 +1695,14 @@ class TestWhatTheControllerKeepsAndPutsBack:
         """A file is a file. A number that escaped the range would command past the top rung."""
         controller = self._controller()
         controller.resume_from({"integral": 10_000_000.0})
-        assert controller.pid._integral <= controller.ladder[-1].level
+        assert controller.pid._integral <= controller.ladder[-1].level  # pyright: ignore[reportAttributeAccessIssue] - simple-pid's stub leaves the private attribute out, and the stored state is what this checks
 
     @pytest.mark.parametrize("bad", [float("nan"), float("inf"), "42", None])
     def test_something_that_is_not_a_number_is_ignored(self, bad, state_directory):
         controller = self._controller()
-        before = controller.pid._integral
+        before = controller.pid._integral  # pyright: ignore[reportAttributeAccessIssue] - simple-pid's stub leaves the private attribute out, and the stored state is what this checks
         controller.resume_from({"integral": bad})
-        assert controller.pid._integral == before
+        assert controller.pid._integral == before  # pyright: ignore[reportAttributeAccessIssue] - simple-pid's stub leaves the private attribute out, and the stored state is what this checks
 
     def test_the_clock_is_not_restored(self, state_directory):
         """It belongs to this process. A timestamp from a previous one would make the first

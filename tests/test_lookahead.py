@@ -11,6 +11,7 @@ import dataclasses
 import datetime
 import math
 import types
+from collections.abc import Callable
 
 import pytest
 
@@ -81,7 +82,7 @@ def heating(**changes):
     return document
 
 
-def hourly(start, end, value):
+def hourly(start, end, value: float | Callable[[float], float]):
     """Return an hourly forecast series.
 
     Args:
@@ -97,7 +98,7 @@ def hourly(start, end, value):
     return [(start + index * HOUR, compute(start + index * HOUR)) for index in range(count)]
 
 
-def outside_forecast(reach_hours=24, leads=(3, 24), value=4.0):
+def outside_forecast(reach_hours=24, leads=(3, 24), value: float | Callable[[float], float] = 4.0):
     """Return stored forecasts of ``outside``: each lead reaching that far, the longest to
     ``reach_hours``.
 
@@ -860,6 +861,9 @@ class TestStoredForecasts:
     class Asked(list):
         """The range reads made, oldest first, and the sections the stand-in handlers hold."""
 
+        ahead: list
+        sections: dict
+
     @pytest.fixture
     def reads(self, monkeypatch):
         asked = self.Asked()
@@ -1142,6 +1146,7 @@ class TestThePlanOffersOnlyWhatTheDevicesCanDo:
     def test_the_model_planned_with_can_be_corrected(self):
         """A bias that says the room loses heat faster is what the plan predicts with."""
         lookahead = Lookahead(heating())
+        assert lookahead.model is not None
         corrected = dataclasses.replace(lookahead.model, constant=lookahead.model.constant - 0.5)
         plain = lookahead.outlook(READING, BINDINGS, NOW, outside_forecast())
         colder = lookahead.outlook(READING, BINDINGS, NOW, outside_forecast(), model=corrected)
@@ -1210,6 +1215,7 @@ class TestTheReadingCheapestToHold:
 
         monkeypatch.setattr(lookahead, "cheapest_hold", recording)
         plain = Lookahead(heating()).model
+        assert plain is not None
         corrected = dataclasses.replace(plain, constant=plain.constant - 0.5)
         outlook = self.outlook(model=corrected, backoff=0.25)
         assert outlook.setpoint == 1.0

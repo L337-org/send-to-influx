@@ -80,7 +80,9 @@ class TestNuki:
         """The nuki topic filter and the nuki.timeout collection window are used."""
         nuki = _nuki(_nuki_settings(sample_settings, timeout=7), FRONT_DOOR)
         nuki.get_data()
-        nuki.collect_mqtt_messages.assert_called_once_with("nuki/+/+", 7)
+        collect = nuki.collect_mqtt_messages
+        assert isinstance(collect, MagicMock), "_nuki replaces the transport with a mock"
+        collect.assert_called_once_with("nuki/+/+", 7)
 
     def test_multiple_devices_merged_into_one_dict(self, sample_settings):
         """Every device the broker reports appears, each under its own name prefix."""
@@ -379,6 +381,7 @@ class TestPerLockPoints:
 
         def flaky(**kw):
             attempted.append(handler.influx_header)
+            assert handler.influx_header is not None
             if "B" in handler.influx_header:
                 raise InfluxWriteError("boom")
 

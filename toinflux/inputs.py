@@ -1236,7 +1236,8 @@ def _live_reading(handler, source, field, instance, stored, now):  # noqa: DOC50
     # accepts, so the bad value outlived this cycle: it is what the next control reads too.
     # Refused here rather than clamped, because the reading is the handler's to date and a
     # substituted time would be this module inventing one.
-    if _usable_age(float(written_at), moment, source, field) is None:
+    age = _usable_age(float(written_at), moment, source, field)
+    if age is None:
         return _require(stored, source, field, "the live read carried a timestamp that is not a usable time")
     # Write back every field the fetch returned, not just the one asked for: the round trip
     # has already been paid for, and another control reading a different field of this
@@ -1259,7 +1260,7 @@ def _live_reading(handler, source, field, instance, stored, now):  # noqa: DOC50
     return InputReading(
         value=_as_reading_value(fields[field], source, field),
         timestamp=stamp,
-        age=_usable_age(stamp, moment, source, field),
+        age=age,
         live=True,
     )
 

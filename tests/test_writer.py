@@ -45,7 +45,7 @@ class ScriptedPost:
         self.bodies = []
         self.answer = lambda body: True
 
-    def __call__(self, url, data=None, **kwargs):
+    def __call__(self, url, data=None, json=None, **kwargs):
         self.bodies.append((url, data))
         outcome = self.answer(data)
         if outcome is None:
@@ -616,6 +616,7 @@ class TestRefusals:
         attempts = [now[0]]
         while writer._waiting:
             due = writer._next_due()
+            assert due is not None
             now[0] = due - 0.01
             before = len(post.bodies)
             writer.run_until_idle(force=True)
@@ -743,7 +744,9 @@ class TestRefusals:
         assert [entry.line for _due, entry in writer._waiting] == ["hue x=1 1700000000"]
         assert not os.path.exists(writer.directory), "memory mode wrote a retry file"
         post.answer = lambda body: True
-        now[0] = writer._next_due()
+        due = writer._next_due()
+        assert due is not None
+        now[0] = due
         writer.run_until_idle(force=False)
         assert post.lines()[-1] == "hue x=1 1700000000"
         writer.close(0)
@@ -811,7 +814,9 @@ class TestTheBound:
 
     @pytest.mark.parametrize("value", [-1, 1025, 1.5, "100", True, None])
     def test_the_setting_refuses_anything_else_and_names_itself(self, value):
-        assert buffer_mb_problem({"buffer_mb": value}).startswith("influx.buffer_mb must be")
+        problem = buffer_mb_problem({"buffer_mb": value})
+        assert problem is not None
+        assert problem.startswith("influx.buffer_mb must be")
 
     def test_absent_is_the_default(self):
         assert buffer_mb_problem({}) is None
@@ -945,6 +950,7 @@ class TestADiskThatFails:
         writer = _writer(tmp_path, post)
         writer._ensure_thread = lambda: None
         writer.submit("hue", None, "hue x=1 1700000000")
+        assert writer._append_file is not None
         writer._append_file.write = MagicMock(side_effect=OSError(5, "Input/output error"))
         writer.submit("hue", None, "hue x=2 1700000000")
         assert writer._append_file is None, "the case this exists for has changed shape"
@@ -1182,7 +1188,7 @@ class TestNobodyWaits:
         release = threading.Event()
         arrived = threading.Event()
 
-        def hanging(url, data=None, **kwargs):
+        def hanging(url, data=None, json=None, **kwargs):
             arrived.set()
             release.wait(10)
             response = MagicMock()
@@ -1233,11 +1239,11 @@ class TestNobodyWaits:
         real = writer._post_next_chunk
         failures = []
 
-        def once():
+        def once(live_only=False):
             if not failures:
                 failures.append(True)
                 raise ValueError("a bug in the writer")
-            return real()
+            return real(live_only=live_only)
 
         writer._post_next_chunk = once
         with caplog.at_level(logging.ERROR):
@@ -1246,6 +1252,7 @@ class TestNobodyWaits:
             while writer.pending() and time.monotonic() < deadline:
                 time.sleep(0.05)
         assert accepted.lines() == ["hue x=1 1700000000"], "the point was never sent after the error"
+        assert writer._thread is not None
         assert writer._thread.is_alive()
         assert "hit an unexpected error" in caplog.text and "ValueError: a bug in the writer" in caplog.text
         writer.close(1)
@@ -1269,7 +1276,7 @@ class TestNobodyWaits:
     def test_stopping_does_not_wait_longer_than_its_deadline(self, tmp_path):
         release = threading.Event()
 
-        def hanging(url, data=None, **kwargs):
+        def hanging(url, data=None, json=None, **kwargs):
             release.wait(10)
             raise requests.exceptions.ConnectionError("gave up")
 

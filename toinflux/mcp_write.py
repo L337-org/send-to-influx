@@ -341,7 +341,7 @@ def _speedtest_run_result(settings, settings_file, host=None):
     """
     handler = _resolve_writable_handler("speedtest", settings, settings_file)
     try:
-        return handler.mcp_trigger_run(host=host)
+        return handler.mcp_trigger_run(host=host)  # pyright: ignore[reportAttributeAccessIssue] - the speedtest source's handler, which defines it
     finally:
         close_session(handler.session)
 

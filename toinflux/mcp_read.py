@@ -32,6 +32,7 @@ __license__ = "MIT"
 import datetime
 import logging
 import re
+from typing import Any
 from dataclasses import dataclass, field as dataclass_field
 
 
@@ -1700,7 +1701,7 @@ def data_range_result(source, settings, settings_file):  # noqa: DOC502
     """
     handler, schema = resolve_schema(source, settings, settings_file)
     try:
-        result = {"source": schema.source, "measurement": schema.measurement, "database": schema.db}
+        result: dict[str, Any] = {"source": schema.source, "measurement": schema.measurement, "database": schema.db}
         if handler.MCP_DESCRIPTION:
             result["description"] = handler.MCP_DESCRIPTION
 

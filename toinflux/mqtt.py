@@ -9,6 +9,7 @@ import queue
 import threading
 import time
 from paho.mqtt import client as mqtt_client
+from paho.mqtt.enums import CallbackAPIVersion
 from toinflux.influx import DataHandler
 from toinflux.general import mqtt_block_errors, render_external
 from toinflux.exceptions import ConfigError, SourceConnectionError
@@ -170,7 +171,7 @@ class MqttDataHandler(DataHandler):
         # positional parameter (that was 2.0's breaking change), so positional
         # works - but naming it makes the call self-documenting and immune to
         # being misread as a client_id.
-        client = mqtt_client.Client(callback_api_version=mqtt_client.CallbackAPIVersion.VERSION2)
+        client = mqtt_client.Client(callback_api_version=CallbackAPIVersion.VERSION2)
         if mqtt_settings.get("username"):
             client.username_pw_set(mqtt_settings["username"], mqtt_settings.get("password"))
         client.on_connect = on_connect
@@ -466,7 +467,7 @@ class MqttDataHandler(DataHandler):
                     "MQTT connection to %s:%s lost (%s); paho will attempt to reconnect", host, port, reason_code
                 )
 
-        client = mqtt_client.Client(callback_api_version=mqtt_client.CallbackAPIVersion.VERSION2)
+        client = mqtt_client.Client(callback_api_version=CallbackAPIVersion.VERSION2)
         if mqtt_settings.get("username"):
             client.username_pw_set(mqtt_settings["username"], mqtt_settings.get("password"))
         client.on_connect = on_connect

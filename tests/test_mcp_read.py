@@ -2,6 +2,7 @@
 time parsing, field discovery, result annotation, and tool registration)."""
 
 import datetime
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import anyio
@@ -45,7 +46,7 @@ NOW = datetime.datetime(2026, 7, 21, 12, 0, 0, tzinfo=datetime.UTC)
 
 
 def make_schema(**overrides):
-    base = dict(
+    base: dict[str, Any] = dict(
         source="zappi",
         measurement="myenergi",
         db="zappi_db",
@@ -182,7 +183,7 @@ class TestBuildQuery:
 
     def test_invalid_limit_rejected(self):
         with pytest.raises(ToolParamError, match="invalid limit"):
-            build_query(make_schema(), field="gen", start="-1h", end="now", limit="lots")
+            build_query(make_schema(), field="gen", start="-1h", end="now", limit="lots")  # pyright: ignore[reportArgumentType] - the wrong type is the input under test
 
     def test_no_tag_filter_omits_tag_clause(self):
         schema = make_schema(tag_filters={}, measurement="hue", source="hue", allowed_fields={"Kitchen"})
@@ -199,8 +200,10 @@ class TestBuildQuery:
         import re as _re
 
         q = build_query(make_schema(), field="gen", start="-2h", end="-1h")
-        lo = _re.search(r"time >= '([^']+)'", q).group(1)
-        hi = _re.search(r"time <= '([^']+)'", q).group(1)
+        lo_match = _re.search(r"time >= '([^']+)'", q)
+        hi_match = _re.search(r"time <= '([^']+)'", q)
+        assert lo_match is not None and hi_match is not None
+        lo, hi = lo_match.group(1), hi_match.group(1)
         fmt = "%Y-%m-%dT%H:%M:%SZ"
         assert datetime.datetime.strptime(hi, fmt) - datetime.datetime.strptime(lo, fmt) == datetime.timedelta(hours=1)
 
@@ -1197,7 +1200,9 @@ class TestInstancedReadsWithARealHandler:
         assert result["instances"]["beta"]["as_of"] == 1701
         # Never both shapes: a caller must not have to guess which to read.
         assert "fields" not in result
-        handler.session.close.assert_called_once()
+        session = handler.session
+        assert isinstance(session, MagicMock)
+        session.close.assert_called_once()
 
     def test_current_state_never_runs_a_speed_test(self):
         """The guard that matters most on this path: get_data() would saturate the link."""
@@ -1251,7 +1256,9 @@ class TestInstancedReadsWithARealHandler:
         by_name = {entry["field"]: entry for entry in result["fields"]}
         assert by_name["ping"]["unit"] == "ms"
         assert [entry["field"] for entry in result["fields"]] == ["download", "ping"]
-        handler.session.close.assert_called_once()
+        session = handler.session
+        assert isinstance(session, MagicMock)
+        session.close.assert_called_once()
 
     def test_list_fields_omits_the_axis_for_a_source_without_one(self):
         """A single-producer source keeps the historical shape, so nothing reading the payload
@@ -2014,7 +2021,9 @@ class TestDataRangeResult:
             resp.json.return_value = body
             return resp
 
-        handler.session.get.side_effect = fake_get
+        session = handler.session
+        assert isinstance(session, MagicMock)
+        session.get.side_effect = fake_get
         with patch("toinflux.mcp_read.resolve_handler", return_value=handler):
             return data_range_result("speedtest", settings, None), calls
 
@@ -2247,7 +2256,9 @@ class TestDataRangeResult:
         from toinflux.mcp_read import data_range_result
 
         handler = self._handler(self.V1)
-        handler.session.get.side_effect = requests.exceptions.ConnectionError("influx down")
+        session = handler.session
+        assert isinstance(session, MagicMock)
+        session.get.side_effect = requests.exceptions.ConnectionError("influx down")
         with patch("toinflux.mcp_read.resolve_handler", return_value=handler):
             with pytest.raises(SourceConnectionError):
                 data_range_result("speedtest", self.V1, None)
@@ -2331,7 +2342,9 @@ class TestDataRangeResult:
             resp.json.return_value = responses[min(len(calls) - 1, len(responses) - 1)]
             return resp
 
-        handler.session.get.side_effect = fake_get
+        session = handler.session
+        assert isinstance(session, MagicMock)
+        session.get.side_effect = fake_get
         with patch("toinflux.mcp_read.resolve_handler", return_value=handler):
             result = data_range_result("speedtest", self.V1, None)
         assert result["earliest"] is None and result["latest"] is None

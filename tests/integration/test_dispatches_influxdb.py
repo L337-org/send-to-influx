@@ -22,6 +22,7 @@ import anyio
 import pytest
 import requests
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 
 from tests.harness.installation import Installation
 from tests.test_octopus import DEVICE, MPAN, _completed, _dispatch, _kraken, _planned
@@ -98,7 +99,10 @@ def _rows(server, database, statement):
 def _call(settings_file, tool, **arguments):
     server = build_mcp_server(load_settings(settings_file), settings_file)
     result = anyio.run(server.call_tool, tool, arguments)
-    return json.loads("".join(block.text for block in result.content))
+    assert isinstance(result, CallToolResult), result
+    blocks = [block for block in result.content if isinstance(block, TextContent)]
+    assert blocks == result.content, result.content
+    return json.loads("".join(block.text for block in blocks))
 
 
 def test_a_dispatch_a_later_plan_drops_reads_back_as_none_planned(dispatching):

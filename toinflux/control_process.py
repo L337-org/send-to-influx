@@ -44,7 +44,7 @@ from toinflux.controls import (
     section,
     validate_control,
 )
-from toinflux.exceptions import ConfigError, NeverWrittenError, SourceConnectionError, ToolParamError
+from toinflux.exceptions import ConfigError, NeverWrittenError, SourceConnectionError, ToInfluxError, ToolParamError
 from toinflux.gating import DeviceGuard, Gate, commands_for, static_full_scale
 from toinflux.general import (
     RepeatingProblem,
@@ -190,7 +190,8 @@ def _usable_reading(name, spec, settings, session, settings_file, now, forecast=
     found = None
     if spec.get("difference") is not True and (reading.age > limit or is_look_ahead(spec, settings)):
         found = _forecast_for_now(name, spec, settings, session, settings_file, now, reading, limit)
-    if found is not None and found.found:
+    # A value is None only where nothing covered the moment, so this is the found test too.
+    if found is not None and found.value is not None:
         # A forecast covering the moment, which its slot makes current however long ago it
         # was made: the freshest data there is for it, so the reading's age no longer applies.
         if reading.age > limit and forecast is not None:
@@ -587,7 +588,7 @@ class ControlProcess:
             )
             self.state_estimate = StateEstimate(noise=model.noise)
             self._bias_fingerprint = bias_fingerprint(self.document)
-            self._resume_the_bias()
+            self._resume_the_bias(self.bias, self.state_estimate)
         #: The planner's last report, in memory, so ``since`` carries from one cycle to the next.
         self._plan_report = None
         #: Whether the last cycle's plan expected the reading outside its limits, so the log says
@@ -929,7 +930,7 @@ class ControlProcess:
         # stored with the loop's state below a restart mid-window still learns from the next
         # cycle's error. A window that fails part way clears it in `_fail_safe`, since the
         # devices did not then do what it was stepped from.
-        self._expect_next(self.controller.last_step.input, bindings, moment, demand, before, driven)
+        self._expect_next(self._last_terms.input, bindings, moment, demand, before, driven)
         # After the step, so what is stored is what the loop actually knows now. Written every
         # cycle: the file is a few hundred bytes and the alternative is a memory that is
         # always one cycle out of date, which is the cycle a restart is most likely to land in.
@@ -989,15 +990,44 @@ class ControlProcess:
         #
         # From the plan as commanded, after `_hold`, so a device pinned by its minimum shows
         # as what it was told rather than what the loop wanted.
-        terms = self.controller.last_step
+        terms = self._last_terms
         self._record(ACTIVE, moment, terms, delivered_level(demand, terms.curve, driven), plan_fields)
         if self.record is not None and outlook is not None:
-            self.record.write_plan(outlook, self.lookahead.reads)
+            self.record.write_plan(outlook, self._planning.reads)
         if self.record is not None:
             windows = device_windows(demand, before, driven)
             self.record.write_devices(
                 windows, held_by_minimum(frozen, driven, before), driven, timestamp=self._stamp(moment)
             )
+
+    @property
+    def _planning(self):
+        """The control's look-ahead, for the code reached only on a control that plans.
+
+        Returns:
+            Lookahead: the look-ahead
+
+        Raises:
+            ToInfluxError: where the control has no plan, which is a fault in this module
+        """
+        if self.lookahead is None:
+            raise ToInfluxError(f"control {self.name!r} reached code for a plan, but it has none")
+        return self.lookahead
+
+    @property
+    def _last_terms(self):
+        """The terms of the controller's last step, for the code reached only after one.
+
+        Returns:
+            StepTerms: the terms
+
+        Raises:
+            ToInfluxError: where the controller has not stepped, which is a fault in this module
+        """
+        terms = self.controller.last_step
+        if terms is None:
+            raise ToInfluxError(f"control {self.name!r} reached code for a step, but has not stepped")
+        return terms
 
     def _planned_level(self, outlook, bindings, moment):
         """Return the level this cycle's plan commands, or None where it has none to command.
@@ -1016,12 +1046,12 @@ class ControlProcess:
             put in while the control may not act, which is no level on the ladder
         """
         level = None
-        if self.lookahead.leaves_unchanged:
+        if self._planning.leaves_unchanged:
             following = moment.timestamp() + self.cycle_seconds
-            closing = following if self.lookahead.closes_before(bindings, following) else None
-            level = self.lookahead.level_to_leave(outlook, closing=closing)
+            closing = following if self._planning.closes_before(bindings, following) else None
+            level = self._planning.level_to_leave(outlook, closing=closing)
         if level is None:
-            level = self.lookahead.first_level(outlook)
+            level = self._planning.first_level(outlook)
         return level
 
     def _resume_the_loop(self) -> None:
@@ -1046,18 +1076,22 @@ class ControlProcess:
                 state.get("integral", 0.0),
             )
 
-    def _resume_the_bias(self) -> None:
+    def _resume_the_bias(self, bias, state_estimate) -> None:
         """Put back the bias estimate this control had learned, where it is about this plant.
 
         Kept however long ago it was written, unlike the loop's integral: see
         `TransitionLog.bias_state`. Clamped to the bound on the way in, as the integral is to
         its limits, because a file is a file.
+
+        Args:
+            bias (BiasEstimate): the control's bias estimate, put back into
+            state_estimate (StateEstimate): the control's filter, whose unabsorbed error is put back
         """
         self._expected = self.transitions.expected_state(self._bias_fingerprint)
         self._prior = self.transitions.prior_state(self._bias_fingerprint)
         kept = self.transitions.unabsorbed_state(self._bias_fingerprint)
         if kept is not None:
-            self.state_estimate.unabsorbed, self.state_estimate.count = kept
+            state_estimate.unabsorbed, state_estimate.count = kept
         stored = self.transitions.bias_state(self._bias_fingerprint)
         if stored is None:
             if self.transitions.bias:
@@ -1067,11 +1101,11 @@ class ControlProcess:
                     self.name,
                 )
             return
-        self.bias.value = max(-self.bias.bound, min(self.bias.bound, stored))
+        bias.value = max(-bias.bound, min(bias.bound, stored))
         logging.info(
             "Control %r resumed its model's bias estimate, so it does not have to learn it again (%.3g per hour)",
             self.name,
-            self.bias.value,
+            bias.value,
         )
 
     def _planning_model(self):
@@ -1119,7 +1153,7 @@ class ControlProcess:
         # What is left here is the value itself: a driven device holds a number, and a boolean
         # left over from when it was switched is a record of something that never happened.
         pinned = {device: known[device] for device in held if holdable_value(known.get(device))}
-        return pinned_plan(plan, pinned, self.controller.last_step.curve, self.controller.driven)
+        return pinned_plan(plan, pinned, self._last_terms.curve, self.controller.driven)
 
     def _record(self, state, moment, terms=None, delivered=None, plan=None) -> None:
         """Write this cycle to the control's history, where there is one.
@@ -1356,7 +1390,7 @@ class ControlProcess:
         """
         # Both say something only about limits, so a plan priced by a penalty alone leaves them
         # out rather than writing a 0 and a distance that moves nothing.
-        if self.lookahead.lower is not None or self.lookahead.upper is not None:
+        if self._planning.lower is not None or self._planning.upper is not None:
             fields["backoff"] = backoff
             fields["shortfall"] = plan.excursion
         fields["plan_cost"] = plan.cost
@@ -1398,7 +1432,7 @@ class ControlProcess:
         """
         if self.state_estimate is None:
             return 0.0
-        return self.state_estimate.backoff(self._planning_model(), self.cycle_seconds, drift_of(self.lookahead.model))
+        return self.state_estimate.backoff(self._planning_model(), self.cycle_seconds, drift_of(self._planning.model))
 
     def _filter(self, reading, now):
         """Return where the reading truly is as best known, learning the bias from how it was missed.
@@ -1427,9 +1461,9 @@ class ControlProcess:
                 if self.bias is not None:
                     # Over the window the prediction was stepped across, which is what the miss
                     # accumulated over, not over however long the cycle happened to take.
-                    self.bias.learn(self.lookahead.model, reading - predicted, seconds)
+                    self.bias.learn(self._planning.model, reading - predicted, seconds)
                 if self.state_estimate is not None:
-                    estimate = self.state_estimate.correct(self.lookahead.model, seconds, predicted, reading)
+                    estimate = self.state_estimate.correct(self._planning.model, seconds, predicted, reading)
         self._prior = None
         self._estimate = estimate
         return estimate

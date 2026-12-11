@@ -63,6 +63,7 @@ class _UnreliableInflux:
             response.raise_for_status = MagicMock(side_effect=error)
             return response
         now = time.monotonic()
+        assert data is not None, "the writer posted no body"
         lines = data.split("\n")
         with self._lock:
             self.posts.append(len(lines))
@@ -88,7 +89,7 @@ def test_the_writer_under_load_and_random_outages(tmp_path, monkeypatch, caplog)
     monkeypatch.setattr(writer_module, "RETRY_MAX_SECONDS", 0.5)
     influx = _UnreliableInflux(random.Random(seed + 1))
     writer = InfluxWriter("stress", str(tmp_path / "spool"), {}, buffer_mb=100)
-    writer._session.post = influx
+    monkeypatch.setattr(writer._session, "post", influx)
     for source in SOURCES + ("refused",):
         writer.set_destination(source, f"http://influx/write?db={source}", {})
     died = []
@@ -131,6 +132,7 @@ def test_the_writer_under_load_and_random_outages(tmp_path, monkeypatch, caplog)
         deadline = time.monotonic() + max(60.0, seconds)
         while writer.pending() and time.monotonic() < deadline:
             time.sleep(0.05)
+        assert writer._thread is not None, "the writer never started its thread"
         alive = writer._thread.is_alive()
         writer.close(2)
 

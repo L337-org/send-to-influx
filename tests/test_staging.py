@@ -162,7 +162,9 @@ class TestPlanningAWindow:
 
     def test_the_worked_example_splits_as_the_design_note_says(self):
         """A demand of 1237 with rungs at 750 and 1500 gives 65% of the window at 1500."""
-        lower, upper = plan_window(self.ladder, 1237, 900, _no_minimum)
+        plan = plan_window(self.ladder, 1237, 900, _no_minimum)
+        assert len(plan) == 2, plan
+        lower, upper = plan
         assert (lower.stage.level, upper.stage.level) == (750.0, 1500.0)
         assert upper.seconds == pytest.approx(900 * (1237 - 750) / 750)
         assert lower.seconds + upper.seconds == pytest.approx(900)
@@ -245,7 +247,7 @@ class TestTheStageRecord:
         place would make one cycle's plan depend on another's."""
         stage = build_ladder(CONSERVATORY)[0]
         with pytest.raises(AttributeError):
-            stage.level = 99
+            stage.level = 99  # pyright: ignore[reportAttributeAccessIssue] - the refusal at run time is what this asserts
 
     def test_the_states_cannot_be_edited_either(self):
         """frozen=True stops the attribute being rebound and does nothing about the dict
@@ -253,7 +255,7 @@ class TestTheStageRecord:
         the assertion above says "immutable" and only covered half of it."""
         stage = build_ladder(CONSERVATORY)[0]
         with pytest.raises(TypeError):
-            stage.states["far"] = True
+            stage.states["far"] = True  # pyright: ignore[reportIndexIssue] - the refusal at run time is what this asserts
 
 
 class TestValuesThatCannotBeOrdered:
@@ -624,6 +626,7 @@ class TestDeliveredOverGeneratedLadders:
             if not fits:
                 # As for a hold: the accepted mean of positions that disagree, checkable only
                 # as far as staying on the curve.
+                assert plan[0].level is not None, (case, ladder, demand)
                 assert ladder[0].level <= plan[0].level <= ladder[-1].level, (case, ladder, demand)
                 continue
             nearest = min(abs(level - demand) for level in fits)
@@ -663,6 +666,7 @@ class TestDeliveredOverGeneratedLadders:
                     # No level gives every device its held value - they would each put the dwell
                     # somewhere different - and the mean of their positions is the accepted
                     # answer, which has no reference to check against beyond staying on the curve.
+                    assert after.level is not None, (case, ladder, demand, earlier)
                     assert ladder[0].level <= after.level <= ladder[-1].level, (case, ladder, demand, earlier)
                     continue
                 # Any fit as near as the nearest to within a sample: sampling cannot separate two

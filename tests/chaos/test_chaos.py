@@ -306,7 +306,7 @@ class TestAFaultNeverOutlivesTheRun:
                 """
                 return 1.0
 
-        driver.random = _NeverChooses()
+        driver.random = _NeverChooses()  # pyright: ignore[reportAttributeAccessIssue] - a stand-in for the generator, which the driver only calls random() on
         entries_before = len(driver.run.ticks)
         for number in range(driver._tick + 1, driver._tick + 9):
             driver.tick(number, {})
@@ -323,7 +323,7 @@ class TestAFaultNeverOutlivesTheRun:
         would contradict the format and make a three-hundred-tick run longer without making
         it more reproducible - the closing note already explains a gap."""
         driver = ChaosDriver(1, self._NoChildren(), bridge, influx)
-        driver.random = type(
+        driver.random = type(  # pyright: ignore[reportAttributeAccessIssue] - a stand-in for the generator, which the driver only calls random() and choice() on
             "_AlwaysNothing",
             (),
             {

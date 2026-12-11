@@ -300,7 +300,7 @@ class TestRestartingOutsideTheWindow:
         started = ControlProcess("conservatory", settings_file=state_directory.settings_file)
         try:
             started.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
-            assert started.controller.pid._integral != 0, "nothing was learned, so this proves nothing"
+            assert started.controller.pid.components[1] != 0, "nothing was learned, so this proves nothing"
         finally:
             started.guard.close()
             started.close()
@@ -324,7 +324,7 @@ class TestRestartingOutsideTheWindow:
         started = ControlProcess("conservatory", settings_file=state_directory.settings_file)
         try:
             started.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
-            learned = started.controller.pid._integral
+            learned = started.controller.pid.components[1]
             assert learned != 0, "nothing was learned, so this proves nothing"
         finally:
             started.guard.close()
@@ -334,7 +334,7 @@ class TestRestartingOutsideTheWindow:
         try:
             restarted.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
             assert restarted.controller.pid.auto_mode is True, "an acting cycle did not release the loop"
-            assert restarted.controller.pid._integral != 0, "the ordinary restart started from nothing"
+            assert restarted.controller.pid.components[1] != 0, "the ordinary restart started from nothing"
         finally:
             restarted.guard.close()
             restarted.close()
@@ -690,6 +690,7 @@ class TestAsARealProcess:
         child, beats = _start_control(installation, name="nosuchcontrol")
         try:
             assert child.wait(timeout=30) == 1
+            assert child.stderr is not None
             assert "cannot run" in child.stderr.read()
         finally:
             beats.close()
@@ -775,9 +776,9 @@ class TestRecoveringFromAFailedCycle:
         lets the cycle call it unconditionally. A loop already running must not be reset
         every cycle - that would discard the integral continuously and never converge."""
         control.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
-        integral = control.controller.pid._integral
+        integral = control.controller.pid.components[1]
         control.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
-        assert control.controller.pid._integral != integral, "the integral stopped moving, so it is being reset"
+        assert control.controller.pid.components[1] != integral, "the integral stopped moving, so it is being reset"
 
 
 class TestADeviceTheBridgeDoesNotHave:
@@ -1693,15 +1694,20 @@ class TestARecordThatCannotBeWritten:
         """
         from toinflux import writer
 
-        real = writer.current()._session.post
+        current = writer.current()
+        assert current is not None
+        real = current._session.post
 
-        def refuse(url, data=None, **kwargs):
-            if refuse.down:
-                raise requests.exceptions.ConnectionError("connection refused")
-            return real(url, data=data, **kwargs)
+        class Refusal:
+            down = True
 
-        refuse.down = True
-        monkeypatch.setattr(writer.current()._session, "post", refuse)
+            def __call__(self, url, data=None, **kwargs):
+                if self.down:
+                    raise requests.exceptions.ConnectionError("connection refused")
+                return real(url, data=data, **kwargs)
+
+        refuse = Refusal()
+        monkeypatch.setattr(current._session, "post", refuse)
         return refuse
 
     def test_the_cycle_still_runs_and_commands_the_devices(self, recorded, refusing, bridge):
@@ -1724,7 +1730,9 @@ class TestARecordThatCannotBeWritten:
             recorded.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         assert _recorded_points(influx) == []
         refusing.down = False
-        writer.current().run_until_idle()
+        current = writer.current()
+        assert current is not None
+        current.run_until_idle()
         assert len(_recorded_points(influx)) == 2
 
 
@@ -2956,12 +2964,14 @@ class TestTheModelSBias:
         biases = [float(_fields(point)["model_bias"]) for point in _recorded_points(influx)]
         assert biases[0] == 0.0
         assert biases[2] < biases[1] < 0.0
+        assert process.bias is not None
         assert process.bias.value == pytest.approx(biases[2])
 
     def test_the_bias_never_passes_what_the_devices_can_answer(self, state_directory, influx):
         """A room falling far faster than both heaters at full could ever answer: the estimate
         stops at what they can, rather than following the readings down."""
         process = self._process(state_directory)
+        assert process.bias is not None
         bound = process.bias.bound
         self._cycles(process, influx, [16.0, -60.0, -140.0, -220.0])
         assert process.bias.value == pytest.approx(-bound)
@@ -2970,11 +2980,13 @@ class TestTheModelSBias:
         """Kept through any idle gap, so a restart in one must keep it too: a day later, restored."""
         first = self._process(state_directory)
         self._cycles(first, influx, [16.0, 16.0, 16.0])
+        assert first.bias is not None
         learned = first.bias.value
         assert learned < 0
         second = self._process(state_directory)
         second.transitions._clock = lambda: NIGHT.timestamp() + 86400
         try:
+            assert second.bias is not None
             assert second.bias.value == pytest.approx(learned)
         finally:
             second.guard.close()
@@ -3037,11 +3049,13 @@ class TestTheModelSBias:
         """New gains, a new setpoint rule and new limits change what is chased, not the plant."""
         first = self._process(state_directory)
         self._cycles(first, influx, [16.0, 16.0, 16.0])
+        assert first.bias is not None
         learned = first.bias.value
         edited = _planning(lower="19", cost="5", bias_hours=2)
         edited["pid"].update({"kp": 3.0, "ki": 0.1, "setpoint": "target + 1"})
         second = self._process(state_directory, edited)
         try:
+            assert second.bias is not None
             assert second.bias.value == pytest.approx(learned)
         finally:
             second.guard.close()
@@ -3059,12 +3073,14 @@ class TestTheModelSBias:
     def test_an_edit_to_the_model_or_the_plant_starts_it_afresh(self, state_directory, influx, caplog, edit):
         first = self._process(state_directory)
         self._cycles(first, influx, [16.0, 16.0, 16.0])
+        assert first.bias is not None
         assert first.bias.value < 0
         document = _planning()
         edit(document)
         with caplog.at_level(logging.INFO):
             second = self._process(state_directory, document)
         try:
+            assert second.bias is not None
             assert second.bias.value == 0.0
             assert "did not resume its model's bias" in caplog.text
         finally:
@@ -3094,7 +3110,7 @@ class TestWhatTheModelExpectsNext:
         from types import SimpleNamespace
 
         process = SimpleNamespace(_planning_model=lambda: model, _expected=None, _estimate=None, _prior=None)
-        ControlProcess._expect_next(process, 10.0, bindings or {}, NIGHT, demand, before, driven)
+        ControlProcess._expect_next(process, 10.0, bindings or {}, NIGHT, demand, before, driven)  # pyright: ignore[reportArgumentType] - a stand-in holding only what _expect_next reads
         return process._expected
 
     def test_the_filtered_reading_is_stepped_the_same_way(self):
@@ -3106,7 +3122,7 @@ class TestWhatTheModelExpectsNext:
         model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={})
         demand = (self._dwell({"heater": True}, 900.0), self._dwell({"heater": False}, 2700.0))
         process = SimpleNamespace(_planning_model=lambda: model, _expected=None, _estimate=9.5, _prior=None)
-        ControlProcess._expect_next(process, 10.0, {}, NIGHT, demand, {"heater": False}, {})
+        ControlProcess._expect_next(process, 10.0, {}, NIGHT, demand, {"heater": False}, {})  # pyright: ignore[reportArgumentType] - a stand-in holding only what _expect_next reads
         assert process._expected[0] == pytest.approx(10.5)
         assert process._prior == (pytest.approx(10.0), NIGHT.timestamp() + 3600, 3600)
 
