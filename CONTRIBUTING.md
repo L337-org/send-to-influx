@@ -47,6 +47,7 @@ isn't covered here, look in `architecture/`.
 │   ├── credentials.py      # systemd-creds substitution into loaded settings
 │   ├── credential_cli.py   # johomu-set-credential
 │   ├── settings_split.py   # which settings are fixed and which are collector settings, and the two files
+│   ├── migrate_settings.py # splitting an install's old single settings file, run once by postinst
 │   ├── influx.py           # DataHandler base class - owns send_data() (line protocol, handed to the writer)
 │   ├── writer.py           # the disk spool and the thread that posts it - the only thing that writes to InfluxDB
 │   ├── logs.py             # each process's recent log in the state directory, and reading it back for MCP

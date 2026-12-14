@@ -27,6 +27,14 @@ set -e
 # re-applying stale answers used to do). An upgrade is not a configuration
 # event: answers are (re)collected when the admin explicitly asks, via
 # dpkg-reconfigure, and only then.
+# An install carried across from the previous name is not a configuration event either: its
+# configuration is copied by postinst, and asking would offer to overwrite it.  Recognised the
+# same way postinst recognises it.
+if [ "$1" != "reconfigure" ] && [ -z "${2:-}" ] && [ -f /etc/send-to-influx/settings.yaml ] \
+    && [ ! -e /etc/johomu/settings.yaml ]; then
+    db_stop || true
+    exit 0
+fi
 if [ "$1" != "reconfigure" ] && [ -n "${2:-}" ]; then
     # Release the frontend cleanly rather than just exiting mid-session -
     # confmodule has already been sourced by this point.

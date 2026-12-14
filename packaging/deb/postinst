@@ -67,6 +67,86 @@ if ! getent passwd johomu >/dev/null 2>&1; then
     adduser --system --group --no-create-home --shell /usr/sbin/nologin johomu
 fi
 
+# --- Carrying an install made under the previous name across ------------------
+# The project used to be packaged as send-to-influx.  On the first install of this package,
+# if that one left a configuration behind and this one has none yet, everything it had is
+# copied here: the configuration (split into fixed and collector settings), the encrypted
+# credentials and the state directory (the spool, the MCP OAuth state and the controls).
+# Copied, never moved: the old files stay exactly as they were, so going back to the last
+# release under the old name finds them untouched.  The old service is stopped and disabled
+# first, so nothing is written to the old state while it is copied and the two can never run
+# at once.  No debconf questions are asked: the answers are the configuration being copied.
+#
+# The final send-to-influx release is an empty package that depends on this one, and its
+# preinst may stop the old service before this runs; it leaves markers saying whether the
+# old service was running and enabled, which count the same as finding it so here.
+OLD_ETC=/etc/send-to-influx
+OLD_STATE=/var/lib/send-to-influx
+OLD_UNIT=send-to-influx
+MIGRATED=0
+OLD_WAS_ACTIVE=0
+OLD_WAS_ENABLED=0
+if [ -z "$2" ] && [ -f "$OLD_ETC/settings.yaml" ] && [ ! -e /etc/johomu/settings.yaml ]; then
+    MIGRATED=1
+    [ -e /run/johomu.old-service-was-active ] && OLD_WAS_ACTIVE=1
+    [ -e /run/johomu.old-service-was-enabled ] && OLD_WAS_ENABLED=1
+    rm -f /run/johomu.old-service-was-active /run/johomu.old-service-was-enabled
+    # Read from the enablement symlink rather than asking systemctl, which cannot answer once
+    # dpkg has removed the old unit file but leaves the symlink dangling.
+    [ -L "/etc/systemd/system/multi-user.target.wants/$OLD_UNIT.service" ] && OLD_WAS_ENABLED=1
+    if [ -d /run/systemd/system ]; then
+        if systemctl is-active --quiet "$OLD_UNIT" 2>/dev/null; then
+            OLD_WAS_ACTIVE=1
+            systemctl stop "$OLD_UNIT" \
+                || echo "johomu: could not stop the $OLD_UNIT service before copying its state; continuing." >&2
+        fi
+        systemctl disable "$OLD_UNIT" >/dev/null 2>&1 || true
+    fi
+    rm -f "/etc/systemd/system/multi-user.target.wants/$OLD_UNIT.service"
+
+    mkdir -p /etc/johomu /var/lib/johomu
+    chown -h johomu:johomu /var/lib/johomu
+    chmod 700 /var/lib/johomu
+    # The state first, so the collector settings written below land on top of it.  cp -a
+    # copies a symlink as a symlink rather than following it, and chown -R -h never follows
+    # one either: the old state directory was writable by the old service user, so anything
+    # in it is treated as untrusted.
+    if [ -d "$OLD_STATE" ]; then
+        cp -a "$OLD_STATE/." /var/lib/johomu/
+        chown -R -h johomu:johomu /var/lib/johomu
+    fi
+
+    MIGRATION_TMP="$(mktemp -d)"
+    if /opt/johomu/venv/bin/python3 -m johomu.migrate_settings \
+        "$OLD_ETC/settings.yaml" "$MIGRATION_TMP/settings.yaml" "$MIGRATION_TMP/collectors.yaml"; then
+        install -m "$(stat -c %a "$OLD_ETC/settings.yaml")" -o johomu -g johomu \
+            "$MIGRATION_TMP/settings.yaml" /etc/johomu/settings.yaml
+        # As the service user, into its own directory: see the collectors.yaml block below.
+        rm -f /var/lib/johomu/collectors.yaml
+        runuser -u johomu -- sh -c 'cat > /var/lib/johomu/collectors.yaml' < "$MIGRATION_TMP/collectors.yaml"
+    else
+        echo "johomu: could not split $OLD_ETC/settings.yaml - the shipped examples are installed instead. Split it by hand into /etc/johomu/settings.yaml and /var/lib/johomu/collectors.yaml; the README's \"Settings files\" section says which settings go where." >&2
+    fi
+    rm -rf "$MIGRATION_TMP"
+
+    # The credentials are encrypted under each credential's own name, not the unit's, so a
+    # copy decrypts for this unit unchanged.  The drop-in that loads them is copied with its
+    # paths moved, rather than regenerated, so anything an administrator added to it comes too.
+    if [ -d "$OLD_ETC/credstore.encrypted" ]; then
+        mkdir -p /etc/johomu/credstore.encrypted
+        chmod 700 /etc/johomu/credstore.encrypted
+        chown root:root /etc/johomu/credstore.encrypted
+        find "$OLD_ETC/credstore.encrypted" -maxdepth 1 -type f -name '*.cred' \
+            -exec cp -p {} /etc/johomu/credstore.encrypted/ \;
+    fi
+    OLD_DROPIN="/etc/systemd/system/$OLD_UNIT.service.d/50-credentials.conf"
+    if [ -f "$OLD_DROPIN" ]; then
+        mkdir -p /etc/systemd/system/johomu.service.d
+        sed "s#$OLD_ETC/credstore.encrypted/#/etc/johomu/credstore.encrypted/#g" "$OLD_DROPIN" \
+            > /etc/systemd/system/johomu.service.d/50-credentials.conf
+    fi
+fi
+
 # /opt/johomu (the code) deliberately stays root-owned, exactly as
 # dpkg unpacked it: the service only needs read/execute access (the venv is
 # world-readable by default), and a service user that can write its own code
@@ -133,7 +213,7 @@ chown root:root /etc/johomu/credstore.encrypted
 # plain upgrade ($1/$2 are "configure <version>" for both); config carries
 # the matching gate on the asking side, so a plain upgrade neither asks nor
 # applies anything.
-if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
+if { [ -z "$2" ] && [ "$MIGRATED" = 0 ]; } || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     . /usr/share/debconf/confmodule
 
     CLI=/usr/sbin/johomu-set-credential
@@ -700,6 +780,23 @@ if [ -d /run/systemd/system ]; then
     # removing the code under it, and left a marker saying so; that marker,
     # not the current state, is what says it was running. A dpkg-reconfigure
     # skips preinst's stop, so the current state still decides there.
+    # An install carried across from the previous name takes over the old service's state:
+    # enabled if it was enabled, and running if it was running, so an ordinary upgrade leaves
+    # the service doing what it did, under the new name.
+    if [ "$MIGRATED" = 1 ]; then
+        if [ "$OLD_WAS_ENABLED" = 1 ]; then
+            systemctl enable johomu >/dev/null 2>&1 \
+                || echo "johomu: could not enable the service, as the old one was. Run 'systemctl enable johomu'." >&2
+        fi
+        if [ "$OLD_WAS_ACTIVE" = 1 ]; then
+            if systemctl start johomu; then
+                RESTARTED=1
+            else
+                echo "johomu: the old service was running, but the new one could not be started. Check 'systemctl status johomu'." >&2
+            fi
+        fi
+    fi
+
     UPGRADE_MARKER=/run/johomu.restart-after-upgrade
     if [ -e "$UPGRADE_MARKER" ]; then
         WAS_STOPPED_FOR_UPGRADE=1
@@ -734,6 +831,28 @@ if [ "${DEBCONF_RECONFIGURE:-}" = "1" ] && [ -n "$2" ]; then
     if [ "$RESTARTED" = 1 ]; then
         echo "johomu: service restarted to apply the new configuration."
     fi
+elif [ "$MIGRATED" = 1 ]; then
+    if [ "$RESTARTED" = 1 ]; then
+        RUNNING_NOTE="The service was running under the old name, so it is now running as johomu."
+    else
+        RUNNING_NOTE="The service was not running under the old name, so it has not been started."
+    fi
+    cat <<MSG
+
+send-to-influx is now johomu.  Everything the old install had was copied, and the old
+service is stopped and disabled.  $RUNNING_NOTE
+
+  Fixed settings:      /etc/johomu/settings.yaml
+  Collector settings:  /var/lib/johomu/collectors.yaml
+  Credentials:         /etc/johomu/credstore.encrypted
+  State and controls:  /var/lib/johomu
+  Log:                 /var/log/johomu.log
+
+The originals are untouched in /etc/send-to-influx and /var/lib/send-to-influx.  Once you
+are happy, 'sudo apt purge send-to-influx' removes them.  To go back instead, see
+"Going back to send-to-influx" in /usr/share/johomu/UPGRADING.md.
+
+MSG
 else
     if [ -z "$2" ]; then
         cat <<'MSG'
