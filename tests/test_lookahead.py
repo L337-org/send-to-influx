@@ -1,4 +1,4 @@
-"""Tests for toinflux/lookahead.py: what a control expects over the steps ahead.
+"""Tests for johomu/lookahead.py: what a control expects over the steps ahead.
 
 The documents here are synthetic and stripped to what planning reads. Forecasts are handed in
 as :func:`stored_forecasts` returns them, except in ``TestStoredForecasts``, which answers the
@@ -15,11 +15,11 @@ from collections.abc import Callable
 
 import pytest
 
-from toinflux import lookahead
-from toinflux.carbonintensity import CarbonIntensity
-from toinflux.exceptions import ConfigError
-from toinflux.general import known_sources, source_class
-from toinflux.lookahead import (
+from johomu import lookahead
+from johomu.carbonintensity import CarbonIntensity
+from johomu.exceptions import ConfigError
+from johomu.general import known_sources, source_class
+from johomu.lookahead import (
     FROM_CLOCK,
     FROM_FALLBACK,
     FROM_PUBLISHED,
@@ -29,11 +29,11 @@ from toinflux.lookahead import (
     Lookahead,
     stored_forecasts,
 )
-from toinflux.octopus import Octopus
-from toinflux.openmeteo import OpenMeteo
-from toinflux import planner as planner_module
-from toinflux.planner import PlanningError
-from toinflux.staging import bracket, cap_ladder
+from johomu.octopus import Octopus
+from johomu.openmeteo import OpenMeteo
+from johomu import planner as planner_module
+from johomu.planner import PlanningError
+from johomu.staging import bracket, cap_ladder
 
 HOUR = 3600.0
 
@@ -1075,8 +1075,8 @@ class TestTheModuleStandsAlone:
         import sys
 
         script = (
-            "import sys, toinflux.lookahead\n"
-            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'toinflux.mcp'))))"
+            "import sys, johomu.lookahead\n"
+            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'johomu.mcp'))))"
         )
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
@@ -1156,7 +1156,7 @@ class TestThePlanOffersOnlyWhatTheDevicesCanDo:
 
 class TestTheReadingCheapestToHold:
     """The outlook's setpoint, which a planned cycle records: worked out by
-    :func:`~toinflux.planner.cheapest_hold` from each step's terms with every rung on the
+    :func:`~johomu.planner.cheapest_hold` from each step's terms with every rung on the
     ladder, whatever the control may run now, over the steps the devices running now are for."""
 
     def outlook(self, frozen=frozenset(), states=None, reading=6.0, **kwargs):

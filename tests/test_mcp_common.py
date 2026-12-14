@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.mcp_common (the shared MCP handler-lifecycle plumbing:
+"""Unit tests for johomu.mcp_common (the shared MCP handler-lifecycle plumbing:
 source resolution, handler construction, and best-effort session close)."""
 
 import json
@@ -8,9 +8,9 @@ import anyio
 import pytest
 from mcp.types import CallToolResult, TextContent
 
-from toinflux.exceptions import ConfigError, InternalError, SourceConnectionError, ToInfluxError, ToolParamError
-from toinflux.influx import InfluxWriteError
-from toinflux.mcp_common import close_session, configured_sources, register_tool, resolve_handler
+from johomu.exceptions import ConfigError, InternalError, SourceConnectionError, JohomuError, ToolParamError
+from johomu.influx import InfluxWriteError
+from johomu.mcp_common import close_session, configured_sources, register_tool, resolve_handler
 
 
 class TestConfiguredSources:
@@ -46,7 +46,7 @@ class TestResolveHandler:
     def test_case_insensitive_match_passes_original_name_to_factory(self):
         # The configured-source check is case-insensitive, but the original name is
         # handed to get_class (itself case-insensitive), not a lowercased one.
-        with patch("toinflux.mcp_common.get_class", return_value="HANDLER") as gc:
+        with patch("johomu.mcp_common.get_class", return_value="HANDLER") as gc:
             assert resolve_handler("Hue", {"sources": ["hue"]}, "cfg.yaml") == "HANDLER"
         gc.assert_called_once_with("Hue", "cfg.yaml", instance=None)
 
@@ -67,7 +67,7 @@ class TestResolveHandler:
         }
         handler = MagicMock()
         handler.mcp_tag_filters.side_effect = ConfigError("no Hue bridge configured at 'bogus'")
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             with pytest.raises(ToolParamError, match="not usable"):
                 resolve_handler("hue", settings, None, instance="bogus")
         handler.session.close.assert_called_once()
@@ -77,7 +77,7 @@ class TestResolveHandler:
         from unittest.mock import MagicMock
 
         handler = MagicMock()
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             assert resolve_handler("hue", {"sources": ["hue"]}, None) is handler
         handler.mcp_tag_filters.assert_not_called()
 
@@ -93,7 +93,7 @@ class TestResolveHandler:
         and write tool constructs through, so a future tool that grows an instance-shaped
         parameter inherits the refusal instead of having to remember it.
         """
-        with patch("toinflux.mcp_common.get_class") as gc:
+        with patch("johomu.mcp_common.get_class") as gc:
             with pytest.raises(ToolParamError, match="single target"):
                 resolve_handler("octopus", {"sources": ["octopus"]}, None, instance="bogus")
         # Refused before construction, so there is no session to leak.
@@ -103,12 +103,12 @@ class TestResolveHandler:
         """The guard must not block the case it exists to protect."""
         handler = MagicMock()
         handler.mcp_tag_filters.return_value = {"host": "a.example.com"}
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             assert resolve_handler("hue", {"sources": ["hue"]}, None, instance="a.example.com") is handler
 
     def test_unusable_source_wrapped_as_tool_param_error(self):
         # A ConfigError from the factory becomes a (non-retryable) ToolParamError.
-        with patch("toinflux.mcp_common.get_class", side_effect=ConfigError("boom")):
+        with patch("johomu.mcp_common.get_class", side_effect=ConfigError("boom")):
             with pytest.raises(ToolParamError, match="not usable: boom"):
                 resolve_handler("hue", {"sources": ["hue"]}, None)
 
@@ -273,7 +273,7 @@ class TestEveryDeliberateFailureIsTranslated:
 
     Parameterised over the project's exception classes rather than over a hand-written list of the
     ones that happen to be reachable today: a new one is covered by inheriting, and if someone adds
-    a project exception outside the hierarchy, `test_every_project_exception_is_a_toinflux_error`
+    a project exception outside the hierarchy, `test_every_project_exception_is_a_johomu_error`
     below fails rather than this quietly missing it.
     """
 
@@ -303,7 +303,7 @@ class TestEveryDeliberateFailureIsTranslated:
         assert not isinstance(excinfo.value, UnexpectedToolError), f"{exception.__name__} is reported as a crash"
         assert "the operator can act on this" in str(excinfo.value)
 
-    def test_every_project_exception_is_a_toinflux_error(self):
+    def test_every_project_exception_is_a_johomu_error(self):
         """The hierarchy is what the translation relies on, so a stray sibling must fail here.
 
         `CredentialCliError` is deliberately excluded: it lives in the credential CLI, is raised
@@ -314,24 +314,24 @@ class TestEveryDeliberateFailureIsTranslated:
         import pkgutil
         import importlib
 
-        import toinflux
+        import johomu
 
         outside = []
-        for module in pkgutil.iter_modules(toinflux.__path__):
+        for module in pkgutil.iter_modules(johomu.__path__):
             if module.name == "credential_cli":
                 continue
-            loaded = importlib.import_module(f"toinflux.{module.name}")
+            loaded = importlib.import_module(f"johomu.{module.name}")
             for name, obj in vars(loaded).items():
                 if (
                     inspect.isclass(obj)
                     and issubclass(obj, Exception)
-                    and obj.__module__.startswith("toinflux.")
-                    and not issubclass(obj, ToInfluxError)
+                    and obj.__module__.startswith("johomu.")
+                    and not issubclass(obj, JohomuError)
                     and obj is not InternalError
                 ):
                     outside.append(f"{obj.__module__}.{name}")
         assert not outside, (
-            f"project exceptions outside the ToInfluxError hierarchy: {sorted(set(outside))} - they "
+            f"project exceptions outside the JohomuError hierarchy: {sorted(set(outside))} - they "
             f"will reach a client as a bare crash with their message withheld"
         )
 
@@ -344,19 +344,19 @@ class TestTheControlsHistoryIsReadable:
     V1 = {"url": "http://influx", "user": "u", "password": "p"}
 
     def test_it_is_readable_once_configured(self):
-        from toinflux.mcp_common import readable_sources
+        from johomu.mcp_common import readable_sources
 
         settings = {"sources": ["hue"], "influx": self.V1, "controls": {"db": "control_db"}}
         assert readable_sources(settings) == ["hue", "controls", "controls_plan"]
         assert configured_sources(settings) == ["hue"]
 
     def test_and_not_before(self):
-        from toinflux.mcp_common import readable_sources
+        from johomu.mcp_common import readable_sources
 
         assert readable_sources({"sources": ["hue"], "influx": self.V1, "controls": {"enabled": True}}) == ["hue"]
 
     def test_resolving_it_builds_the_record_not_a_collector(self, installation):
-        from toinflux.control_record import ControlRecord
+        from johomu.control_record import ControlRecord
 
         installation.set_settings("controls", db="control_db")
         handler = resolve_handler("controls", installation.settings, installation.settings_file)
@@ -366,7 +366,7 @@ class TestTheControlsHistoryIsReadable:
             close_session(handler.session)
 
     def test_every_control_is_one_handler(self, installation):
-        from toinflux.mcp_common import resolve_handlers
+        from johomu.mcp_common import resolve_handlers
 
         installation.set_settings("controls", db="control_db")
         handlers = resolve_handlers("controls", installation.settings, installation.settings_file)
@@ -399,26 +399,26 @@ class TestForecastsAreReadable:
         return settings
 
     def test_offered_once_switched_on(self):
-        from toinflux.mcp_common import readable_sources
+        from johomu.mcp_common import readable_sources
 
         settings = self._settings()
         assert readable_sources(settings) == ["openmeteo", "carbonintensity", "hue", "openmeteo_forecast"]
         assert configured_sources(settings) == ["openmeteo", "carbonintensity", "hue"]
 
     def test_and_not_before(self):
-        from toinflux.mcp_common import readable_sources
+        from johomu.mcp_common import readable_sources
 
         assert "openmeteo_forecast" not in readable_sources(self._settings(leads=()))
 
     def test_not_for_a_source_that_is_switched_off(self):
-        from toinflux.mcp_common import readable_sources
+        from johomu.mcp_common import readable_sources
 
         settings = self._settings()
         settings["sources"] = ["hue"]
         assert readable_sources(settings) == ["hue"]
 
     def test_resolving_it_reads_the_forecast_measurement_in_the_collector_database(self, installation):
-        from toinflux.mcp_common import ForecastRecord, resolve_handlers
+        from johomu.mcp_common import ForecastRecord, resolve_handlers
 
         installation.set_settings("openmeteo", forecast_hours=[3, 24])
         handlers = resolve_handlers("openmeteo_forecast", installation.settings, installation.settings_file)
@@ -468,7 +468,7 @@ class TestForecastsAreReadable:
         )
 
     def test_published_rates_are_offered_once_switched_on(self, installation):
-        from toinflux.mcp_common import readable_sources
+        from johomu.mcp_common import readable_sources
 
         self._rates(installation)
         assert "octopus_forecast" not in readable_sources(installation.settings)
@@ -508,7 +508,7 @@ class TestSideMeasurementsAreReadable:
     NAMES = ["octopus_planned_dispatches", "octopus_planned_dispatch_revisions", "octopus_completed_dispatches"]
 
     def test_offered_once_switched_on_and_not_before(self, installation):
-        from toinflux.mcp_common import readable_sources
+        from johomu.mcp_common import readable_sources
 
         self._slots(installation)
         assert not set(self.NAMES) & set(readable_sources(installation.settings))
@@ -529,14 +529,14 @@ class TestSideMeasurementsAreReadable:
                 close_session(handler.session)
 
     def test_only_those_written_ahead_have_no_present(self):
-        from toinflux.mcp_common import handler_class
+        from johomu.mcp_common import handler_class
 
         assert handler_class("octopus_planned_dispatches").MCP_FORECAST is True
         assert handler_class("octopus_planned_dispatch_revisions").MCP_FORECAST is True
         assert handler_class("octopus_completed_dispatches").MCP_FORECAST is False
 
     def test_the_current_state_of_the_plan_is_refused_naming_what_to_do(self, installation):
-        from toinflux.mcp_read import current_state_result
+        from johomu.mcp_read import current_state_result
 
         self._slots(installation, charging_slots=True)
         with pytest.raises(

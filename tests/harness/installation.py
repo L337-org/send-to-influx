@@ -18,7 +18,7 @@ import os
 
 import yaml
 
-from toinflux.controls import CONTROL_DIR_NAME
+from johomu.controls import CONTROL_DIR_NAME
 
 #: The conservatory from the design note: two heaters on plugs, held at the greater of a
 #: target and dew point plus five, actuated as a two-rung ladder.
@@ -74,7 +74,7 @@ def record_command(log, document, commands, forced=False):
     Returns:
         TransitionLog: the same log, so a caller can chain
     """
-    from toinflux.controls import device_identity
+    from johomu.controls import device_identity
 
     declared = document.get("devices") or {}
     log.record(
@@ -215,7 +215,7 @@ class Installation:
         Raises:
             AssertionError: the document is not structurally valid
         """
-        from toinflux.controls import validate_control
+        from johomu.controls import validate_control
 
         name = name or document["name"]
         errors = validate_control(name, document)

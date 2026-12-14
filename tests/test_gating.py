@@ -28,11 +28,11 @@ from tests.harness.installation import conservatory
 # instead of naming a date, so a copy here would stop being a daylight-saving scenario
 # the year the rules move, and would do it quietly.
 from tests.test_schedule import _transitions
-from toinflux.controls import validate_control
-from toinflux.exceptions import ConfigError, SourceConnectionError
-from toinflux.gating import DeviceGuard, Gate, commands_for
-from toinflux.rules import RuleEvaluationError
-from toinflux.schedule import parse_active_period
+from johomu.controls import validate_control
+from johomu.exceptions import ConfigError, SourceConnectionError
+from johomu.gating import DeviceGuard, Gate, commands_for
+from johomu.rules import RuleEvaluationError
+from johomu.schedule import parse_active_period
 
 LONDON = ZoneInfo("Europe/London")
 NIGHT = datetime.datetime(2026, 1, 15, 2, 0, tzinfo=LONDON)
@@ -406,7 +406,7 @@ def _guard_script(record, *, handle_term=False, assert_only=False):
     return textwrap.dedent(f"""
         import json, signal, sys, time
         sys.path.insert(0, {ROOT!r})
-        from toinflux.gating import DeviceGuard
+        from johomu.gating import DeviceGuard
 
         def command(commands):
             with open({record!r}, "a", encoding="utf-8") as handle:

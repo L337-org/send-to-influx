@@ -26,13 +26,13 @@ import requests
 
 from tests.harness import faults, invariants
 from tests.harness.installation import conservatory, record_command
-from toinflux.controls import device_identity
-from toinflux.control_process import ControlProcess, command_devices, gather, heartbeat_writer, run_control
-from toinflux.controller import document_digest
-from toinflux.transitions import TransitionLog
-from toinflux.exceptions import ConfigError, SourceConnectionError, ToolParamError
-from toinflux.general import known_sources
-from toinflux.rules import RuleEvaluationError, parse_rule
+from johomu.controls import device_identity
+from johomu.control_process import ControlProcess, command_devices, gather, heartbeat_writer, run_control
+from johomu.controller import document_digest
+from johomu.transitions import TransitionLog
+from johomu.exceptions import ConfigError, SourceConnectionError, ToolParamError
+from johomu.general import known_sources
+from johomu.rules import RuleEvaluationError, parse_rule
 
 # Inside the conservatory's 23:35-05:25 window, and well outside it.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -288,7 +288,7 @@ class TestRestartingOutsideTheWindow:
         Returns:
             ControlProcess: the new process
         """
-        with unittest.mock.patch("toinflux.control_process.datetime") as clock:
+        with unittest.mock.patch("johomu.control_process.datetime") as clock:
             clock.datetime.now.return_value = moment
             clock.UTC = datetime.UTC
             return ControlProcess("conservatory", settings_file=installation.settings_file)
@@ -441,7 +441,7 @@ class TestCommandingDevices:
         what this project actually ships: a source that is writable and cannot switch a
         device.
         """
-        from toinflux.speedtest import Speedtest
+        from johomu.speedtest import Speedtest
 
         assert Speedtest.MCP_WRITABLE is True
         assert not hasattr(Speedtest, "mcp_set_device_state")
@@ -567,7 +567,8 @@ def _start_control(installation, name="conservatory", extra=()):
     child = subprocess.Popen(
         [
             sys.executable,
-            os.path.join(ROOT, "sendtoinflux.py"),
+            "-m",
+            "johomu",
             "--control",
             name,
             "--settings",
@@ -870,10 +871,10 @@ class TestANonFiniteReadingIsRefusedWhereItHasAName:
         document["inputs"] = {"inside": {"source": "hue", "field": "temperature_conservatory"}}
         document["parameters"] = {"target": 18.0}
         monkeypatch.setattr(
-            "toinflux.control_process.read_input",
+            "johomu.control_process.read_input",
             lambda *a, **k: SimpleNamespace(value=value, timestamp=0.0, age=0.0, live=False),
         )
-        monkeypatch.setattr("toinflux.control_process.input_max_age", lambda *a, **k: 900.0)
+        monkeypatch.setattr("johomu.control_process.input_max_age", lambda *a, **k: 900.0)
         return gather(document, installation.settings, None, settings_file=installation.settings_file)
 
     @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
@@ -1014,7 +1015,7 @@ class TestCommandingADeviceSetToAValue:
     def test_a_value_reaches_the_far_end_on_its_own_keyword(self, installation, monkeypatch):
         seen = []
         monkeypatch.setattr(
-            "toinflux.philipshue.Hue.mcp_set_device_state",
+            "johomu.philipshue.Hue.mcp_set_device_state",
             lambda self, device, **kwargs: seen.append((device, kwargs)),
         )
         command_devices("lamp", self._document(), {"lamp": 40}, installation.settings_file, enabled=EVERY_SOURCE)
@@ -1024,7 +1025,7 @@ class TestCommandingADeviceSetToAValue:
         """Which is what makes `unenergised` mean the same thing to both kinds of device."""
         seen = []
         monkeypatch.setattr(
-            "toinflux.philipshue.Hue.mcp_set_device_state",
+            "johomu.philipshue.Hue.mcp_set_device_state",
             lambda self, device, **kwargs: seen.append((device, kwargs)),
         )
         command_devices("lamp", self._document(), {"lamp": 0}, installation.settings_file, enabled=EVERY_SOURCE)
@@ -1033,7 +1034,7 @@ class TestCommandingADeviceSetToAValue:
     def test_a_switched_device_is_unchanged(self, installation, monkeypatch):
         seen = []
         monkeypatch.setattr(
-            "toinflux.philipshue.Hue.mcp_set_device_state",
+            "johomu.philipshue.Hue.mcp_set_device_state",
             lambda self, device, **kwargs: seen.append((device, kwargs)),
         )
         document = self._document()
@@ -1042,9 +1043,9 @@ class TestCommandingADeviceSetToAValue:
         assert seen == [("far", {"on": True})]
 
     def test_the_value_is_what_gets_recorded(self, installation, monkeypatch):
-        from toinflux.transitions import TransitionLog
+        from johomu.transitions import TransitionLog
 
-        monkeypatch.setattr("toinflux.philipshue.Hue.mcp_set_device_state", lambda self, device, **kwargs: None)
+        monkeypatch.setattr("johomu.philipshue.Hue.mcp_set_device_state", lambda self, device, **kwargs: None)
         command_devices("lamp", self._document(), {"lamp": 40}, installation.settings_file, enabled=EVERY_SOURCE)
         assert TransitionLog("lamp", installation.settings_file).states() == {"lamp": 40}
 
@@ -1066,7 +1067,7 @@ class TestAControlResumesItsLoopOnStart:
         """
         from tests.harness.bridge import bulb
         from tests.harness.installation import conservatory
-        from toinflux.controls import save_control
+        from johomu.controls import save_control
 
         installation.bridge.lights["9"] = bulb("office-lamp")
         document = conservatory(name="lamp")
@@ -1107,7 +1108,7 @@ class TestAControlResumesItsLoopOnStart:
         return seen
 
     def test_the_second_run_starts_where_the_first_left_off(self, state_directory, bridge, caplog):
-        from toinflux.control_process import ControlProcess
+        from johomu.control_process import ControlProcess
 
         name = self._store(state_directory)
         first = ControlProcess(name, settings_file=state_directory.settings_file)
@@ -1130,8 +1131,8 @@ class TestAControlResumesItsLoopOnStart:
     def test_an_edited_document_starts_afresh(self, state_directory, bridge, caplog):
         """The commonest restart there is, and the one where the memory means something else:
         an integral is in the output's units."""
-        from toinflux.control_process import ControlProcess
-        from toinflux.controls import load_control, save_control
+        from johomu.control_process import ControlProcess
+        from johomu.controls import load_control, save_control
 
         name = self._store(state_directory)
         first = ControlProcess(name, settings_file=state_directory.settings_file)
@@ -1152,7 +1153,7 @@ class TestAControlResumesItsLoopOnStart:
             second.close()
 
     def test_a_control_that_has_never_run_starts_afresh_quietly(self, state_directory, bridge, caplog):
-        from toinflux.control_process import ControlProcess
+        from johomu.control_process import ControlProcess
 
         name = self._store(state_directory)
         with caplog.at_level(logging.INFO):
@@ -1187,7 +1188,7 @@ class TestAStateLeftOverFromAnOlderDocument:
         Returns:
             dict: the stored document
         """
-        from toinflux.controls import save_control
+        from johomu.controls import save_control
 
         document = conservatory(name="lamp")
         document["acting"].pop("period", None)
@@ -1243,7 +1244,7 @@ class TestAStateLeftOverFromAnOlderDocument:
         "is it a number" but "is it on the scale this device is on now".
         """
         from tests.harness.bridge import bulb
-        from toinflux.transitions import TransitionLog
+        from johomu.transitions import TransitionLog
 
         bridge.lights["9"] = bulb("office-lamp")
         self._store_driven(state_directory, "brightness_pct", 100)
@@ -1271,7 +1272,7 @@ class TestAStateLeftOverFromAnOlderDocument:
         pinning it commands the new actuator a value it has never been given - and under
         `leave_unchanged` it would suppress that actuator's first command entirely."""
         from tests.harness.bridge import bulb
-        from toinflux.transitions import TransitionLog
+        from johomu.transitions import TransitionLog
 
         bridge.lights["9"] = bulb("office-lamp")
         self._store_driven(state_directory, "brightness_pct", 100)
@@ -1301,7 +1302,7 @@ class TestAStateLeftOverFromAnOlderDocument:
         """The other side: the minimum must still hold a device that has not changed shape, or
         this would have turned `min_transition_seconds` off for every driven device."""
         from tests.harness.bridge import bulb
-        from toinflux.transitions import TransitionLog
+        from johomu.transitions import TransitionLog
 
         bridge.lights["9"] = bulb("office-lamp")
         document = self._store_driven(state_directory, "brightness_pct", 100)
@@ -1324,8 +1325,8 @@ class TestAStateLeftOverFromAnOlderDocument:
 
     def test_a_boolean_is_not_pinned_onto_a_device_that_now_takes_a_value(self, state_directory, bridge, influx):
         from tests.harness.bridge import bulb
-        from toinflux.controls import save_control
-        from toinflux.transitions import TransitionLog
+        from johomu.controls import save_control
+        from johomu.transitions import TransitionLog
 
         bridge.lights["9"] = bulb("office-lamp")
         document = conservatory(name="lamp")
@@ -1369,7 +1370,7 @@ class TestADisabledSource:
 
     def test_a_device_on_it_is_refused_before_a_handler_is_built(self, installation, monkeypatch):
         built = []
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *args, **kwargs: built.append(args))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *args, **kwargs: built.append(args))
         with pytest.raises(ConfigError, match=r"source 'hue' is disabled: it is not in the 'sources:' list"):
             command_devices(
                 "conservatory",
@@ -1692,7 +1693,7 @@ class TestARecordThatCannotBeWritten:
         Returns:
             callable: the patched post; set its ``down`` to False to let writes through
         """
-        from toinflux import writer
+        from johomu import writer
 
         current = writer.current()
         assert current is not None
@@ -1724,7 +1725,7 @@ class TestARecordThatCannotBeWritten:
         assert logging.ERROR not in levels[1:], levels
 
     def test_the_points_arrive_once_it_recovers(self, recorded, refusing, influx):
-        from toinflux import writer
+        from johomu import writer
 
         for _ in range(2):
             recorded.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
@@ -1744,7 +1745,7 @@ class TestASlowInfluxDBDoesNotDelayTheNextCycle:
         import threading
         import time
 
-        from toinflux import writer
+        from johomu import writer
 
         threaded = writer.configure("control-conservatory", recorded.settings, state_directory.settings_file)
         release = threading.Event()
@@ -1792,7 +1793,7 @@ class TestWhatStartingSays:
     def test_a_control_names_the_file_it_started_from(self, state_directory, caplog):
         """The file is what an operator edits, and a state directory that is not the one they
         expect is otherwise invisible until they go looking."""
-        from toinflux.controls import control_path
+        from johomu.controls import control_path
 
         state_directory.write_control(conservatory())
         with caplog.at_level(logging.INFO):
@@ -1812,7 +1813,7 @@ class TestWhatStartingSays:
 
     def test_its_lines_are_kept_in_a_recent_log_of_its_own(self, state_directory, caplog):
         """Named for the control, so an MCP client can read one control's lines by process."""
-        from toinflux import logs
+        from johomu import logs
 
         state_directory.write_control(conservatory())
         with caplog.at_level(logging.INFO):
@@ -1877,8 +1878,8 @@ class TestAFallback:
                 raise outcome
             return outcome
 
-        monkeypatch.setattr("toinflux.control_process.read_input", read)
-        monkeypatch.setattr("toinflux.control_process.input_max_age", lambda *a, **k: max_age)
+        monkeypatch.setattr("johomu.control_process.read_input", read)
+        monkeypatch.setattr("johomu.control_process.input_max_age", lambda *a, **k: max_age)
         fallbacks = {}
         bindings = gather(
             document, installation.settings, None, settings_file=installation.settings_file, fallbacks=fallbacks
@@ -1930,7 +1931,7 @@ class TestAFallback:
         document = conservatory()
         document["inputs"]["outside"]["field"] = "nowhere"
         monkeypatch.setattr(
-            "toinflux.control_process.read_input",
+            "johomu.control_process.read_input",
             unittest.mock.MagicMock(side_effect=SourceConnectionError("no value available")),
         )
         with pytest.raises(SourceConnectionError):
@@ -1948,7 +1949,7 @@ def with_a_surplus(state_directory, influx, monkeypatch):
     Yields:
         ControlProcess: the control, closed afterwards
     """
-    from toinflux.philipshue import Hue
+    from johomu.philipshue import Hue
 
     def unreachable(self):
         raise SourceConnectionError("Hue bridge unreachable")
@@ -2118,7 +2119,7 @@ class TestAFieldNeverWritten:
     def test_the_cycle_fails_safe_instead_of_running_on_the_fallback(
         self, state_directory, influx, bridge, caplog, monkeypatch
     ):
-        from toinflux.philipshue import Hue
+        from johomu.philipshue import Hue
 
         def no_such_field(self):
             # What a reachable bridge answers: its readings, none of them the misspelt one.
@@ -2424,7 +2425,7 @@ class TestACycleWithAPlan:
         """Read back through the tool too, so the digest the process wrote is shown to be the one
         the tool computes from the stored document: were the two ever to differ, every report
         would read as written under another document."""
-        from toinflux.mcp_controls import _control_state_result
+        from johomu.mcp_controls import _control_state_result
 
         planning.cycle(dt=60, moment=NIGHT, sleep=_never_sleep)
         assert _control_state_result("conservatory", planning.settings_file)["plan"]["matches_document"] is True
@@ -2504,7 +2505,7 @@ class TestACycleWithAPlan:
         def unreachable(*args, **kwargs):
             raise SourceConnectionError("InfluxDB refused the connection")
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", unreachable)
         state_directory.set_settings("controls", db="control_db")
         state_directory.write_control(_planning())
         process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
@@ -2610,7 +2611,7 @@ class TestWhenNoPlanCanBeMade:
         assert "no usable model" in said[0].getMessage()
 
     def test_planning_that_does_not_finish_in_time(self, state_directory, influx, monkeypatch):
-        monkeypatch.setattr("toinflux.control_process.PLANNING_SHARE", -1.0)
+        monkeypatch.setattr("johomu.control_process.PLANNING_SHARE", -1.0)
         self._run(state_directory, _planning())
         self._assert_on_the_rule(influx)
 
@@ -2618,7 +2619,7 @@ class TestWhenNoPlanCanBeMade:
         def unreachable(*args, **kwargs):
             raise SourceConnectionError("InfluxDB refused the connection")
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", unreachable)
         self._run(state_directory, _planning())
         self._assert_on_the_rule(influx)
 
@@ -2626,15 +2627,15 @@ class TestWhenNoPlanCanBeMade:
         """A forecast the installation collects but holds nothing ahead of now for."""
         document = _planning(lower="if(outside < 0, target + 1, target)")
         document["inputs"]["outside"]["fallback"] = 5.0
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", lambda *a, **k: {"outside": (0, {3: []})})
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", lambda *a, **k: {"outside": (0, {3: []})})
         self._run(state_directory, document)
         self._assert_on_the_rule(influx)
 
     def test_a_reason_whose_numbers_move_each_cycle_is_said_once(self, state_directory, influx, monkeypatch, caplog):
         """A plan out of time names how many steps it scored and how long it took, which differ
         every cycle."""
-        import toinflux.control_process as control_process
-        from toinflux.planner import PlanningTimeout
+        import johomu.control_process as control_process
+        from johomu.planner import PlanningTimeout
 
         clock = {"now": 1000.0}
         monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
@@ -2644,7 +2645,7 @@ class TestWhenNoPlanCanBeMade:
             clock["now"] += 60 * control_process.PLANNING_SHARE + next(counts)
             raise PlanningTimeout(f"planning did not finish in time: {next(counts)} of 96 steps scored")
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", slow)
         with caplog.at_level(logging.WARNING):
             self._run(state_directory, _planning(), cycles=3)
         said = [record for record in caplog.records if "cannot plan" in record.getMessage()]
@@ -2660,35 +2661,35 @@ class TestWhenNoPlanCanBeMade:
                 f"at {next(addresses)}>)"
             )
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", unreachable)
         with caplog.at_level(logging.WARNING):
             self._run(state_directory, _planning(), cycles=3)
         assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
 
     def test_a_reason_naming_a_step_by_its_position_is_said_once(self, state_directory, influx, monkeypatch, caplog):
         """A step's position moves as the plan's start moves against the data."""
-        from toinflux.planner import PlanningError
+        from johomu.planner import PlanningError
 
         positions = iter([12, 11, 10])
 
         def unpriced(*args, **kwargs):
             raise PlanningError(f"step {next(positions)}'s price is nan, which is not a finite number")
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unpriced)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", unpriced)
         with caplog.at_level(logging.WARNING):
             self._run(state_directory, _planning(), cycles=3)
         assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 1
 
     def test_a_reason_naming_another_input_is_said_again(self, state_directory, influx, monkeypatch, caplog):
         """Digits in an input's name are part of the reason, not detail that moves."""
-        from toinflux.planner import PlanningError
+        from johomu.planner import PlanningError
 
         names = iter(["zone1", "zone2", "zone2"])
 
         def missing(*args, **kwargs):
             raise PlanningError(f"input {next(names)!r} has no stored forecast for 2026-12-01T03:00:00Z")
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", missing)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", missing)
         with caplog.at_level(logging.WARNING):
             self._run(state_directory, _planning(), cycles=3)
         assert sum("cannot plan" in record.getMessage() for record in caplog.records) == 2
@@ -2698,7 +2699,7 @@ class TestWhenNoPlanCanBeMade:
     ):
         """The reads delay the window's first command as planning does; reads that use the whole
         allowance leave no plan rather than a late one."""
-        import toinflux.control_process as control_process
+        import johomu.control_process as control_process
 
         clock = {"now": 1000.0}
         monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
@@ -2707,7 +2708,7 @@ class TestWhenNoPlanCanBeMade:
             clock["now"] += 60 * control_process.PLANNING_SHARE + 1
             return {}
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow_reads)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", slow_reads)
         self._run(state_directory, _planning())
         self._assert_on_the_rule(influx)
 
@@ -2716,7 +2717,7 @@ class TestWhenNoPlanCanBeMade:
     ):
         """Reads that take 16 of the 15 seconds a one-minute cycle allows: no plan, said at ERROR
         once while it lasts, with the reads' and the planning's seconds and what to change."""
-        import toinflux.control_process as control_process
+        import johomu.control_process as control_process
 
         clock = {"now": 1000.0}
         monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
@@ -2725,7 +2726,7 @@ class TestWhenNoPlanCanBeMade:
             clock["now"] += 60 * control_process.PLANNING_SHARE + 1
             return {}
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", slow_reads)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", slow_reads)
         with caplog.at_level(logging.WARNING):
             self._run(state_directory, _planning(), cycles=3)
         self._assert_on_the_rule(influx)
@@ -2743,7 +2744,7 @@ class TestWhenNoPlanCanBeMade:
         def unreachable(*args, **kwargs):
             raise SourceConnectionError("InfluxDB refused the connection")
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", unreachable)
         with caplog.at_level(logging.WARNING):
             self._run(state_directory, _planning())
         (said,) = [record for record in caplog.records if "cannot plan" in record.getMessage()]
@@ -2755,8 +2756,8 @@ class TestWhenNoPlanCanBeMade:
         """Reads taking three tenths of the allowance and planning half, for two cycles, and
         nothing the third: the plans run, the warning comes once with where the time went and
         the plan's size to change, and its end is said."""
-        import toinflux.control_process as control_process
-        from toinflux.lookahead import Lookahead
+        import johomu.control_process as control_process
+        from johomu.lookahead import Lookahead
 
         clock = {"now": 1000.0}
         monkeypatch.setattr(control_process.time, "monotonic", lambda: clock["now"])
@@ -2775,7 +2776,7 @@ class TestWhenNoPlanCanBeMade:
             clock["now"] += allowance * planning["share"]
             return outlook(self, *args, **kwargs)
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", reads)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", reads)
         monkeypatch.setattr(Lookahead, "outlook", slow_outlook)
         with caplog.at_level(logging.INFO):
             self._run(state_directory, _planning(), cycles=3)
@@ -2797,7 +2798,7 @@ class TestWhenNoPlanCanBeMade:
                 raise outcome
             return outcome
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", flaky)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", flaky)
         with caplog.at_level(logging.INFO):
             self._run(state_directory, _planning(), cycles=3)
         assert [_fields(point)["planned"] for point in _recorded_points(influx)] == ["false", "true", "true"]
@@ -2823,7 +2824,7 @@ class TestWhenNoPlanCanBeMade:
                 raise outcome
             return outcome
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", flaky)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", flaky)
         original = TransitionLog.note_plan
 
         def kept(log, report, now=None):
@@ -2846,7 +2847,7 @@ class TestThePlanHandsOverToThePID:
 
     def _run(self, state_directory, document, plans, monkeypatch, caplog=None):
         """Run one cycle per entry of ``plans``, planning where it is True and failing where False."""
-        import toinflux.control_process as control_process
+        import johomu.control_process as control_process
 
         real = control_process.stored_forecasts
         outcomes = iter(plans)
@@ -2856,7 +2857,7 @@ class TestThePlanHandsOverToThePID:
                 raise SourceConnectionError("InfluxDB refused the connection")
             return real(*args, **kwargs)
 
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", forecasts)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", forecasts)
         state_directory.set_settings("controls", db="control_db")
         state_directory.write_control(document)
         process = ControlProcess("conservatory", settings_file=state_directory.settings_file)
@@ -2874,7 +2875,7 @@ class TestThePlanHandsOverToThePID:
         """A plan made, whose first step is the state the devices are left in: nothing on the
         ladder to command, so the PID decides, and the log, the point and the plan's report all
         say so rather than claiming the plan drove."""
-        monkeypatch.setattr("toinflux.lookahead.Lookahead.first_level", lambda self, outlook: None)
+        monkeypatch.setattr("johomu.lookahead.Lookahead.first_level", lambda self, outlook: None)
         with caplog.at_level(logging.INFO):
             process = self._run(state_directory, _planning(), [True], monkeypatch)
         (point,) = (_fields(point) for point in _recorded_points(influx))
@@ -3094,7 +3095,7 @@ class TestTheModelSBias:
             raise SourceConnectionError("InfluxDB refused the connection")
 
         process = self._process(state_directory)
-        monkeypatch.setattr("toinflux.control_process.stored_forecasts", unreachable)
+        monkeypatch.setattr("johomu.control_process.stored_forecasts", unreachable)
         self._cycles(process, influx, [16.0, 16.0, 16.0])
         fields = [_fields(point) for point in _recorded_points(influx)]
         assert [point["planned"] for point in fields] == ["false"] * 3
@@ -3117,7 +3118,7 @@ class TestWhatTheModelExpectsNext:
         """What the filter weighs the next reading against: its own estimate, not the reading."""
         from types import SimpleNamespace
 
-        from toinflux.plant_model import PlantModel
+        from johomu.plant_model import PlantModel
 
         model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={})
         demand = (self._dwell({"heater": True}, 900.0), self._dwell({"heater": False}, 2700.0))
@@ -3130,12 +3131,12 @@ class TestWhatTheModelExpectsNext:
     def _dwell(states, seconds):
         from types import MappingProxyType
 
-        from toinflux.staging import Dwell, Stage
+        from johomu.staging import Dwell, Stage
 
         return Dwell(Stage(level=0.0, declared=0, states=MappingProxyType(states)), seconds)
 
     def test_a_driven_device_counts_at_the_value_it_was_set_to(self):
-        from toinflux.plant_model import PlantModel
+        from johomu.plant_model import PlantModel
 
         model = PlantModel(constant=0.0, self_rate=0.0, devices={"lamp": 0.1}, inputs={})
         demand = (self._dwell({"lamp": 40}, 1800.0), self._dwell({"lamp": 80}, 1800.0))
@@ -3146,7 +3147,7 @@ class TestWhatTheModelExpectsNext:
         assert seconds == 3600
 
     def test_a_switched_device_counts_at_its_share_of_the_window(self):
-        from toinflux.plant_model import PlantModel
+        from johomu.plant_model import PlantModel
 
         model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={})
         demand = (self._dwell({"heater": True}, 900.0), self._dwell({"heater": False}, 2700.0))
@@ -3156,7 +3157,7 @@ class TestWhatTheModelExpectsNext:
     def test_a_term_the_window_does_not_give_leaves_no_expectation(self):
         """An input the model reads that this cycle did not bind: no expectation, so no error
         next cycle, rather than one worked out from a missing value."""
-        from toinflux.plant_model import PlantModel
+        from johomu.plant_model import PlantModel
 
         model = PlantModel(constant=0.0, self_rate=0.0, devices={"heater": 2.0}, inputs={"outside": 0.5})
         demand = (self._dwell({"heater": True}, 3600.0),)
@@ -3200,7 +3201,7 @@ def _store_as_is(installation, name, document) -> None:
     """
     import yaml
 
-    from toinflux.controls import control_path
+    from johomu.controls import control_path
 
     with open(control_path(name, installation.settings_file), "w", encoding="utf-8") as handle:
         yaml.safe_dump(document, handle, sort_keys=False)
@@ -3251,7 +3252,7 @@ class TestADocumentInThe7_0Layout:
     def test_it_runs_a_cycle_exactly_as_the_same_control_in_the_current_layout(
         self, state_directory, bridge, influx, caplog
     ):
-        from toinflux.controls import delete_control
+        from johomu.controls import delete_control
 
         state_directory.set_settings("controls", db="control_db")
         current = self._planned()
@@ -3294,7 +3295,7 @@ class TestADocumentInThe7_0Layout:
         as `save_control` over MCP would: the fingerprint is the same, so the loop resumes."""
         import yaml
 
-        from toinflux.controls import control_path, load_control, load_stored_control, save_control
+        from johomu.controls import control_path, load_control, load_stored_control, save_control
 
         name = TestAControlResumesItsLoopOnStart._store(state_directory)
         current = load_stored_control(name, state_directory.settings_file)
@@ -3349,8 +3350,8 @@ class TestAValueForNow:
 
         from tests.test_lookahead import real_handler
         from tests.test_lookup import NOW, _stored
-        from toinflux import lookahead
-        from toinflux.openmeteo import OpenMeteo
+        from johomu import lookahead
+        from johomu.openmeteo import OpenMeteo
 
         stored = _stored()
         asked = []
@@ -3364,9 +3365,9 @@ class TestAValueForNow:
             lead = int(field.rsplit("_", 1)[1][:-1])
             return stored[lead]
 
-        monkeypatch.setattr("toinflux.control_process.source_handler", handler)
+        monkeypatch.setattr("johomu.control_process.source_handler", handler)
         monkeypatch.setattr(lookahead, "history_points", history)
-        monkeypatch.setattr("toinflux.control_process.input_max_age", lambda spec, settings: spec.get("max_age", 600))
+        monkeypatch.setattr("johomu.control_process.input_max_age", lambda spec, settings: spec.get("max_age", 600))
 
         def gathered(field, age, max_age=600, fallback=None):
             document = conservatory()
@@ -3380,7 +3381,7 @@ class TestAValueForNow:
                     return SimpleNamespace(value=16.0, timestamp=NOW, age=0.0, live=False)
                 return SimpleNamespace(value=9.5, timestamp=NOW - age, age=age, live=False)
 
-            monkeypatch.setattr("toinflux.control_process.read_input", read)
+            monkeypatch.setattr("johomu.control_process.read_input", read)
             settings = {**installation.settings, "openmeteo": self.SECTION}
             forecast, fallbacks = {}, {}
             bindings = gather(
@@ -3411,7 +3412,7 @@ class TestAValueForNow:
         assert value == 8008.0 and forecast == {}
 
     def test_with_no_forecast_covering_now_a_stale_reading_still_fails_the_cycle_saying_so(self, reading, monkeypatch):
-        from toinflux import lookahead
+        from johomu import lookahead
 
         monkeypatch.setattr(lookahead, "history_points", lambda *args, **kwargs: [])
         with pytest.raises(RuleEvaluationError, match="past the 600s .* and no stored forecast covers now"):
@@ -3419,7 +3420,7 @@ class TestAValueForNow:
 
 
 def _reporting_control():
-    from toinflux.general import RepeatingProblem
+    from johomu.general import RepeatingProblem
 
     control = ControlProcess.__new__(ControlProcess)
     control.name = "room"
@@ -3434,7 +3435,7 @@ def _report_cycle(control, fallbacks, forecast):
 
 
 def test_a_forecast_giving_way_to_the_fallback_does_not_say_the_reading_returned(state_directory, caplog):
-    from toinflux.lookup import FORECAST, Value
+    from johomu.lookup import FORECAST, Value
 
     control = _reporting_control()
     caplog.set_level(logging.DEBUG)
@@ -3450,7 +3451,7 @@ def test_a_forecast_giving_way_to_the_fallback_does_not_say_the_reading_returned
 
 
 def test_the_fallback_giving_way_to_a_forecast_does_not_say_the_reading_is_usable(state_directory, caplog):
-    from toinflux.lookup import FORECAST, Value
+    from johomu.lookup import FORECAST, Value
 
     control = _reporting_control()
     caplog.set_level(logging.DEBUG)
@@ -3466,12 +3467,12 @@ def test_the_fallback_giving_way_to_a_forecast_does_not_say_the_reading_is_usabl
 
 
 def test_a_forecast_standing_in_for_a_stale_reading_is_reported_once_and_its_end_once(state_directory, caplog):
-    from toinflux.lookup import FORECAST, Value
+    from johomu.lookup import FORECAST, Value
 
     control = ControlProcess.__new__(ControlProcess)
     control.name = "room"
     control.document = {"inputs": {"dew": {"source": "openmeteo", "field": "dew_point_2m"}}}
-    from toinflux.general import RepeatingProblem
+    from johomu.general import RepeatingProblem
 
     control._problems = RepeatingProblem()
     caplog.set_level(logging.DEBUG)

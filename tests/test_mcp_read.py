@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.mcp_read (the MCP read-query layer: query building,
+"""Unit tests for johomu.mcp_read (the MCP read-query layer: query building,
 time parsing, field discovery, result annotation, and tool registration)."""
 
 import datetime
@@ -9,10 +9,10 @@ import anyio
 import pytest
 import requests
 
-from toinflux.exceptions import SourceConnectionError, ToolParamError
-from toinflux.general import get_class
-from toinflux.philipshue import Hue
-from toinflux.mcp_read import (
+from johomu.exceptions import SourceConnectionError, ToolParamError
+from johomu.general import get_class
+from johomu.philipshue import Hue
+from johomu.mcp_read import (
     DEFAULT_RESULT_POINTS,
     MAX_RESULT_POINTS,
     ReadSchema,
@@ -40,7 +40,7 @@ from toinflux.mcp_read import (
     MAX_LOG_BYTES,
     MAX_LOG_ENTRIES,
 )
-from toinflux.influx import MeasurementKeys, QuerySeries, _influx_read_request
+from johomu.influx import MeasurementKeys, QuerySeries, _influx_read_request
 
 NOW = datetime.datetime(2026, 7, 21, 12, 0, 0, tzinfo=datetime.UTC)
 
@@ -310,7 +310,7 @@ class TestAnnotateRows:
         assert result["points"][0]["label"] is None
 
     def test_a_text_code_decodes_and_an_undocumented_one_keeps_its_value(self):
-        from toinflux.myenergi import Zappi
+        from johomu.myenergi import Zappi
 
         schema = make_schema(allowed_fields={"pst"}, field_metadata=Zappi.MCP_FIELD_METADATA)
         result = annotate_rows(schema, "pst", ["time", "pst"], [[10, "B1"], [20, "C2"], [30, "X9"]])
@@ -319,7 +319,7 @@ class TestAnnotateRows:
         assert result["codes"]["B2"] == "waiting for the car"
 
     def test_the_plug_state_number_decodes_including_below_zero(self):
-        from toinflux.myenergi import Zappi
+        from johomu.myenergi import Zappi
 
         schema = make_schema(allowed_fields={"plug_state"}, field_metadata=Zappi.MCP_FIELD_METADATA)
         result = annotate_rows(schema, "plug_state", ["time", "plug_state"], [[10, 1.0], [20, -2.0]])
@@ -635,8 +635,8 @@ class TestResolveSchema:
         handler.session = MagicMock()
         settings = {"sources": ["zappi"], "influx": {"url": "http://x", "user": "u", "password": "p"}}
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"gen", "grd"})),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"gen", "grd"})),
         ):
             _handler, schema = resolve_schema("zappi", settings, None)
         assert schema.measurement == "myenergi"
@@ -659,8 +659,8 @@ class TestResolveSchema:
         handler.settings = {"influx": {"url": "http://FRESH", "user": "u", "password": "p"}}
         stale = {"sources": ["zappi"], "influx": {"url": "http://STALE", "user": "u", "password": "p"}}
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys(set())) as discover,
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys(set())) as discover,
         ):
             resolve_schema("zappi", stale, None)
         assert discover.call_args.args[1]["url"] == "http://FRESH"
@@ -722,8 +722,8 @@ class TestListFieldsPayload:
 
     def _result(self, keys, **kwargs):
         with (
-            patch("toinflux.mcp_common.get_class", return_value=self._handler()),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=keys),
+            patch("johomu.mcp_common.get_class", return_value=self._handler()),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=keys),
         ):
             return list_fields_result("zappi", self.SETTINGS, None, **kwargs)
 
@@ -773,8 +773,8 @@ class TestListFieldsPayload:
         handler.MCP_FIELD_METADATA = {}
         handler.mcp_field_metadata.return_value = {"gen": {"unit": "W", "kind": "gauge"}}
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
         ):
             result = list_fields_result("zappi", self.SETTINGS, None)
         assert result["fields"][0] == {"field": "gen", "unit": "W", "kind": "gauge"}
@@ -783,8 +783,8 @@ class TestListFieldsPayload:
         # The point of a flag rather than a second tool: the prose arrives in the call the
         # caller was already making.
         with (
-            patch("toinflux.mcp_common.get_class", return_value=self._handler()),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})) as discover,
+            patch("johomu.mcp_common.get_class", return_value=self._handler()),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})) as discover,
         ):
             list_fields_result("zappi", self.SETTINGS, None, detail=True)
         assert discover.call_count == 1
@@ -872,7 +872,7 @@ class TestRegisterReadTools:
     def test_list_sources(self):
         server = self._server()
         register_read_tools(server, self._settings(), None)
-        with patch("toinflux.mcp_common.get_class", return_value=self._handler()):
+        with patch("johomu.mcp_common.get_class", return_value=self._handler()):
             result = anyio.run(server.call_tool, "list_sources", {})
         text = _tool_text(result)
         assert "myenergi" in text and "zappi" in text
@@ -887,9 +887,9 @@ class TestRegisterReadTools:
         handler.MCP_FIELD_METADATA = {"gen": {"unit": "W", "kind": "gauge", "description": "Solar power."}}
         handler.mcp_field_metadata.return_value = handler.MCP_FIELD_METADATA
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_common.get_class", return_value=handler),
             patch(
-                "toinflux.mcp_read.discover_measurement_keys",
+                "johomu.mcp_read.discover_measurement_keys",
                 return_value=_keys(None, tag_keys={"device"}, types={"gen": "float"}),
             ),
         ):
@@ -906,9 +906,9 @@ class TestRegisterReadTools:
         register_read_tools(server, self._settings(), None)
         payload = {"results": [{"series": [{"columns": ["time", "gen"], "values": [[100, 42]]}]}]}
         with (
-            patch("toinflux.mcp_common.get_class", return_value=self._handler()),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
-            patch("toinflux.mcp_read.run_query", return_value=[QuerySeries({}, ["time", "gen"], [[100, 42]])]),
+            patch("johomu.mcp_common.get_class", return_value=self._handler()),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
+            patch("johomu.mcp_read.run_query", return_value=[QuerySeries({}, ["time", "gen"], [[100, 42]])]),
         ):
             result = anyio.run(
                 server.call_tool,
@@ -928,9 +928,9 @@ class TestRegisterReadTools:
         register_read_tools(server, self._settings(), None)
         rows = [[i, i] for i in range(3)]
         with (
-            patch("toinflux.mcp_common.get_class", return_value=self._handler()),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
-            patch("toinflux.mcp_read.run_query", return_value=[QuerySeries({}, ["time", "gen"], rows)]),
+            patch("johomu.mcp_common.get_class", return_value=self._handler()),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
+            patch("johomu.mcp_read.run_query", return_value=[QuerySeries({}, ["time", "gen"], rows)]),
         ):
             result = anyio.run(
                 server.call_tool,
@@ -947,9 +947,9 @@ class TestRegisterReadTools:
         register_read_tools(server, self._settings(), None)
         handler = self._handler()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
-            patch("toinflux.mcp_read.run_query", return_value=[QuerySeries({}, ["time", "gen"], [[1, 2]])]),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
+            patch("johomu.mcp_read.run_query", return_value=[QuerySeries({}, ["time", "gen"], [[1, 2]])]),
         ):
             anyio.run(
                 server.call_tool,
@@ -963,8 +963,8 @@ class TestRegisterReadTools:
         register_read_tools(server, self._settings(), None)
         handler = self._handler()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", side_effect=SourceConnectionError("boom")),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", side_effect=SourceConnectionError("boom")),
         ):
             with pytest.raises(Exception, match="boom"):
                 anyio.run(
@@ -979,7 +979,7 @@ class TestRegisterReadTools:
         server = self._server()
         register_read_tools(server, self._settings(), None)
         handler = self._handler()
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             anyio.run(server.call_tool, "list_sources", {})
         handler.session.close.assert_called_once()
 
@@ -987,8 +987,8 @@ class TestRegisterReadTools:
         server = self._server()
         register_read_tools(server, self._settings(), None)
         with (
-            patch("toinflux.mcp_common.get_class", return_value=self._handler()),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
+            patch("johomu.mcp_common.get_class", return_value=self._handler()),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
         ):
             with pytest.raises(Exception) as excinfo:
                 anyio.run(
@@ -1007,7 +1007,7 @@ class TestRegisterReadTools:
         handler.get_data.return_value = {"sta": 3}
         handler.MCP_FIELD_METADATA = {"sta": {"codes": {3: "charging"}}}
         handler.mcp_field_metadata.return_value = handler.MCP_FIELD_METADATA
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             result = anyio.run(server.call_tool, "get_current_state", {"source": "zappi"})
         text = _tool_text(result)
         assert "charging" in text and "live" in text
@@ -1019,7 +1019,7 @@ class TestRegisterReadTools:
         handler.MCP_DESCRIPTION = "Zappi desc"
         handler.MCP_FIELD_METADATA = {"gen": {"unit": "W"}}
         handler.mcp_field_metadata.return_value = handler.MCP_FIELD_METADATA
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             result = anyio.run(server.call_tool, "get_documentation", {})
         text = _tool_text(result)
         assert "data reference" in text and "zappi" in text
@@ -1101,7 +1101,7 @@ class TestCurrentStateResult:
         happen to be configured."""
         handler = self._live_handler()
         settings = {"sources": ["zappi"], "zappi": {"db": "z", "interval": 300, "serial": "12345"}}
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             result = current_state_result("zappi", settings, None)
         assert result["source"] == "zappi"
         assert result["state"] == "live"
@@ -1125,10 +1125,10 @@ class TestCurrentStateResult:
         handler.settings = {"influx": {"url": "http://x", "user": "u", "password": "p"}}
         handler.session = MagicMock()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"ping", "download"})),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"ping", "download"})),
             patch(
-                "toinflux.mcp_read.run_query",
+                "johomu.mcp_read.run_query",
                 return_value=[QuerySeries({}, ["time", "download", "ping"], [[1700, None, 12.5]])],
             ),
         ):
@@ -1166,9 +1166,9 @@ class TestInstancedReadsWithARealHandler:
     }
 
     def _handler(self):
-        from toinflux.speedtest import Speedtest
+        from johomu.speedtest import Speedtest
 
-        with patch("toinflux.influx.load_settings", return_value=self.SETTINGS):
+        with patch("johomu.influx.load_settings", return_value=self.SETTINGS):
             handler = Speedtest("speedtest")
         handler.session = MagicMock()
         return handler
@@ -1183,10 +1183,10 @@ class TestInstancedReadsWithARealHandler:
             QuerySeries({"host": "beta"}, ["time", "download", "ping"], [[1701, 6.0, 40.0]]),
         ]
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"ping", "download"})),
-            patch("toinflux.mcp_read.discover_tag_values", return_value={"alpha", "beta"}),
-            patch("toinflux.mcp_read.run_query", return_value=series),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"ping", "download"})),
+            patch("johomu.mcp_read.discover_tag_values", return_value={"alpha", "beta"}),
+            patch("johomu.mcp_read.run_query", return_value=series),
         ):
             result = current_state_result("speedtest", self.SETTINGS, None)
 
@@ -1208,12 +1208,12 @@ class TestInstancedReadsWithARealHandler:
         """The guard that matters most on this path: get_data() would saturate the link."""
         handler = self._handler()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_common.get_class", return_value=handler),
             patch.object(type(handler), "get_data", side_effect=AssertionError("get_data was called")),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"ping"})),
-            patch("toinflux.mcp_read.discover_tag_values", return_value={"alpha"}),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"ping"})),
+            patch("johomu.mcp_read.discover_tag_values", return_value={"alpha"}),
             patch(
-                "toinflux.mcp_read.run_query",
+                "johomu.mcp_read.run_query",
                 return_value=[QuerySeries({"host": "alpha"}, ["time", "ping"], [[1700, 12.5]])],
             ),
         ):
@@ -1229,10 +1229,10 @@ class TestInstancedReadsWithARealHandler:
             QuerySeries({"host": "alpha"}, ["time", "ping"], [[1700, 12.5]]),
         ]
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"ping"})),
-            patch("toinflux.mcp_read.discover_tag_values", return_value={"alpha"}),
-            patch("toinflux.mcp_read.run_query", return_value=series),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"ping"})),
+            patch("johomu.mcp_read.discover_tag_values", return_value={"alpha"}),
+            patch("johomu.mcp_read.run_query", return_value=series),
         ):
             result = current_state_result("speedtest", self.SETTINGS, None)
         assert set(result["instances"]) == {"alpha"}
@@ -1242,9 +1242,9 @@ class TestInstancedReadsWithARealHandler:
         description points them here, and nothing asserted it did so."""
         handler = self._handler()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"ping", "download"})),
-            patch("toinflux.mcp_read.discover_tag_values", return_value={"beta", "alpha"}),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"ping", "download"})),
+            patch("johomu.mcp_read.discover_tag_values", return_value={"beta", "alpha"}),
         ):
             result = list_fields_result("speedtest", self.SETTINGS, None)
 
@@ -1263,19 +1263,19 @@ class TestInstancedReadsWithARealHandler:
     def test_list_fields_omits_the_axis_for_a_source_without_one(self):
         """A single-producer source keeps the historical shape, so nothing reading the payload
         has to special-case its absence."""
-        from toinflux.carbonintensity import CarbonIntensity
+        from johomu.carbonintensity import CarbonIntensity
 
         settings = {
             "influx": {"url": "http://influx.example.com:8086", "user": "u", "password": "p"},
             "carbonintensity": {"db": "cdb", "interval": 1800},
             "sources": ["carbonintensity"],
         }
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = CarbonIntensity("carbonintensity")
         handler.session = MagicMock()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"intensity"})),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"intensity"})),
         ):
             result = list_fields_result("carbonintensity", settings, None)
         assert "instance_tag" not in result
@@ -1286,7 +1286,7 @@ class TestAnnotateState:
     def test_current_state_is_annotated_from_the_hook_not_the_class_attribute(self):
         # A live current-state read gets the same units list_fields reports, which for Hue
         # means resolving them per install rather than reading an empty class table.
-        from toinflux.mcp_read import _annotate_state
+        from johomu.mcp_read import _annotate_state
 
         handler = MagicMock()
         handler.MCP_FIELD_METADATA = {}
@@ -1302,7 +1302,7 @@ class TestBuildDocumentation:
         handler.MCP_FIELD_METADATA = {"gen": {"unit": "W"}, "sta": {"codes": {1: "paused", 3: "charging"}}}
         handler.mcp_field_metadata.return_value = handler.MCP_FIELD_METADATA
         handler.session = MagicMock()
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             doc = build_documentation({"sources": ["zappi"]}, None)
         assert "# send-to-influx data reference" in doc
         assert "## zappi" in doc
@@ -1322,7 +1322,7 @@ class TestBuildDocumentation:
         }
         handler.mcp_field_metadata.return_value = handler.MCP_FIELD_METADATA
         handler.session = MagicMock()
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             doc = build_documentation({"sources": ["zappi"]}, None)
         # The description is its own sentence rather than another semicolon-separated bit,
         # because several of them contain a semicolon themselves.
@@ -1339,7 +1339,7 @@ class TestBuildDocumentation:
         handler.MCP_FIELD_METADATA = {"declared": {"unit": "W", "kind": "gauge"}}
         handler.mcp_field_metadata.return_value = {"per_install": {"unit": "°C", "kind": "gauge"}}
         handler.session = MagicMock()
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             doc = build_documentation({"sources": ["hue"]}, None)
         handler.mcp_field_metadata.assert_not_called()
         assert "`declared`" in doc
@@ -1355,7 +1355,7 @@ class TestBuildDocumentation:
         handler.MCP_FIELD_METADATA = {"consumption_kwh": {"unit": "kWh", "kind": "interval"}}
         handler.mcp_field_metadata.return_value = handler.MCP_FIELD_METADATA
         handler.session = MagicMock()
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             doc = build_documentation({"sources": ["octopus"]}, None)
         bullet = next(line for line in doc.splitlines() if line.startswith("- `consumption_kwh`"))
         assert "interval total" in bullet
@@ -1373,34 +1373,34 @@ class TestBuildDocumentation:
         handler.MCP_FIELD_METADATA = {"stateValue": {"codes": {1: "locked"}}}
         handler.mcp_field_metadata.return_value = handler.MCP_FIELD_METADATA
         handler.session = MagicMock()
-        with patch("toinflux.mcp_common.get_class", return_value=handler):
+        with patch("johomu.mcp_common.get_class", return_value=handler):
             doc = build_documentation({"sources": ["nuki"]}, None)
         assert "state (discrete code or label)" in doc
 
 
 class TestSourceMcpMetadata:
     def test_speedtest_and_octopus_are_not_live(self):
-        from toinflux.octopus import Octopus
-        from toinflux.speedtest import Speedtest
+        from johomu.octopus import Octopus
+        from johomu.speedtest import Speedtest
 
         assert Speedtest.MCP_LIVE_STATE is False
         assert Octopus.MCP_LIVE_STATE is False
 
     def test_device_sources_are_live_by_default(self):
-        from toinflux.nuki import Nuki
-        from toinflux.philipshue import Hue
+        from johomu.nuki import Nuki
+        from johomu.philipshue import Hue
 
         assert Hue.MCP_LIVE_STATE is True
         assert Nuki.MCP_LIVE_STATE is True
 
     def test_every_source_has_a_description(self):
-        from toinflux.carbonintensity import CarbonIntensity
-        from toinflux.myenergi import Eddi, Harvi, Zappi
-        from toinflux.nuki import Nuki
-        from toinflux.octopus import Octopus
-        from toinflux.openmeteo import OpenMeteo
-        from toinflux.philipshue import Hue
-        from toinflux.speedtest import Speedtest
+        from johomu.carbonintensity import CarbonIntensity
+        from johomu.myenergi import Eddi, Harvi, Zappi
+        from johomu.nuki import Nuki
+        from johomu.octopus import Octopus
+        from johomu.openmeteo import OpenMeteo
+        from johomu.philipshue import Hue
+        from johomu.speedtest import Speedtest
 
         for cls in (Hue, Nuki, Octopus, OpenMeteo, CarbonIntensity, Speedtest, Zappi, Eddi, Harvi):
             assert cls.MCP_DESCRIPTION, f"{cls.__name__} has no MCP_DESCRIPTION"
@@ -1433,7 +1433,7 @@ class TestMultiBridgeReads:
             ("down.example.com", self._handler("down.example.com", {"Kitchen": 40})),
             ("up.example.com", self._handler("up.example.com", {"Kitchen": 80})),
         ]
-        with patch("toinflux.mcp_read.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_read.resolve_handlers", return_value=handlers):
             result = current_state_result("hue", self._settings(), None)
         assert set(result["instances"]) == {"down.example.com", "up.example.com"}
         assert result["instances"]["down.example.com"]["fields"]["Kitchen"]["value"] == 40
@@ -1444,7 +1444,7 @@ class TestMultiBridgeReads:
         """Keyed whenever the source is instanced, even with one bridge, so nothing reading
         the payload depends on how many are configured."""
         handlers = [("only.example.com", self._handler("only.example.com", {"Lamp": 1}))]
-        with patch("toinflux.mcp_read.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_read.resolve_handlers", return_value=handlers):
             result = current_state_result("hue", self._settings(), None)
         assert list(result["instances"]) == ["only.example.com"]
 
@@ -1477,7 +1477,7 @@ class TestMultiBridgeReads:
             "influx": {"url": "http://x", "user": "u", "password": "p"},
             "openmeteo": {"db": "weather_db"},
         }
-        with patch("toinflux.mcp_read.resolve_handlers", return_value=[(None, handler)]):
+        with patch("johomu.mcp_read.resolve_handlers", return_value=[(None, handler)]):
             result = current_state_result("openmeteo", settings, None)
         assert result["source"] == "openmeteo"
         assert result["fields"]["temperature_2m"]["value"] == 18.5
@@ -1490,7 +1490,7 @@ class TestMultiBridgeReads:
             ("down.example.com", self._handler("down.example.com", {"Kitchen": 40})),
             ("up.example.com", self._handler("up.example.com", fail="bridge unreachable")),
         ]
-        with patch("toinflux.mcp_read.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_read.resolve_handlers", return_value=handlers):
             result = current_state_result("hue", self._settings(), None)
         assert result["instances"]["down.example.com"]["fields"]["Kitchen"]["value"] == 40
         assert result["instances"]["up.example.com"]["error"] == "bridge unreachable"
@@ -1502,7 +1502,7 @@ class TestMultiBridgeReads:
             ("down.example.com", self._handler("down.example.com", fail="down")),
             ("up.example.com", self._handler("up.example.com", fail="also down")),
         ]
-        with patch("toinflux.mcp_read.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_read.resolve_handlers", return_value=handlers):
             with pytest.raises(SourceConnectionError) as excinfo:
                 current_state_result("hue", self._settings(), None)
         message = str(excinfo.value)
@@ -1519,13 +1519,13 @@ class TestMultiBridgeReads:
             "influx": {"url": "http://x", "user": "u", "password": "p"},
             "hue": {"db": "h", "interval": 300, "host": "a.example.com", "user": "tok"},
         }
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Hue("hue")
         handler.session = MagicMock()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"Kitchen"})),
-            patch("toinflux.mcp_read.discover_tag_values", return_value={"a.example.com"}),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"Kitchen"})),
+            patch("johomu.mcp_read.discover_tag_values", return_value={"a.example.com"}),
         ):
             _, schema = resolve_schema("hue", settings, None)
         assert schema.instance_tag == "host"
@@ -1549,14 +1549,14 @@ class TestMultiBridgeReads:
                 "user2": "tok2",
             },
         }
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Hue("hue")
         handler.session = MagicMock()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"Kitchen"})),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"Kitchen"})),
             patch(
-                "toinflux.mcp_read.discover_tag_values",
+                "johomu.mcp_read.discover_tag_values",
                 return_value={"configured-and-recording.example.com", "decommissioned.example.com"},
             ),
         ):
@@ -1603,7 +1603,7 @@ class TestMultiBridgeReads:
         Kept after `bridge` was removed, because the concern outlives the parameter name -
         ``instance`` is now the argument that must not be blamed for a bad source.
         """
-        from toinflux.mcp_read import _query_history_result
+        from johomu.mcp_read import _query_history_result
 
         with pytest.raises(ToolParamError) as excinfo:
             _query_history_result(
@@ -1738,10 +1738,10 @@ class TestPerInstanceHistoryShape:
         return handler
 
     def _run(self, series, instance=None, limit=DEFAULT_RESULT_POINTS):
-        from toinflux.mcp_read import _run_query_history
+        from johomu.mcp_read import _run_query_history
 
         schema = TestInstanceAxis._schema()
-        with patch("toinflux.mcp_read.run_query", return_value=series):
+        with patch("johomu.mcp_read.run_query", return_value=series):
             return _run_query_history(
                 self._handler(), schema, "ping", "-1h", "now", "raw", None, limit, instance=instance
             )
@@ -1831,16 +1831,16 @@ class TestSharedMeasurementInstances:
     }
 
     def _schema(self, source="zappi"):
-        with patch("toinflux.influx.load_settings", return_value=self.SETTINGS):
+        with patch("johomu.influx.load_settings", return_value=self.SETTINGS):
             handler = get_class(source, None)
         handler.session = MagicMock()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"frq"})),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"frq"})),
             # Every device in the measurement, whichever type wrote it - which is exactly
             # what SHOW TAG VALUES returns and why it cannot be trusted here.
             patch(
-                "toinflux.mcp_read.discover_tag_values",
+                "johomu.mcp_read.discover_tag_values",
                 return_value={"zappi", "Driveway", "Hot Water", "gone-device"},
             ) as discover,
         ):
@@ -1868,7 +1868,7 @@ class TestSharedMeasurementInstances:
     def test_a_grouped_query_reports_only_this_sources_devices(self):
         """The measurement holds every type's devices, so an unfiltered grouped query would
         answer a zappi question with the eddi's readings."""
-        from toinflux.mcp_read import _run_query_history
+        from johomu.mcp_read import _run_query_history
 
         schema, _ = self._schema("zappi")
         handler = MagicMock()
@@ -1879,7 +1879,7 @@ class TestSharedMeasurementInstances:
             QuerySeries({"device": "Hot Water"}, ["time", "frq"], [[1, 48.0]]),
             QuerySeries({"device": "gone-device"}, ["time", "frq"], [[1, 47.0]]),
         ]
-        with patch("toinflux.mcp_read.run_query", return_value=series):
+        with patch("johomu.mcp_read.run_query", return_value=series):
             result = _run_query_history(handler, schema, "frq", "-1h", "now", "raw", None, 100)
         assert set(result["instances"]) == {"zappi", "Driveway"}
 
@@ -1888,7 +1888,7 @@ class TestSharedMeasurementInstances:
         non-empty, so a source that owns nothing in the measurement skipped filtering
         entirely and reported *every* producer - answering a zappi question with the eddi and
         harvi devices. Empty means nothing is ours, so nothing is the honest answer."""
-        from toinflux.mcp_read import _run_query_history
+        from johomu.mcp_read import _run_query_history
 
         schema = ReadSchema(
             source="zappi",
@@ -1904,7 +1904,7 @@ class TestSharedMeasurementInstances:
             QuerySeries({"device": "Hot Water"}, ["time", "frq"], [[1, 48.0]]),
             QuerySeries({"device": "harvi"}, ["time", "frq"], [[1, 47.0]]),
         ]
-        with patch("toinflux.mcp_read.run_query", return_value=series):
+        with patch("johomu.mcp_read.run_query", return_value=series):
             result = _run_query_history(handler, schema, "frq", "-1h", "now", "raw", None, 100)
         assert result["instances"] == {}
 
@@ -1916,13 +1916,13 @@ class TestSharedMeasurementInstances:
             "influx": {"url": "http://x", "user": "u", "password": "p"},
             "speedtest": {"db": "s", "interval": 600},
         }
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = get_class("speedtest", None)
         handler.session = MagicMock()
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"ping"})),
-            patch("toinflux.mcp_read.discover_tag_values", return_value={"pi4", "nas"}) as discover,
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"ping"})),
+            patch("johomu.mcp_read.discover_tag_values", return_value={"pi4", "nas"}) as discover,
         ):
             _, schema = resolve_schema("speedtest", settings, None)
         discover.assert_called_once()
@@ -1997,16 +1997,16 @@ class TestDataRangeResult:
 
     @staticmethod
     def _handler(settings):
-        from toinflux.speedtest import Speedtest
+        from johomu.speedtest import Speedtest
 
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Speedtest("speedtest")
         handler.session = MagicMock()
         return handler
 
     def _run(self, settings, responses):
         """Drive data_range_result with a canned response per GET, in order."""
-        from toinflux.mcp_read import data_range_result
+        from johomu.mcp_read import data_range_result
 
         handler = self._handler(settings)
         calls = []
@@ -2024,7 +2024,7 @@ class TestDataRangeResult:
         session = handler.session
         assert isinstance(session, MagicMock)
         session.get.side_effect = fake_get
-        with patch("toinflux.mcp_read.resolve_handler", return_value=handler):
+        with patch("johomu.mcp_read.resolve_handler", return_value=handler):
             return data_range_result("speedtest", settings, None), calls
 
     @staticmethod
@@ -2253,13 +2253,13 @@ class TestDataRangeResult:
     def test_range_failure_is_not_swallowed(self):
         """The range is the tool's primary answer, so unlike retention its failure is a
         transport error the caller sees - not a null quietly reported as 'no data'."""
-        from toinflux.mcp_read import data_range_result
+        from johomu.mcp_read import data_range_result
 
         handler = self._handler(self.V1)
         session = handler.session
         assert isinstance(session, MagicMock)
         session.get.side_effect = requests.exceptions.ConnectionError("influx down")
-        with patch("toinflux.mcp_read.resolve_handler", return_value=handler):
+        with patch("johomu.mcp_read.resolve_handler", return_value=handler):
             with pytest.raises(SourceConnectionError):
                 data_range_result("speedtest", self.V1, None)
 
@@ -2324,7 +2324,7 @@ class TestDataRangeResult:
         "could not read that" the caller is written for. Applies to every row access in the
         module, not just this one, which is why they all go through _cell or _at.
         """
-        from toinflux.mcp_read import _cell, data_range_result
+        from johomu.mcp_read import _cell, data_range_result
 
         assert _cell([], {"time": 0}, "time") is None
         assert _cell([1], {"time": 5}, "time") is None
@@ -2345,7 +2345,7 @@ class TestDataRangeResult:
         session = handler.session
         assert isinstance(session, MagicMock)
         session.get.side_effect = fake_get
-        with patch("toinflux.mcp_read.resolve_handler", return_value=handler):
+        with patch("johomu.mcp_read.resolve_handler", return_value=handler):
             result = data_range_result("speedtest", self.V1, None)
         assert result["earliest"] is None and result["latest"] is None
         assert result["span_seconds"] is None
@@ -2376,13 +2376,13 @@ class TestDataRangeResult:
         This feeds `duration_seconds`, which is reported as fact to the caller, so guessing
         from a prefix would be worse than admitting the value is unreadable.
         """
-        from toinflux.mcp_read import _influx_duration_seconds
+        from johomu.mcp_read import _influx_duration_seconds
 
         assert _influx_duration_seconds(duration) == expected
 
     def test_the_oldest_point_query_orders_ascending(self):
         """The whole mechanism: ORDER BY time ASC is what makes it the *oldest* point."""
-        from toinflux.mcp_read import build_edge_time_query, build_latest_query
+        from johomu.mcp_read import build_edge_time_query, build_latest_query
 
         earliest = build_edge_time_query("hue", {}, "ASC")
         assert earliest.endswith("ORDER BY time ASC LIMIT 1")
@@ -2410,7 +2410,7 @@ class TestDataRangeResult:
         limit for a read that has no need of the width. `build_latest_query` still enumerates,
         because it reads values and must exclude tag columns.
         """
-        from toinflux.mcp_read import build_edge_time_query, build_latest_query
+        from johomu.mcp_read import build_edge_time_query, build_latest_query
 
         wide = {f"Front_Door_{i}_stateValue" for i in range(120)}
         edge = build_edge_time_query("nuki", {}, "ASC")
@@ -2423,7 +2423,7 @@ class TestDataRangeResult:
     def test_the_edge_time_query_still_applies_tag_filters(self):
         """Selecting * must not lose the static tag scoping - the myenergi trio share one
         measurement and are told apart by a device tag."""
-        from toinflux.mcp_read import build_edge_time_query
+        from johomu.mcp_read import build_edge_time_query
 
         query = build_edge_time_query("myenergi", {"device": "zappi"}, "ASC")
         assert "\"device\" = 'zappi'" in query
@@ -2435,8 +2435,8 @@ def test_resolve_schema_closes_the_session_when_schema_building_fails():
     It used to sit on the `return` line outside the try that closes the session, so this path leaked
     one connection pool per call - and it is the path a misconfigured source retries.
     """
-    from toinflux.exceptions import ConfigError
-    from toinflux.mcp_read import resolve_schema
+    from johomu.exceptions import ConfigError
+    from johomu.mcp_read import resolve_schema
 
     handler = MagicMock()
     handler.source = "zappi"
@@ -2449,8 +2449,8 @@ def test_resolve_schema_closes_the_session_when_schema_building_fails():
 
     settings = {"sources": ["zappi"], "influx": {"url": "http://x", "user": "u", "password": "p"}}
     with (
-        patch("toinflux.mcp_common.get_class", return_value=handler),
-        patch("toinflux.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
+        patch("johomu.mcp_common.get_class", return_value=handler),
+        patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys({"gen"})),
     ):
         with pytest.raises(ConfigError):
             resolve_schema("zappi", settings, None)
@@ -2634,7 +2634,7 @@ class TestReadLogs:
         assert entry["cut"] is True
 
     def test_an_unreadable_file_is_reported_beside_the_rest(self, state, monkeypatch):
-        from toinflux import logs
+        from johomu import logs
 
         self._write(state, "main.log", ["2026-12-02T09:00:00.000Z INFO a"])
         monkeypatch.setattr(

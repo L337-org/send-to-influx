@@ -375,6 +375,22 @@ echo "=== scenario: fresh seeded install ==="
 seed_answers_nuki
 dpkg -i "$DEB" >/dev/null 2>&1 || dpkg -i "$DEB"
 /opt/send-to-influx/venv/bin/send-to-influx --version >/dev/null || fail "--version smoke test failed"
+# Each entry point is installed under its johomu name and its earlier name, and the command
+# line reports the package's version under both.
+# A dev build spells its suffix differently on each side (8.0.0~dev... for dpkg, 8.0.0.dev... for
+# Python), so the release both start with is what is compared.
+deb_version=$(dpkg-query -W -f='${Version}' send-to-influx)
+release=${deb_version%%~*}
+for command in johomu send-to-influx; do
+    reported=$(/opt/send-to-influx/venv/bin/$command --version) || fail "$command --version failed"
+    case "${reported##* }" in
+        "$release" | "$release".dev*) ;;
+        *) fail "$command --version reported '$reported', the package is $deb_version" ;;
+    esac
+done
+for command in johomu-set-credential send-to-influx-set-credential; do
+    [ -x "/opt/send-to-influx/venv/bin/$command" ] || fail "$command is not installed in the venv"
+done
 cp /usr/share/send-to-influx/example_settings.yaml /tmp/ci-settings.yaml
 # The shipped example ships nothing enabled (a bare `sources:` key with every entry
 # commented out, so it parses as null) by design, so --check-config must report that
@@ -433,7 +449,7 @@ command -v migrate-nuki-device-tag.py >/dev/null 2>&1 \
 # python3, not a bare one: the script needs `requests`, and this package bundles its
 # dependencies rather than depending on python3-requests, so a bare python3 would fail with
 # ModuleNotFoundError on any machine that does not happen to have it. --help also proves the
-# script loads with no toinflux import and no settings.yaml present, which is what lets it run
+# script loads with no johomu import and no settings.yaml present, which is what lets it run
 # against a database this host does not collect for.
 /opt/send-to-influx/venv/bin/python3 /usr/share/send-to-influx/migrate-nuki-device-tag.py --help \
     >/dev/null 2>&1 || fail "the Nuki migration script does not run under the packaged venv python"

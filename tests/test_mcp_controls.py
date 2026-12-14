@@ -21,11 +21,11 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 
 from tests.harness.installation import conservatory, record_command
-from toinflux.controls import CONTROL_EXAMPLES, load_control
-from toinflux.transitions import TransitionLog, transition_path
-from toinflux.exceptions import ConfigError
-from toinflux.exceptions import ToolParamError
-from toinflux.mcp_controls import (
+from johomu.controls import CONTROL_EXAMPLES, load_control
+from johomu.transitions import TransitionLog, transition_path
+from johomu.exceptions import ConfigError
+from johomu.exceptions import ToolParamError
+from johomu.mcp_controls import (
     _control_devices_result,
     _fit_model_result,
     _control_schema_result,
@@ -37,7 +37,7 @@ from toinflux.mcp_controls import (
     _set_enabled_result,
     register_control_tools,
 )
-from toinflux.supervision import ControlStatus
+from johomu.supervision import ControlStatus
 
 
 class _Supervising:
@@ -301,13 +301,13 @@ class TestTheControlSchema:
     SETTINGS = {"sources": ["hue", "openmeteo", "speedtest"], "controls": {"enabled": True}}
 
     def test_every_permitted_key_is_described(self):
-        from toinflux.controls import CONTROL_KEYS
+        from johomu.controls import CONTROL_KEYS
 
         schema = _control_schema_result(self.SETTINGS)
         assert set(schema["document"]["keys"]) == set(CONTROL_KEYS)
 
     def test_it_names_which_keys_are_required(self):
-        from toinflux.controls import REQUIRED_CONTROL_KEYS
+        from johomu.controls import REQUIRED_CONTROL_KEYS
 
         schema = _control_schema_result(self.SETTINGS)
         assert set(schema["document"]["required_keys"]) == set(REQUIRED_CONTROL_KEYS)
@@ -316,7 +316,7 @@ class TestTheControlSchema:
         """Not a second list written out beside the parser. A rule the parser accepts and
         the documentation has never heard of is the cheaper half of that failure; the
         expensive half is a model told about a function that does not exist."""
-        from toinflux.rules import FUNCTION_ARITY, KEYWORDS, MAX_NESTING_DEPTH, MAX_RULE_LENGTH, OPERATORS
+        from johomu.rules import FUNCTION_ARITY, KEYWORDS, MAX_NESTING_DEPTH, MAX_RULE_LENGTH, OPERATORS
 
         rules = _control_schema_result(self.SETTINGS)["rules"]
         assert set(rules["functions"]) == set(FUNCTION_ARITY)
@@ -326,7 +326,7 @@ class TestTheControlSchema:
         assert rules["max_nesting_depth"] == MAX_NESTING_DEPTH
 
     def test_it_describes_every_rule_slot_the_runtime_parses(self):
-        from toinflux.controls import CONTROL_RULE_SLOTS
+        from johomu.controls import CONTROL_RULE_SLOTS
 
         slots = _control_schema_result(self.SETTINGS)["rules"]["slots"]
         assert [slot["where"] for slot in slots] == [where for _path, where, _optional, _r in CONTROL_RULE_SLOTS]
@@ -336,7 +336,7 @@ class TestTheControlSchema:
     def test_it_says_how_to_choose_a_starting_output(self):
         """The value is read off the control's own history, so a client composing one needs
         telling where, and that is not in the shape of the document."""
-        from toinflux.controls import STARTING_OUTPUT_NOTES
+        from johomu.controls import STARTING_OUTPUT_NOTES
 
         notes = _control_schema_result(self.SETTINGS)["starting_output"]
         assert notes == STARTING_OUTPUT_NOTES
@@ -354,7 +354,7 @@ class TestTheControlSchema:
         with no way to choose between them is how a model averages across them instead of
         picking one.
         """
-        from toinflux.controls import validate_control
+        from johomu.controls import validate_control
 
         examples = _control_schema_result(self.SETTINGS)["examples"]
         assert len(examples) >= 3, f"expected a scenario set, got {sorted(examples)}"
@@ -385,7 +385,7 @@ class TestTheControlSchema:
     def test_the_clock_is_offered_on_every_installation_with_its_fields(self):
         """Built in, so offered even where nothing is collected, and kept out of the list of
         what this installation stores."""
-        from toinflux.controls import CLOCK_FIELDS
+        from johomu.controls import CLOCK_FIELDS
 
         sources = _control_schema_result({"controls": {"enabled": True}})["sources"]
         assert sources["built_in_inputs"] == {"clock": CLOCK_FIELDS}
@@ -402,7 +402,7 @@ class TestTheControlSchema:
         assert schema["sources"]["readable_as_inputs"] == ["hue"]
 
     def test_the_safe_states_are_the_ones_the_code_accepts(self):
-        from toinflux.controls import BUILT_IN_SAFE_STATES
+        from johomu.controls import BUILT_IN_SAFE_STATES
 
         assert _control_schema_result(self.SETTINGS)["safe_states"] == list(BUILT_IN_SAFE_STATES)
 
@@ -980,7 +980,7 @@ class TestTheEnabledDefaultAgreesWithTheGate:
 
     def test_the_gate_agrees(self, state_directory):
         """The assertion above is only worth anything against what actually runs it."""
-        from toinflux.gating import Gate
+        from johomu.gating import Gate
 
         document = conservatory()
         del document["enabled"]
@@ -1005,7 +1005,7 @@ class TestTheWriteToolsDoNotInterleave:
     def test_the_store_happens_under_the_write_lock(self, state_directory, monkeypatch):
         """Asserted at the moment of writing rather than by racing two threads and hoping:
         a timing test that passes is not evidence the window is closed."""
-        import toinflux.mcp_controls as module
+        import johomu.mcp_controls as module
 
         held = []
         real = module.store_control
@@ -1028,7 +1028,7 @@ class TestTheWriteToolsDoNotInterleave:
     def test_setting_enabled_holds_it_across_the_read_and_the_write(self, state_directory):
         """The whole read-modify-write, not just the store - a lock around the write alone
         leaves exactly the window this exists to close."""
-        import toinflux.mcp_controls as module
+        import johomu.mcp_controls as module
 
         state_directory.write_control(conservatory(enabled=False))
         held = []
@@ -1138,8 +1138,8 @@ class TestReportingWhatAControlHasWorkedOut:
             str: the control's name
         """
         from tests.harness.bridge import bulb
-        from toinflux.control_process import ControlProcess
-        from toinflux.controls import save_control
+        from johomu.control_process import ControlProcess
+        from johomu.controls import save_control
 
         installation.bridge.lights["9"] = bulb("office-lamp")
         document = conservatory(name="lamp")
@@ -1176,7 +1176,7 @@ class TestReportingWhatAControlHasWorkedOut:
         assert result["loop"]["age_seconds"] is not None
 
     def test_it_says_whether_the_memory_still_matches_the_document(self, state_directory, bridge):
-        from toinflux.controls import load_control, save_control
+        from johomu.controls import load_control, save_control
 
         name = self._ran(state_directory)
         assert _control_state_result(name, state_directory.settings_file)["loop"]["matches_document"] is True
@@ -1190,7 +1190,7 @@ class TestReportingWhatAControlHasWorkedOut:
         assert (loop["started_from"], loop["starting_integral"]) == ("zero", 0.0)
 
     def test_a_start_it_did_not_write_is_not_passed_on(self, state_directory, bridge):
-        from toinflux.transitions import TransitionLog
+        from johomu.transitions import TransitionLog
 
         name = self._ran(state_directory)
         log = TransitionLog(name, state_directory.settings_file)
@@ -1229,7 +1229,7 @@ class TestReportingWhatAControlHasWorkedOut:
         name = self._ran(state_directory, minimum=3600)
         result = _control_state_result(name, state_directory.settings_file)
         assert result["held_by_minimum"] == [], "a forced move is exempt in both directions"
-        from toinflux.transitions import TransitionLog
+        from johomu.transitions import TransitionLog
 
         log = TransitionLog(name, state_directory.settings_file)
         # Through the harness helper, which builds the identity from the document exactly as
@@ -1242,7 +1242,7 @@ class TestReportingWhatAControlHasWorkedOut:
         the device by now, so the next cycle will move it whatever its timer says. Reporting
         it as held would describe a restraint that is not going to happen."""
         name = self._ran(state_directory, minimum=3600)
-        from toinflux.transitions import TransitionLog
+        from johomu.transitions import TransitionLog
 
         log = TransitionLog(name, state_directory.settings_file)
         record_command(
@@ -1258,7 +1258,7 @@ class TestReportingWhatAControlHasWorkedOut:
         """A driven device's 40 is forty percent or forty kelvin depending on this, and a
         client reading the state has no other way to tell."""
         name = self._ran(state_directory, minimum=3600)
-        from toinflux.transitions import TransitionLog
+        from johomu.transitions import TransitionLog
 
         record_command(
             TransitionLog(name, state_directory.settings_file),
@@ -1276,7 +1276,7 @@ class TestReportingWhatAControlHasWorkedOut:
         seeing the server fall over."""
         import yaml
 
-        from toinflux.controls import control_path
+        from johomu.controls import control_path
 
         document = conservatory(name="broken")
         document["devices"] = ["heater1", "heater2"]
@@ -1307,7 +1307,7 @@ class TestReportingWhatAControlHasWorkedOut:
         age for a moment the loader would have refused - 0.0 for a nan, the epoch's second for
         a bool. It uses `is_moment` now, which is also the only thing that survives an integer
         too large to convert."""
-        from toinflux.mcp_controls import _age
+        from johomu.mcp_controls import _age
 
         assert _age(at, 1_000_000.0) is None
 
@@ -1345,7 +1345,7 @@ class TestReportingWhatAControlHasWorkedOut:
 
     def test_what_the_planner_last_reported_is_passed_on(self, state_directory):
         """The reason a plan is not being made otherwise reaches only the service log."""
-        from toinflux.controller import document_digest
+        from johomu.controller import document_digest
 
         document = self._planning(state_directory)
         log = TransitionLog("conservatory", state_directory.settings_file)
@@ -1372,7 +1372,7 @@ class TestReportingWhatAControlHasWorkedOut:
 
     def test_the_bias_is_reported_and_judged_as_the_control_would_resume_it(self, state_directory):
         """Otherwise seen only on the recorded cycles, so a control recording nowhere hid it."""
-        from toinflux.controller import bias_fingerprint
+        from johomu.controller import bias_fingerprint
 
         document = self._planning(state_directory)
         log = TransitionLog("conservatory", state_directory.settings_file)
@@ -1423,7 +1423,7 @@ class TestReportingWhatAControlHasWorkedOut:
         )
 
     def test_a_long_reason_is_cut_short(self, state_directory):
-        from toinflux.mcp_controls import _MAX_PLAN_REASON
+        from johomu.mcp_controls import _MAX_PLAN_REASON
 
         self._planning(state_directory)
         log = TransitionLog("conservatory", state_directory.settings_file)
@@ -1465,8 +1465,8 @@ class TestSummarisingAControlsDevices:
         Yields:
             dict: ``totals`` and ``held`` series lists, and ``queries`` as they were run
         """
-        from toinflux import influx
-        from toinflux.influx import QuerySeries
+        from johomu import influx
+        from johomu.influx import QuerySeries
 
         state_directory.set_settings("controls", db="controls")
         canned = {"totals": [], "held": [], "queries": []}
@@ -1557,7 +1557,7 @@ class TestFittingAControlsModel:
         Yields:
             list: the arguments of each call to the fit
         """
-        from toinflux import plant_model
+        from johomu import plant_model
 
         state_directory.set_settings("controls", db="controls")
         state_directory.write_control(conservatory())
@@ -1663,7 +1663,7 @@ def _on_disk(installation, name="conservatory"):
     Returns:
         dict: the parsed file
     """
-    from toinflux.controls import control_path
+    from johomu.controls import control_path
 
     with open(control_path(name, installation.settings_file), encoding="utf-8") as handle:
         return yaml.safe_load(handle)
@@ -1684,7 +1684,7 @@ class TestADocumentInThe70Layout:
     )
 
     def test_saving_one_stores_it_in_the_current_layout(self, state_directory):
-        from toinflux.controls import upgrade_layout
+        from johomu.controls import upgrade_layout
 
         sent = _in_the_7_0_layout()
         expected, _moves = upgrade_layout(copy.deepcopy(sent))
@@ -1713,7 +1713,7 @@ class TestADocumentInThe70Layout:
         assert "input" not in stored["pid"]
 
     def test_saving_one_lists_each_key_it_moved(self, state_directory):
-        from toinflux.controls import upgrade_layout
+        from johomu.controls import upgrade_layout
 
         sent = _in_the_7_0_layout()
         _expected, moves = upgrade_layout(copy.deepcopy(sent))
@@ -1735,7 +1735,7 @@ class TestADocumentInThe70Layout:
         )
 
     def test_get_control_returns_it_as_stored_and_says_so(self, state_directory):
-        from toinflux.controls import save_control as store, upgrade_layout
+        from johomu.controls import save_control as store, upgrade_layout
 
         sent = _in_the_7_0_layout()
         store("conservatory", sent, state_directory.settings_file)
@@ -1747,7 +1747,7 @@ class TestADocumentInThe70Layout:
 
     def test_saving_back_what_get_control_returned_converts_it(self, state_directory):
         """The whole migration over MCP: read, and save back unchanged."""
-        from toinflux.controls import save_control as store, upgrade_layout
+        from johomu.controls import save_control as store, upgrade_layout
 
         sent = _in_the_7_0_layout()
         store("conservatory", sent, state_directory.settings_file)
@@ -1760,7 +1760,7 @@ class TestADocumentInThe70Layout:
         assert "warnings" not in _get_control_result("conservatory", stored.settings_file)
 
     def test_enabling_one_stores_it_converted_and_says_so(self, state_directory):
-        from toinflux.controls import save_control as store, upgrade_layout
+        from johomu.controls import save_control as store, upgrade_layout
 
         sent = _in_the_7_0_layout(enabled=False)
         store("conservatory", sent, state_directory.settings_file)

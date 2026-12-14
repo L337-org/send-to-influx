@@ -1,7 +1,7 @@
 """Tests for the value of a field at a moment.
 
 The stored forecasts are built the way the collector stores them, through
-:func:`toinflux.influx.forecast_slots`, from collections every half hour: each value says which
+:func:`johomu.influx.forecast_slots`, from collections every half hour: each value says which
 lead wrote it and for which slot, so a test can tell which one the lookup took.
 """
 
@@ -11,8 +11,8 @@ __license__ = "MIT"
 
 import pytest
 
-from toinflux.influx import forecast_slots
-from toinflux.lookup import FORECAST, MISSING, PUBLISHED_LEAD, READING, Value, value_at
+from johomu.influx import forecast_slots
+from johomu.lookup import FORECAST, MISSING, PUBLISHED_LEAD, READING, Value, value_at
 
 HOUR = 3600.0
 SLOT = 1800.0

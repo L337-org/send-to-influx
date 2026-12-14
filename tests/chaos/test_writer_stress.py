@@ -22,8 +22,8 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from toinflux import writer as writer_module
-from toinflux.writer import InfluxWriter
+from johomu import writer as writer_module
+from johomu.writer import InfluxWriter
 
 pytestmark = pytest.mark.chaos
 

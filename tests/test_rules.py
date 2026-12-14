@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.rules (the control rule language).
+"""Unit tests for johomu.rules (the control rule language).
 
 Two things are being asserted here, and they pull in different directions. The language
 has to be expressive enough for a real control rule, and small enough that there is
@@ -10,8 +10,8 @@ a fixed table. The second half is why so many of these tests assert that somethi
 import math
 import sys
 import pytest
-from toinflux.exceptions import ConfigError
-from toinflux.rules import (
+from johomu.exceptions import ConfigError
+from johomu.rules import (
     FUNCTION_ARITY,
     _arity_phrase,
     MAX_NESTING_DEPTH,
@@ -84,7 +84,7 @@ class TestArithmetic:
 
     def test_an_evaluation_failure_is_not_a_config_error(self):
         # The distinction decides what a caller does: refuse to start, or fail safe and
-        # carry on. Asserted directly because both inherit ToInfluxError.
+        # carry on. Asserted directly because both inherit JohomuError.
         with pytest.raises(RuleEvaluationError) as exc:
             evaluate("total / divisor", total=1, divisor=0)
         assert not isinstance(exc.value, ConfigError)

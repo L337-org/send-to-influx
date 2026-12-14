@@ -4,11 +4,11 @@
 # Runtime: entry point, settings and validation
 
 Deep detail behind the entry-point and settings summaries in [../AGENTS.md](../AGENTS.md).
-Read this before changing `sendtoinflux.py` or `toinflux/general.py`.
+Read this before changing `johomu/cli.py` or `johomu/general.py`.
 
-## Entry point (`sendtoinflux.py`)
+## Entry point (`johomu/cli.py`)
 
-**Expand source names into work units through `expand_sources()`** (`toinflux/general.py`) and
+**Expand source names into work units through `expand_sources()`** (`johomu/general.py`) and
 key everything off the unit, never the source name. A unit is `(source, instance)`, the same
 shape as `DataHandler.worker_key`. Most sources expand to one `(name, None)`; a source in
 `INSTANCED_SOURCES` (only `hue`) expands to one unit per configured bridge, so each bridge gets
@@ -74,7 +74,7 @@ Flags:
   output depends on the operator's bridge count. Exits 2 if any bridge failed.
 - `--print`: parsed data to stdout instead of InfluxDB.
 - `--settings <path>`: a settings file elsewhere than `settings.yaml` in the project root, e.g.
-  `/etc/send-to-influx/settings.yaml`. Threaded through `toinflux.get_class()`/`load_settings()`.
+  `/etc/send-to-influx/settings.yaml`. Threaded through `johomu.get_class()`/`load_settings()`.
 - `--version`: prints `__version__` and exits, parsed before settings load so it works with
   no `settings.yaml` present.
 - `--check-config`: validates via `load_settings()`, through `_check_config_and_exit()` (split
@@ -94,7 +94,7 @@ After each cycle `maybe_send_heartbeat()` writes a `collector_status,source=<nam
 
 ## Factory / settings
 
-`toinflux/general.py` holds:
+`johomu/general.py` holds:
 
 - `load_settings(settings_file=None)` - raises `ConfigError` on missing or invalid YAML;
   defaults to `settings.yaml` in the project root.
@@ -167,11 +167,11 @@ then died with `AttributeError: 'MyEnergi' object has no attribute 'get_data'` e
 is absent now, like `DataHandler`, and `known_sources()` needs no filter.
 `measurement_for()`/`shares_measurement()` iterate `known_sources()` and are unaffected.
 
-## Running an external command (`toinflux/process.py`)
+## Running an external command (`johomu/process.py`)
 
 `run_command()` is the only place this project starts a process. Read this before adding a call
 site: `tests/test_repo_hygiene.py::test_only_the_process_helper_starts_a_process` fails a module
-under `toinflux/` that imports `subprocess`.
+under `johomu/` that imports `subprocess`.
 
 What it guarantees, and why the caller does not get to choose:
 
@@ -242,7 +242,7 @@ and a supervisor launching control processes on a loop would do both.
 Once the child has exited, draining continues for `_DRAIN_GRACE_SECONDS` and stops; whatever
 still holds that pipe is not going to close it. Output produced before that point is returned.
 
-## Logging (`toinflux/general.py`)
+## Logging (`johomu/general.py`)
 
 Format every record through `IndentedFormatter`, which indents each line after the first. Do not
 replace it with `logging.Formatter`.
@@ -267,7 +267,7 @@ last line is the message at column zero.
   the URL at WARNING, past the cap. Guarded by
   `tests/test_general.py::TestNoCredentialReachesALogLine`.
 
-### Each process's recent log (`toinflux/logs.py`)
+### Each process's recent log (`johomu/logs.py`)
 
 Each long-running process also writes its lines to `<state directory>/logs/<process>.log`, so the
 MCP `read_logs` tool can read them back. `<process>` is `main` for the service and
@@ -277,7 +277,7 @@ MCP `read_logs` tool can read them back. `<process>` is `main` for the service a
   reading the journal would need `systemd-journal` membership, which grants every unit's log. A
   file per process in the state directory needs no new access at all.
 - **Only this project's own records**, through `OwnRecordsOnly`: the root logger and anything
-  under `toinflux`. A library logs what it was handed, and at DEBUG urllib3 logs each request's
+  under `johomu`. A library logs what it was handed, and at DEBUG urllib3 logs each request's
   path, which for Hue carries the application key. Our own messages pass through `Hue._redact()`;
   a library's never do, and this file reaches an MCP client. Guarded by
   `tests/test_logs.py::TestOnlyOurOwnRecords`.
@@ -304,14 +304,14 @@ MCP `read_logs` tool can read them back. `<process>` is `main` for the service a
 - **Accepted limitation:** a control deleted leaves its log files, as it leaves its spool, and they
   stay listed under `processes` until removed by hand.
 
-## Control configuration (`toinflux/controls.py`)
+## Control configuration (`johomu/controls.py`)
 
 A control is a closed loop holding something at a target by actuating a device: one YAML
 document per control, under the installation's **state directory** rather than `/etc`. They are
 written by the running service and by an MCP client on its behalf, and `/etc/send-to-influx` is
 root-owned while the service runs as `send-to-influx`.
 
-`resolve_state_dir()` (`toinflux/general.py`) is the single answer to where runtime state lives:
+`resolve_state_dir()` (`johomu/general.py`) is the single answer to where runtime state lives:
 systemd's `$STATE_DIRECTORY` when there is one, otherwise beside the settings file. The MCP
 layer's `resolve_state_path()` is built on it, so the OAuth state file and the control store
 cannot disagree about the location. It lives in `general.py` so a control process can ask
@@ -401,7 +401,7 @@ running control. The control's InfluxDB settings do not: `ControlProcess` reads 
 once at start and queries through that copy, so a changed `influx` block needs the control
 restarted.
 
-## The controls' PID history (`toinflux/control_record.py`)
+## The controls' PID history (`johomu/control_record.py`)
 
 Each control writes one point per cycle to the `control` measurement, tagged `control=<name>`,
 where `controls.db` is set. CONTROLS.md has the fields and what they mean;
@@ -480,12 +480,12 @@ this is how it is wired and what must not change.
   `prediction_error`, from the plan fields
   `ControlProcess._plan()` returns; the setpoint the plan set is `setpoint`.
 
-## The plant model (`toinflux/plant_model.py`)
+## The plant model (`johomu/plant_model.py`)
 
 A first-order linear model of how a control's reading responds to its devices and inputs,
 `PlantModel`, and its fit from the control's own history. CONTROLS.md, "Fitting a model of the
 plant", has the formula and what each value means; the MCP tool is `fit_control_model` in
-`toinflux/mcp_controls.py`. This is what must not change and why.
+`johomu/mcp_controls.py`. This is what must not change and why.
 
 - **One model for the fit and for a planner.** `PlantModel.rate()`, `step()`, `parameters()`,
   `from_parameters()` and `document_section()` are the whole contract. A document holds the model
@@ -558,7 +558,7 @@ plant", has the formula and what each value means; the MCP tool is `fit_control_
 - **Every series read is bounded** at `MAX_HISTORY_POINTS`, asking for one more and refusing
   where it arrives, because an InfluxDB read here has no size cap of its own.
 
-## The planner (`toinflux/planner.py`)
+## The planner (`johomu/planner.py`)
 
 Plans which rung each future step runs, from a `PlantModel`, the reading now, and the steps
 ahead: each `Step` carries its inputs, its limits, the price of power over it and the `Option`s
@@ -652,7 +652,7 @@ tested on a synthetic plant in `tests/test_planner.py`. This is what must not ch
 - **Nothing from the MCP layer is imported**, so a control process can plan without the SDK:
   `tests/test_planner.py::TestTheModuleStandsAlone`.
 
-## The value at a moment (`toinflux/lookup.py`)
+## The value at a moment (`johomu/lookup.py`)
 
 `value_at()` is the one decision, for a live cycle, a plan step and the replay script alike, of
 what a field holds at a moment: a reading where the moment is not after now and the reading is
@@ -672,7 +672,7 @@ data, because a cycle needs one point and a plan a night of forecasts in one que
   and `_forecast_for_now()`); `difference` inputs are excluded, since a forecast is not a
   change. `_report_forecasts()` reports the start and end once each through `RepeatingProblem`.
 
-## The steps ahead (`toinflux/lookahead.py`)
+## The steps ahead (`johomu/lookahead.py`)
 
 Builds the `Step` list `make_plan()` plans over from a control document, this cycle's bindings
 and the stored forecasts, and records where each future value came from. `ControlProcess` builds
@@ -747,7 +747,7 @@ parses only the plan's own rule slots, which
   `MAX_FORECAST_POINTS` and refused past it rather than truncated.
 - **Nothing from the MCP layer is imported:** `tests/test_lookahead.py::TestTheModuleStandsAlone`.
 
-## A control's plan in its cycle (`toinflux/control_process.py`)
+## A control's plan in its cycle (`johomu/control_process.py`)
 
 Where a control has a `plan`, `ControlProcess._plan()` runs in `_spend_window()` after the inputs
 are gathered, and on every cycle it is made the plan decides the level the devices are commanded
@@ -900,7 +900,7 @@ to. This is what must not change and why.
   the planner's own step times, step counts and reach (`_PLAN_MOVING`). Named one by one, because
   any other number - a status code, a digit in an input's name - may be the reason itself.
 
-## The control rule language (`toinflux/rules.py`)
+## The control rule language (`johomu/rules.py`)
 
 A control's setpoint, cap and gate are expressions - hold the conservatory at the greater of the
 user's target or dew point plus five, cap the heaters when grid carbon is high, run only while

@@ -1,4 +1,4 @@
-"""Tests for toinflux/planner.py: planning a control's output ahead.
+"""Tests for johomu/planner.py: planning a control's output ahead.
 
 Every plant here is synthetic, and of a different kind, because the planner must assume
 nothing about which way a device pushes or which side of the reading a limit is on: a heater
@@ -16,9 +16,9 @@ from collections.abc import Callable, Iterable
 
 import pytest
 
-from toinflux import planner
-from toinflux.plant_model import PlantModel
-from toinflux.planner import (
+from johomu import planner
+from johomu.plant_model import PlantModel
+from johomu.planner import (
     Commitment,
     Option,
     PlanningError,
@@ -1007,8 +1007,8 @@ class TestTheModuleStandsAlone:
         import subprocess
 
         script = (
-            "import sys, toinflux.planner\n"
-            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'toinflux.mcp'))))"
+            "import sys, johomu.planner\n"
+            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'johomu.mcp'))))"
         )
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr

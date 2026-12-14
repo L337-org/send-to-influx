@@ -24,11 +24,11 @@ import random
 
 import pytest
 
-import toinflux.control_process as control_process
+import johomu.control_process as control_process
 from tests.harness.bridge import plug
-from toinflux.control_process import ControlProcess
-from toinflux.plant_model import PlantModel
-from toinflux.transitions import TransitionLog, forget_control
+from johomu.control_process import ControlProcess
+from johomu.plant_model import PlantModel
+from johomu.transitions import TransitionLog, forget_control
 
 #: 23:30 London on a winter night, which is 23:30 UTC in December.
 NIGHT = datetime.datetime(2026, 12, 2, 23, 30, tzinfo=datetime.UTC)

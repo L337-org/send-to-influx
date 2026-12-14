@@ -16,11 +16,11 @@ import pytest
 import requests
 
 from tests.harness.installation import Installation
-from toinflux.general import enabled_sources, load_settings
-from toinflux.lookahead import Lookahead, stored_forecasts
-from toinflux.octopus import Octopus
-from toinflux.openmeteo import OpenMeteo
-from toinflux.planner import Plan
+from johomu.general import enabled_sources, load_settings
+from johomu.lookahead import Lookahead, stored_forecasts
+from johomu.octopus import Octopus
+from johomu.openmeteo import OpenMeteo
+from johomu.planner import Plan
 
 pytestmark = pytest.mark.integration
 

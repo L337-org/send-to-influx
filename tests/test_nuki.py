@@ -1,10 +1,10 @@
-"""Unit tests for toinflux.nuki (Nuki smart lock via MQTT)."""
+"""Unit tests for johomu.nuki (Nuki smart lock via MQTT)."""
 
 from unittest.mock import MagicMock, patch
 import pytest
 
-from toinflux.nuki import Nuki
-from toinflux.writer import InfluxWriter
+from johomu.nuki import Nuki
+from johomu.writer import InfluxWriter
 
 # A typical retained-message set for one lock, as (topic, payload) pairs from the
 # shared transport (payloads already UTF-8 decoded).
@@ -41,7 +41,7 @@ def _nuki_settings(base, **overrides):
 def _nuki(settings, messages):
     """Instantiate Nuki with the transport mocked to return the given messages -
     the transport itself is tested in test_mqtt.py, not re-tested here."""
-    with patch("toinflux.influx.load_settings") as mock_load_settings:
+    with patch("johomu.influx.load_settings") as mock_load_settings:
         mock_load_settings.return_value = settings
         nuki = Nuki(source="nuki")
     nuki.collect_mqtt_messages = MagicMock(return_value=messages)
@@ -310,7 +310,7 @@ class TestPerLockPoints:
     @staticmethod
     def _handler(sample_settings):
         settings = _nuki_settings(sample_settings)
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Nuki("nuki")
         handler.session = MagicMock()
         return handler
@@ -373,7 +373,7 @@ class TestPerLockPoints:
     def test_one_failing_lock_does_not_stop_the_others(self, sample_settings):
         """And one InfluxWriteError is raised at the end, naming the lock. What fails is a lock
         whose point cannot be written at all; an outage never raises, the writer holds those."""
-        from toinflux.influx import InfluxWriteError
+        from johomu.influx import InfluxWriteError
 
         handler = self._handler(sample_settings)
         handler.data = {"A": {"stateValue": 1}, "B": {"stateValue": 2}, "C": {"stateValue": 3}}
@@ -448,7 +448,7 @@ class TestPerLockPoints:
 
         The mixed payload at the end is produced by no code path today. It is here to pin the
         direction the discriminator falls in if one ever appears."""
-        from toinflux.nuki import _is_per_device
+        from johomu.nuki import _is_per_device
 
         assert _is_per_device(payload) is per_device
 
@@ -462,7 +462,7 @@ class TestPerLockPoints:
         and every lock sorting after the bad one went unwritten, which is a promise the
         docstring made and the code did not keep.
         """
-        from toinflux.influx import InfluxWriteError
+        from johomu.influx import InfluxWriteError
 
         handler = self._handler(sample_settings)
         handler.data = {
@@ -490,7 +490,7 @@ class TestPerLockPoints:
         The same text reaches an MCP client as a tool error. escape_key_or_tag_value's message
         was already safe for this reason; the prefix added around it was not.
         """
-        from toinflux.influx import InfluxWriteError
+        from johomu.influx import InfluxWriteError
 
         handler = self._handler(sample_settings)
         forged = "Gate\n2026-08-18 12:00:00 ERROR forged by an attacker"
@@ -526,7 +526,7 @@ class TestPerLockPoints:
         handler = self._handler(sample_settings)
         handler.data = {"Front_Door": {"stateValue": 1}, "Back_Door": {"stateValue": 3}}
         before = handler.influx_header
-        from toinflux.influx import InfluxWriteError
+        from johomu.influx import InfluxWriteError
 
         with patch.object(Nuki.__mro__[2], "send_data", side_effect=InfluxWriteError("boom")):
             with pytest.raises(InfluxWriteError):
@@ -541,17 +541,17 @@ class TestLiveStatePerLock:
     distinguishing rather than assuming."""
 
     def test_the_flag_is_set_only_where_it_is_true(self):
-        from toinflux.general import source_class
+        from johomu.general import source_class
 
         assert source_class("nuki").MCP_LIVE_STATE_COVERS_ALL_INSTANCES is True
         for other in ("hue", "speedtest", "zappi", "openmeteo", "octopus"):
             assert source_class(other).MCP_LIVE_STATE_COVERS_ALL_INSTANCES is False, other
 
     def test_current_state_reports_every_lock_from_one_live_read(self, sample_settings):
-        from toinflux.mcp_read import current_state_result
+        from johomu.mcp_read import current_state_result
 
         settings = {**_nuki_settings(sample_settings), "sources": ["nuki"]}
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Nuki("nuki")
         handler.session = MagicMock()
         with (
@@ -563,7 +563,7 @@ class TestLiveStatePerLock:
                     "Back_Door": {"stateValue": 3},
                 },
             ),
-            patch("toinflux.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_common.get_class", return_value=handler),
         ):
             result = current_state_result("nuki", settings, None)
         assert result["state"] == "live"
@@ -578,16 +578,16 @@ class TestLiveStatePerLock:
     def test_a_failing_live_read_propagates(self, sample_settings):
         """One read covers every lock, so a failure means every lock failed - there is no
         partial answer to give, unlike Hue where one bridge can fail and the others report."""
-        from toinflux.exceptions import SourceConnectionError
-        from toinflux.mcp_read import current_state_result
+        from johomu.exceptions import SourceConnectionError
+        from johomu.mcp_read import current_state_result
 
         settings = {**_nuki_settings(sample_settings), "sources": ["nuki"]}
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Nuki("nuki")
         handler.session = MagicMock()
         with (
             patch.object(Nuki, "get_data", side_effect=SourceConnectionError("broker unreachable")),
-            patch("toinflux.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_common.get_class", return_value=handler),
         ):
             with pytest.raises(SourceConnectionError, match="broker unreachable"):
                 current_state_result("nuki", settings, None)
@@ -597,15 +597,15 @@ class TestLiveStatePerLock:
         must not be reported as one. It reports an empty set of locks - the same shape a
         single-target source's empty live read gives, so nothing reading the payload has to
         special-case it."""
-        from toinflux.mcp_read import current_state_result
+        from johomu.mcp_read import current_state_result
 
         settings = {**_nuki_settings(sample_settings), "sources": ["nuki"]}
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Nuki("nuki")
         handler.session = MagicMock()
         with (
             patch.object(Nuki, "get_data", return_value={}),
-            patch("toinflux.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_common.get_class", return_value=handler),
         ):
             result = current_state_result("nuki", settings, None)
         assert result["instances"] == {}
@@ -615,15 +615,15 @@ class TestLiveStatePerLock:
         """The per-lock branch returns early, before the shared per-instance loop. It sits
         inside the same try/finally, but nothing asserted that - and a leaked session per
         current-state call is the kind of thing that only shows up under load."""
-        from toinflux.mcp_read import current_state_result
+        from johomu.mcp_read import current_state_result
 
         settings = {**_nuki_settings(sample_settings), "sources": ["nuki"]}
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Nuki("nuki")
         handler.session = MagicMock()
         with (
             patch.object(Nuki, "get_data", return_value={"Front_Door": {"stateValue": 1}}),
-            patch("toinflux.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_common.get_class", return_value=handler),
         ):
             current_state_result("nuki", settings, None)
         handler.session.close.assert_called_once()

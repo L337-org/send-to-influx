@@ -4,14 +4,14 @@
 # Packaging, credentials and the debconf install flow
 
 Deep detail behind the packaging summary in [../AGENTS.md](../AGENTS.md). Read this before
-changing anything under `packaging/`, `toinflux/credentials.py` or
-`toinflux/credential_cli.py`, or before adding a settings section or a credential.
+changing anything under `packaging/`, `johomu/credentials.py` or
+`johomu/credential_cli.py`, or before adding a settings section or a credential.
 
 ## Packaging (`packaging/`)
 
-- `pyproject.toml` is the single source of truth for the package version (`[project].version`) and dependency ranges (`[project].dependencies`, and the `dev` group in `[dependency-groups]`). Bump the version there, not in `sendtoinflux.py`.
+- `pyproject.toml` is the single source of truth for the package version (`[project].version`) and dependency ranges (`[project].dependencies`, and the `dev` group in `[dependency-groups]`). Bump the version there, not in `johomu/cli.py`.
 - `uv.lock` pins what those ranges resolved to, and CI and the `.deb` build install from it with `--locked`, so a lock that disagrees with `pyproject.toml` fails rather than being silently re-resolved. **The lock records the project's own version too**, so a version bump needs `uv lock` as much as a dependency change does; commit both files together. `scripts/dev-build-deb.sh` rewrites the version in both for its `~dev` stamp.
-- `sendtoinflux.py`'s `__version__` is read from installed package metadata (`importlib.metadata.version("send-to-influx")`), falling back to `"0.0.0-dev"` when run from a source checkout without the package installed. `uv sync` installs the package itself editable, so dev/test environments see the real version.
+- `johomu/cli.py`'s `__version__` is read from installed package metadata (`importlib.metadata.version("johomu")`, the `[project].name` in `pyproject.toml`), falling back to `"0.0.0-dev"` when run from a source checkout without the package installed. `uv sync` installs the package itself editable, so dev/test environments see the real version.
 - `packaging/deb/build-deb.sh` builds a `.deb` that bundles the app + dependencies into a venv under `/opt/send-to-influx`, with a systemd unit (`packaging/send-to-influx.service` - kept at the top level of `packaging/` since it's format-agnostic; a future `.rpm` would ship the identical unit file) and maintainer scripts (`packaging/deb/preinst`/`postinst`/`prerm`/`postrm`). `/etc/send-to-influx/settings.yaml` is deliberately *not* a dpkg conffile: `postinst` and `send-to-influx-set-credential` write debconf answers/sentinels into it, and dpkg's conffile machinery treats any maintainer-script write as a local modification (Debian Policy 10.7.3 forbids the combination) - guaranteeing a "modified (by you or by a script)" prompt on every upgrade that ships a changed example, with a one-keypress path to replacing a configured file with the pristine example. Instead the example ships at `/usr/share/send-to-influx/example_settings.yaml` and `postinst` copies it into place only if `/etc/send-to-influx/settings.yaml` doesn't exist (the Policy 10.7.3 "configuration files handled by maintainer scripts" pattern; `postrm` removes it on purge, as that pattern requires) - so upgrades never touch the live file at all. The Nuki device-tag migration and `UPGRADING.md`
 ship into that same directory, so an apt install can run the 5.2->5.3 data migration without
 cloning the repo - deliberately not a `pyproject.toml` entry point and asserted *off* `$PATH` by
@@ -86,7 +86,7 @@ decrypted only into a restricted tmpfs for the service's lifetime), unlike the r
 mechanism above. This is opt-in: the plain-YAML path is unaffected and remains equally first-class for
 the source-checkout/screen-session path, where `systemd-creds` doesn't apply at all.
 
-- `toinflux/credentials.py`: `CREDENTIAL_FIELDS` is the single source of truth mapping a systemd-creds
+- `johomu/credentials.py`: `CREDENTIAL_FIELDS` is the single source of truth mapping a systemd-creds
   credential name (e.g. `influx-token`) to the `(top-level key, field)` it overlays in the parsed
   settings dict (e.g. `("influx", "token")`) - 8 credentials across `influx` (`token`, `user`,
   `password`), `hue` (`user`), `mqtt` (`password`), `mcp` (`password`), `myenergi` (`apikey`),
@@ -99,7 +99,7 @@ the source-checkout/screen-session path, where `systemd-creds` doesn't apply at 
   `LoadCredentialEncrypted=` directives are active) into the settings dict - a no-op when that env var
   is unset, which is what keeps the source-checkout path and any not-yet-migrated packaged install
   byte-for-byte unaffected.
-- `toinflux/general.py`'s `load_settings()` calls, in order, right after `yaml.safe_load()` and before
+- `johomu/general.py`'s `load_settings()` calls, in order, right after `yaml.safe_load()` and before
   any other logic touches the parsed dict: `_enforce_settings_file_permissions()` (against an explicit
   `copy.deepcopy()` snapshot of the raw, pre-substitution dict - not dependent on being called before
   `apply_credential_substitution()`, which mutates its input in place), `apply_credential_substitution()`,
@@ -141,7 +141,7 @@ the source-checkout/screen-session path, where `systemd-creds` doesn't apply at 
   token, which in this comment-dense file is past the blank line *and* the following section's leading comment,
   so inserting there would put the field under the wrong section. Values are written double-quoted like every
   other value this tool writes - unquoted would parse for a hostname and then break on one containing `#`.
-- `toinflux/credential_cli.py` (`send-to-influx-set-credential`, a second `pyproject.toml` entry point):
+- `johomu/credential_cli.py` (`send-to-influx-set-credential`, a second `pyproject.toml` entry point):
   `<name>` encrypts a secret (read from stdin if piped, else an interactive masked prompt) via
   `systemd-creds encrypt`, writes it to `/etc/send-to-influx/credstore.encrypted/<name>.cred`,
   regenerates a systemd drop-in (`/etc/systemd/system/send-to-influx.service.d/50-credentials.conf`,
@@ -279,7 +279,7 @@ from `postinst`, once package files are unpacked and everything's been answered.
   attempted first (best-effort database/bucket creation, logged-not-raised on failure). `example_settings.yaml`
   ships a bare `sources:` key with every entry commented out (nothing enabled by default - see the entry-point
   section above), which parses as null, not an empty sequence. `_enable_source()`/`_load_sources_sequence()` in
-  `toinflux/credential_cli.py` handle that as their own case - along with the less common but equally valid
+  `johomu/credential_cli.py` handle that as their own case - along with the less common but equally valid
   explicit `sources: []` - since neither has an existing item to anchor a block-style append after: the first
   `--enable-source` call rewrites that one line into `sources:` plus a single indented item (the commented-out
   placeholder lines survive untouched below it, same as any other pre-existing comment), rather than refusing

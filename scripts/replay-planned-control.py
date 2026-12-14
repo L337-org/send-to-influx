@@ -16,7 +16,7 @@ what it shows is what the running control would have decided from the same numbe
 The control document is a JSON file: ``get_control``'s answer, or the document by itself, in
 either layout: one stored before 7.1 is read as the control reads it.
 
-Inputs are read as the control reads them, through ``toinflux.lookup.value_at``, from the
+Inputs are read as the control reads them, through ``johomu.lookup.value_at``, from the
 readings and stored forecasts ``fetch --document`` saves beside the records: each cycle sees
 only the forecasts that existed at its own time. ``--input name=value`` holds an input at a
 value instead, and is the only source for one whose data was not saved. An input with no value
@@ -58,7 +58,7 @@ How this differs from the running control, so a result is read for what it is:
     leaves them unchanged.
 
 ``fetch`` takes where to read from the installation's settings file, ``--settings``, by default
-``settings.yaml`` in the project root as ``sendtoinflux.py`` does: InfluxDB's URL, the database the
+``settings.yaml`` in the project root as ``johomu/cli.py`` does: InfluxDB's URL, the database the
 control records go to (the ``controls`` section) and each source's database, read as the service
 reads them. ``--url``, ``--database`` and ``--source-database`` override the file, and are needed
 only for what it does not say. The InfluxDB user and password are taken from the file where they
@@ -96,26 +96,26 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
 
-from toinflux.control_process import PREDICTION_TOLERANCE  # noqa: E402
-from toinflux.control_record import RECORD_SOURCE, record_destination  # noqa: E402
-from toinflux.controls import (  # noqa: E402
+from johomu.control_process import PREDICTION_TOLERANCE  # noqa: E402
+from johomu.control_record import RECORD_SOURCE, record_destination  # noqa: E402
+from johomu.controls import (  # noqa: E402
     is_clock_input,
     parameter_devices,
     rule_constants,
     section,
     upgrade_layout,
 )
-from toinflux.exceptions import ConfigError  # noqa: E402
-from toinflux.general import source_class  # noqa: E402
-from toinflux.credentials import PLACEHOLDER_VALUES, SENTINEL_PREFIX  # noqa: E402
-from toinflux.influx import FORECAST_FIELD_RE, _quote_identifier, _quote_string_literal, resolve_db  # noqa: E402
-from toinflux.lookahead import Lookahead  # noqa: E402
-from toinflux.lookup import value_at  # noqa: E402
-from toinflux.planner import drift_of  # noqa: E402
-from toinflux.plant_model import BiasEstimate, StateEstimate, bias_bound, bias_hours  # noqa: E402
-from toinflux.schedule import clock_reading  # noqa: E402
+from johomu.exceptions import ConfigError  # noqa: E402
+from johomu.general import source_class  # noqa: E402
+from johomu.credentials import PLACEHOLDER_VALUES, SENTINEL_PREFIX  # noqa: E402
+from johomu.influx import FORECAST_FIELD_RE, _quote_identifier, _quote_string_literal, resolve_db  # noqa: E402
+from johomu.lookahead import Lookahead  # noqa: E402
+from johomu.lookup import value_at  # noqa: E402
+from johomu.planner import drift_of  # noqa: E402
+from johomu.plant_model import BiasEstimate, StateEstimate, bias_bound, bias_hours  # noqa: E402
+from johomu.schedule import clock_reading  # noqa: E402
 
-#: The settings file fetch reads where --settings names none, as ``sendtoinflux.py`` defaults.
+#: The settings file fetch reads where --settings names none, as ``johomu/cli.py`` defaults.
 DEFAULT_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "settings.yaml")
 
 #: How long the InfluxDB query may take, in seconds.

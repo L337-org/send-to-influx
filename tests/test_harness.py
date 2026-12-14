@@ -29,10 +29,10 @@ from tests.harness.bridge import StubBridge, bulb, plug
 from tests.harness.certificates import write_self_signed
 from tests.harness.endpoints import Request
 from tests.harness.installation import conservatory
-from toinflux.controls import control_dir, load_control, validate_control
-from toinflux.exceptions import SourceConnectionError
-from toinflux.inputs import stored_reading
-from toinflux.philipshue import Hue
+from johomu.controls import control_dir, load_control, validate_control
+from johomu.exceptions import SourceConnectionError
+from johomu.inputs import stored_reading
+from johomu.philipshue import Hue
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -50,7 +50,7 @@ def _hue(installation):
 
 
 class TestTheStubBridgeIsABridge:
-    """Driven with `toinflux.philipshue.Hue` rather than with requests, so what is proven
+    """Driven with `johomu.philipshue.Hue` rather than with requests, so what is proven
     is that the code under test cannot tell the difference - its own session, its own
     authentication, its own error mapping."""
 
@@ -313,7 +313,7 @@ class TestTheInstallation:
         script = (
             "import sys;"
             f"sys.path.insert(0, {os.path.dirname(os.path.dirname(os.path.abspath(__file__)))!r});"
-            "from toinflux.controls import list_controls;"
+            "from johomu.controls import list_controls;"
             "print(','.join(list_controls()))"
         )
         found = subprocess.run(

@@ -84,7 +84,7 @@ hue:
 Each bridge is collected by its own worker, started `stagger_seconds` apart, with its own
 retry backoff - so a bridge that is switched off or unreachable delays only itself and the
 others keep recording. `send-to-influx --check-config` lists any problems - from a source
-checkout that is `sendtoinflux.py --check-config` - and a bridge whose username is missing is
+checkout that is `johomu --check-config` - and a bridge whose username is missing is
 reported and skipped rather than stopping the rest.
 
 The numbers are **labels, not an order**. They need not be consecutive, and nothing renumbers
@@ -380,7 +380,7 @@ Running the script
   by other users
   - Fill in the values for your devices and InfluxDB
 - Install the runtime requirements with [uv](https://docs.astral.sh/uv/): `uv sync --no-dev`,
-  then run the script as `.venv/bin/python sendtoinflux.py`
+  then run the script as `.venv/bin/johomu`
   - Where a dependency publishes no wheel for your platform, uv builds it from source. If that
     build fails for want of Rust or OpenSSL, install them first (on macOS:
     `brew install rust openssl@3`).
@@ -394,9 +394,9 @@ Log output goes to **stderr** with timestamps and log level, e.g.:
     2026-06-29 14:23:01 WARNING  Source 'hue' failed: connection timeout. Restarting in 5 seconds (attempt 1).
 
 Diagnostics are on stderr so that stdout carries only the program's own output - `--dump` and
-`--print` JSON, and `--check-config`'s verdict. That is what lets you pipe them: `sendtoinflux.py
+`--print` JSON, and `--check-config`'s verdict. That is what lets you pipe them: `johomu
 --dump --source hue | jq` works even when a source fails, because the failure is reported on the
-other stream. **If you redirect logs to a file, redirect stderr**: `sendtoinflux.py 2> mylog`, or
+other stream. **If you redirect logs to a file, redirect stderr**: `johomu 2> mylog`, or
 `> mylog 2>&1` to capture both. Watching a terminal or a screen session needs no change, and
 neither does the packaged service - the journal captures both streams.
 
@@ -435,9 +435,9 @@ By default the script looks for `settings.yaml` in the project root. To use a se
 different location (e.g. `/etc/send-to-influx/settings.yaml` for a packaged install), pass
 `--settings <path>`:
 
-    sendtoinflux.py --settings /etc/send-to-influx/settings.yaml
+    johomu --settings /etc/send-to-influx/settings.yaml
 
-By default, `sendtoinflux.py` starts one worker per source listed in the `sources` setting. Each
+By default, `johomu` starts one worker per source listed in the `sources` setting. Each
 source runs in its own loop using its own `interval`.
 
 Worker start times are slightly staggered to avoid all collectors firing at exactly the same moment
@@ -529,18 +529,18 @@ Heartbeats are not written in `--print` mode, since that mode never sends anythi
 There are a few options that can be passed to the script and a couple of these can help you to debug
 and also to help you understand your data:
 
-- To run only one data source, use the 'source' option, e.g. `sendtoinflux.py --source zappi`.
-- To dump all the data from the Hue Bridge in order to see the names, etc., run `sendtoinflux.py
+- To run only one data source, use the 'source' option, e.g. `johomu --source zappi`.
+- To dump all the data from the Hue Bridge in order to see the names, etc., run `johomu
   --source hue --dump`
 and it will output all the data returned as json. When `sources` is configured in `settings.yaml`,
 `--dump` must be used together with `--source` so the script knows which source to dump.
-- To print the data rather than send it to InfluxDB, run `sendtoinflux.py --source hue --print` and
+- To print the data rather than send it to InfluxDB, run `johomu --source hue --print` and
   it will output the
 parsed data structure as json.
-- To check `settings.yaml` is valid without starting any collectors, run `sendtoinflux.py
+- To check `settings.yaml` is valid without starting any collectors, run `johomu
   --check-config`. It prints
 `Configuration OK` and exits 0, or exits 1 with details of what's wrong.
-- To print the installed version, run `sendtoinflux.py --version`.
+- To print the installed version, run `johomu --version`.
 
 Configuration options for multi-source mode:
 - `sources`: list of source names to run in parallel when `--source` is not provided
@@ -1029,8 +1029,8 @@ same constants, so a connected model composing a control is not guessing.
 
 Usage
 -----
->$ ./.venv/bin/python ./sendtoinflux.py --help  
->usage: sendtoinflux.py [-h] [--version] [--settings SETTINGS] [--check-config] [-v] [-d] [-p] [-s SOURCE]
+>$ ./.venv/bin/johomu --help  
+>usage: johomu [-h] [--version] [--settings SETTINGS] [--check-config] [-v] [-d] [-p] [-s SOURCE]
 >
 >Send Hue Data to InfluxDB
 >

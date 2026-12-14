@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.mcp_prompts (the MCP task prompts: registration gating
+"""Unit tests for johomu.mcp_prompts (the MCP task prompts: registration gating
 on write-enablement, and rendered content)."""
 
 from unittest.mock import patch
@@ -6,7 +6,7 @@ from unittest.mock import patch
 import anyio
 from mcp.server.mcpserver import MCPServer
 
-from toinflux.mcp_prompts import register_prompts
+from johomu.mcp_prompts import register_prompts
 
 
 def _server():
@@ -23,7 +23,7 @@ def _render(server, name, args):
 
 
 def _register(server, writable=()):
-    with patch("toinflux.mcp_prompts.writable_enabled_sources", return_value=list(writable)):
+    with patch("johomu.mcp_prompts.writable_enabled_sources", return_value=list(writable)):
         register_prompts(server, {"sources": ["hue"]}, None)
     return server
 
@@ -43,7 +43,7 @@ class TestRegisterPrompts:
         # build_mcp_server shares one write-enabled computation; when it's passed in,
         # register_prompts must not call writable_enabled_sources again.
         server = _server()
-        with patch("toinflux.mcp_prompts.writable_enabled_sources", side_effect=AssertionError("recomputed")):
+        with patch("johomu.mcp_prompts.writable_enabled_sources", side_effect=AssertionError("recomputed")):
             register_prompts(server, {"sources": ["hue"]}, None, enabled_sources=["hue"])
         assert "control_device" in _prompt_names(server)
 

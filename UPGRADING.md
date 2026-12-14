@@ -14,6 +14,17 @@ APT repository serves the new release as usual, and Debian orders `8.0.0` after 
 anything of your own that names a release by its tag, such as a download URL or a script that
 picks the newest tag by its shape.
 
+### The command is `johomu`; a source checkout must re-sync and use it
+
+The Python package and its commands are renamed to `johomu` and `johomu-set-credential`.  The
+packaged `.deb` needs nothing: `send-to-influx` and `send-to-influx-set-credential` are still
+installed, and the service still runs them.
+
+A source checkout does need a step.  `sendtoinflux.py` no longer exists, and a virtual
+environment not re-synced since the update still holds a `send-to-influx` command that imports
+it, so whatever starts the checkout fails at once.  After updating, run `uv sync`, then start it
+as `.venv/bin/johomu` (or `.venv/bin/python -m johomu`) with the same options as before.
+
 ## 7.1 to 7.2
 
 ### Python 3.10 is no longer supported

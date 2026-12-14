@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import logging
 
 import pytest
-from toinflux import writer as toinflux_writer
+from johomu import writer as johomu_writer
 
 # The process harness's own fixtures, registered here rather than copied into each module
 # that drives a real control: a stub bridge defined twice is two bridges that drift apart.
@@ -19,7 +19,7 @@ def _forget_written_fields():
     Module state, so without this a field one test writes is "known" to the next one in the
     same worker, and a test expecting it to be never written passes or fails by test order.
     """
-    from toinflux import inputs
+    from johomu import inputs
 
     inputs._WRITTEN_FIELDS.clear()
 
@@ -31,7 +31,7 @@ def _forget_octopus_problems():
     Module state for the same reason: they outlive a handler on purpose, so without this a
     problem one test reports is "already said" in the next, and its WARNING becomes DEBUG.
     """
-    from toinflux import octopus
+    from johomu import octopus
 
     octopus._TARIFF_PROBLEMS.clear()
     octopus._DISPATCH_PROBLEMS.clear()
@@ -53,10 +53,10 @@ def _influx_writer(tmp_path, monkeypatch):
     # with no settings path that resolves to the checkout: tests left a spool there before this.
     # A test that wants a particular state directory sets it again after this one.
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path / "state"))
-    writer = toinflux_writer.configure("test", {}, spool_root=str(tmp_path / "spool"), inline=True)
+    writer = johomu_writer.configure("test", {}, spool_root=str(tmp_path / "spool"), inline=True)
     yield writer
     writer.close(0)
-    toinflux_writer._WRITER = None
+    johomu_writer._WRITER = None
 
 
 @pytest.fixture
@@ -112,7 +112,7 @@ _BASE_SAMPLE_SETTINGS = {
 
 @pytest.fixture
 def sample_settings():
-    """Minimal valid toinflux settings for testing handlers."""
+    """Minimal valid johomu settings for testing handlers."""
     return copy.deepcopy(_BASE_SAMPLE_SETTINGS)
 
 
@@ -130,9 +130,9 @@ def mock_main_deps():
     mock_handler.get_data.return_value = {}
     mock_handler.source_settings = {"interval": 60}
     with (
-        patch("sendtoinflux.signal.signal"),
-        patch("sendtoinflux.toinflux.load_settings") as mock_load_settings,
-        patch("sendtoinflux.toinflux.get_class", return_value=mock_handler) as mock_get_class,
+        patch("johomu.cli.signal.signal"),
+        patch("johomu.cli.johomu.load_settings") as mock_load_settings,
+        patch("johomu.cli.johomu.get_class", return_value=mock_handler) as mock_get_class,
     ):
         mock_load_settings.return_value = {
             "sources": ["hue"],

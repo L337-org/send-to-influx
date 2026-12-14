@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.controls (the control store and its structural validation)."""
+"""Unit tests for johomu.controls (the control store and its structural validation)."""
 
 import copy
 import os
@@ -10,7 +10,7 @@ import sys
 import pytest
 import yaml
 
-from toinflux.controls import (
+from johomu.controls import (
     actuators_may_be_one,
     shared_actuator_problems,
     BUILT_IN_SAFE_STATES,
@@ -37,7 +37,7 @@ from toinflux.controls import (
     validate_control_structure,
     validate_stored_controls,
 )
-from toinflux.exceptions import ConfigError
+from johomu.exceptions import ConfigError
 
 
 def a_valid_control() -> dict:
@@ -585,7 +585,7 @@ class TestValidatingTheSources:
     def test_a_writable_source_is_not_enough(self):
         """The distinction the whole check exists for: Speedtest offers a write path, and it
         triggers a speed test. `MCP_WRITABLE` is the wrong question for a devices entry."""
-        from toinflux.general import source_class
+        from johomu.general import source_class
 
         assert source_class("speedtest").MCP_WRITABLE is True
         assert getattr(source_class("speedtest"), "MCP_ACTUATES_DEVICES", False) is False
@@ -1456,12 +1456,12 @@ class TestADeviceDrivenByAParameter:
     def test_the_parameter_key_is_permitted_on_a_device(self):
         """It has to be in DEVICE_KEYS or the unknown-key check refuses it before anything
         else gets a look."""
-        from toinflux.controls import DEVICE_KEYS
+        from johomu.controls import DEVICE_KEYS
 
         assert "parameter" in DEVICE_KEYS
 
     def test_parameter_devices_reports_only_the_driven_ones(self):
-        from toinflux.controls import parameter_devices
+        from johomu.controls import parameter_devices
 
         devices = {
             "lamp": {"source": "hue", "device": "L", "parameter": "brightness_pct"},
@@ -1508,7 +1508,7 @@ class TestTheExamplesGainsMatchTheirOwnLadders:
         """The measure that matters is the level delivered over a window, not the top rung
         touched: with a short transition minimum a demand of 36 still buys a brief burst at a
         rung far above it, which looks like action and is not."""
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         document = CONTROL_EXAMPLES[scenario]["document"]
         controller = Controller(document)
@@ -1603,7 +1603,7 @@ class TestAControlThatActsFasterThanItCanSee:
 
     def test_validate_stored_controls_returns_it(self, state_directory):
         """Whether --check-config actually prints it is a separate question, asked in
-        tests/test_sendtoinflux.py - a warning that is computed and never printed is the same
+        tests/test_cli.py - a warning that is computed and never printed is the same
         as no warning, and naming this test after that would have hidden it."""
         document = a_valid_control()
         document["output"]["cycle_seconds"] = 60
@@ -1715,7 +1715,7 @@ class TestStartingOutputAndTheSetpointName:
 
     def test_the_hold_limit_in_the_notes_and_the_reference_is_the_one_the_loop_applies(self):
         """Stated in prose in two places a client or an operator reads, and owned by a constant."""
-        from toinflux.controls import RESUMABLE_HOLD_MINUTES, RESUMABLE_HOLD_SECONDS, STARTING_OUTPUT_NOTES
+        from johomu.controls import RESUMABLE_HOLD_MINUTES, RESUMABLE_HOLD_SECONDS, STARTING_OUTPUT_NOTES
 
         assert RESUMABLE_HOLD_MINUTES == RESUMABLE_HOLD_SECONDS / 60
         figure = f"{RESUMABLE_HOLD_MINUTES:g} minutes"
@@ -1847,13 +1847,13 @@ class TestTheClockInput:
     def test_no_collector_is_called_clock(self):
         """The name is checked before any source lookup, so a collector of the same name
         would be unreachable from a control. Fails here rather than silently."""
-        from toinflux.controls import CLOCK_SOURCE
-        from toinflux.general import known_sources
+        from johomu.controls import CLOCK_SOURCE
+        from johomu.general import known_sources
 
         assert CLOCK_SOURCE not in known_sources()
 
     def test_the_schema_describes_it(self):
-        from toinflux.controls import CONTROL_KEY_HELP
+        from johomu.controls import CONTROL_KEY_HELP
 
         assert "'clock'" in CONTROL_KEY_HELP["inputs"]
         assert "'minute_of_day'" in CONTROL_KEY_HELP["inputs"] and "'day_of_week'" in CONTROL_KEY_HELP["inputs"]
@@ -1925,7 +1925,7 @@ class TestAFallbackInput:
 
     def test_changing_it_keeps_the_loop_s_memory(self):
         """It says what to assume when there is no reading, not what the loop measures."""
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         document = a_valid_control()
         before = Controller(document).fingerprint
@@ -2205,7 +2205,7 @@ class TestPower:
     def test_changing_it_keeps_what_the_device_has_done(self):
         """A draw says nothing about what a recorded state means, so editing it must not
         discard the transition record the minimums are kept by."""
-        from toinflux.controls import device_identity
+        from johomu.controls import device_identity
 
         plain = {"source": "hue", "device": "far"}
         assert device_identity(plain) == device_identity({**plain, "power": 1.5})
@@ -2359,11 +2359,11 @@ class TestValidatingLoadsNoMcp:
 
         script = (
             "import copy, sys\n"
-            "from toinflux import controls\n"
+            "from johomu import controls\n"
             "document = copy.deepcopy(controls.CONTROL_EXAMPLES['with_a_plan']['document'])\n"
             "document['inputs']['outside']['source'] = 'openmeteo_forecast'\n"
             "assert any('forecast field' in e for e in controls.validate_control_sources(document))\n"
-            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'toinflux.mcp'))))"
+            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'johomu.mcp'))))"
         )
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
