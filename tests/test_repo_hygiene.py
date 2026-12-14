@@ -163,8 +163,8 @@ def test_at_least_one_file_is_searched():
         "pyproject.toml",
         "uv.lock",
         "CODEOWNERS",
-        "send-to-influx.rsyslog",
-        "send-to-influx.logrotate",
+        "johomu.rsyslog",
+        "johomu.logrotate",
     ):
         assert expected in names, f"{expected} is tracked but not being checked"
 
@@ -523,9 +523,9 @@ def test_every_command_the_installed_system_runs_is_declared():
     assert declared, "could not find [project.scripts] in pyproject.toml"
 
     run = {}
-    unit = (REPO_ROOT / "packaging" / "send-to-influx.service").read_text(encoding="utf-8")
+    unit = (REPO_ROOT / "packaging" / "johomu.service").read_text(encoding="utf-8")
     starts = re.findall(r"^ExecStart=(\S+)", unit, re.M)
-    assert starts, "found no ExecStart= in packaging/send-to-influx.service"
+    assert starts, "found no ExecStart= in packaging/johomu.service"
     for command in starts:
         run[Path(command).name] = "the unit's ExecStart"
     build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")

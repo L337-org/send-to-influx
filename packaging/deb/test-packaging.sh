@@ -21,8 +21,8 @@ set -euo pipefail
 
 DEB="${1:?usage: test-packaging.sh <path-to-built.deb>}"
 DEB="$(cd "$(dirname "$DEB")" && pwd)/$(basename "$DEB")"
-SETTINGS=/etc/send-to-influx/settings.yaml
-CREDSTORE=/etc/send-to-influx/credstore.encrypted
+SETTINGS=/etc/johomu/settings.yaml
+CREDSTORE=/etc/johomu/credstore.encrypted
 HUE_TEST_SECRET="${HUE_TEST_SECRET:-test-hue-secret-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')}"
 MQTT_TEST_SECRET="${MQTT_TEST_SECRET:-test-mqtt-secret-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')}"
 MCP_TEST_SECRET="${MCP_TEST_SECRET:-test-mcp-secret-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')}"
@@ -43,11 +43,11 @@ service_diagnostics() {
     [ -n "$SERVICE_DIAG_SINCE" ] || return 0
     {
         echo "--- diagnostics: service state now"
-        systemctl show -p ActiveState,SubState,MainPID,NRestarts,ExecMainStatus,Result send-to-influx 2>&1 || true
+        systemctl show -p ActiveState,SubState,MainPID,NRestarts,ExecMainStatus,Result johomu 2>&1 || true
         echo "--- diagnostics: last upgrade output"
         echo "${LAST_UPGRADE_OUTPUT:-(none captured)}"
         echo "--- diagnostics: journal since $SERVICE_DIAG_SINCE"
-        journalctl -u send-to-influx --since "$SERVICE_DIAG_SINCE" --no-pager 2>&1 || true
+        journalctl -u johomu --since "$SERVICE_DIAG_SINCE" --no-pager 2>&1 || true
         echo "--- end of diagnostics"
     } >&2
 }
@@ -207,13 +207,13 @@ assert_secret_absent() {
 # influx-secret) auto-enable nuki too via the stored-credential fallback.
 seed_answers() {
     debconf-set-selections <<EOF
-send-to-influx send-to-influx/sources-to-configure multiselect hue
-send-to-influx send-to-influx/influx-url string http://127.0.0.1:${FAKE_INFLUX_PORT}
-send-to-influx send-to-influx/influx-identity string ci-influx-user
-send-to-influx send-to-influx/influx-secret password ${INFLUX_TEST_SECRET}
-send-to-influx send-to-influx/hue-host string ci-test-bridge.example.com
-send-to-influx send-to-influx/hue-user password ${HUE_TEST_SECRET}
-send-to-influx send-to-influx/hue-temperature-units select C
+johomu johomu/sources-to-configure multiselect hue
+johomu johomu/influx-url string http://127.0.0.1:${FAKE_INFLUX_PORT}
+johomu johomu/influx-identity string ci-influx-user
+johomu johomu/influx-secret password ${INFLUX_TEST_SECRET}
+johomu johomu/hue-host string ci-test-bridge.example.com
+johomu johomu/hue-user password ${HUE_TEST_SECRET}
+johomu johomu/hue-temperature-units select C
 EOF
 }
 
@@ -223,14 +223,14 @@ EOF
 seed_answers_nuki() {
     seed_answers
     debconf-set-selections <<EOF
-send-to-influx send-to-influx/sources-to-configure multiselect hue, nuki
-send-to-influx send-to-influx/mqtt-broker-host string ci-mqtt-broker.example.com
-send-to-influx send-to-influx/mqtt-username string ci-mqtt-reader
-send-to-influx send-to-influx/mqtt-password password ${MQTT_TEST_SECRET}
-send-to-influx send-to-influx/mcp-enable boolean true
-send-to-influx send-to-influx/mcp-public-url string https://ci-mcp.example.org
-send-to-influx send-to-influx/mcp-user string ci-mcp-user
-send-to-influx send-to-influx/mcp-password password ${MCP_TEST_SECRET}
+johomu johomu/sources-to-configure multiselect hue, nuki
+johomu johomu/mqtt-broker-host string ci-mqtt-broker.example.com
+johomu johomu/mqtt-username string ci-mqtt-reader
+johomu johomu/mqtt-password password ${MQTT_TEST_SECRET}
+johomu johomu/mcp-enable boolean true
+johomu johomu/mcp-public-url string https://ci-mcp.example.org
+johomu johomu/mcp-user string ci-mcp-user
+johomu johomu/mcp-password password ${MCP_TEST_SECRET}
 EOF
 }
 
@@ -245,7 +245,7 @@ upgrade_and_assert_silent() {
     grep -qi "InfluxDB URL\|Hue bridge\|data sources do you want" <<<"$out" && { echo "$out"; fail "$1: prompted debconf questions"; }
     grep -q "(Y/I/N/O/D/Z)" <<<"$out" && { echo "$out"; fail "$1: conffile prompt appeared"; }
     grep -qi "not fully configured\|not provided - skipping" <<<"$out" && { echo "$out"; fail "$1: emitted configuration warnings"; }
-    grep -q "send-to-influx upgraded" <<<"$out" || { echo "$out"; fail "$1: upgrade message missing"; }
+    grep -q "johomu upgraded" <<<"$out" || { echo "$out"; fail "$1: upgrade message missing"; }
     LAST_UPGRADE_OUTPUT="$out"
 }
 
@@ -285,17 +285,17 @@ else
         # make the venv usable on any supported interpreter are actually there.
         grep -q "unable to delete old directory" <<<"$LAST_UPGRADE_OUTPUT" \
             && { grep -c "unable to delete" <<<"$LAST_UPGRADE_OUTPUT"; fail "release upgrade printed stale-directory warnings"; }
-        [ -d /opt/send-to-influx/venv/lib/python3 ] || fail "venv site-packages not at the version-independent path"
+        [ -d /opt/johomu/venv/lib/python3 ] || fail "venv site-packages not at the version-independent path"
         # The floor, read from the package's own Depends: so raising it needs no edit here,
         # a minor in between, and the ceiling - and the minor below the floor must be gone,
         # since preinst's venv deletion is what clears a link the old release made.
         floor=$(dpkg-deb -f "$DEB" Depends | sed -n 's/.*python3 (>= 3\.\([0-9]*\)).*/\1/p')
         [ -n "$floor" ] || fail "could not read the python3 floor from the package's Depends:"
         for m in "$floor" $((floor + 1)) 30; do
-            [ "$(readlink "/opt/send-to-influx/venv/lib/python3.$m")" = python3 ] \
+            [ "$(readlink "/opt/johomu/venv/lib/python3.$m")" = python3 ] \
                 || fail "venv lib/python3.$m is not a symlink to python3"
         done
-        [ ! -e "/opt/send-to-influx/venv/lib/python3.$((floor - 1))" ] && [ ! -L "/opt/send-to-influx/venv/lib/python3.$((floor - 1))" ] \
+        [ ! -e "/opt/johomu/venv/lib/python3.$((floor - 1))" ] && [ ! -L "/opt/johomu/venv/lib/python3.$((floor - 1))" ] \
             || fail "venv lib/python3.$((floor - 1)), below the python3 floor, survived the upgrade"
         if [ "$CREDS_WORK" = 1 ]; then
             [ -e "$CREDSTORE/hue-user.cred" ] || fail "stored credential lost across release upgrade"
@@ -330,23 +330,23 @@ else
         grep -q "^mqtt:" "$SETTINGS" && fail "test setup: failed to strip the mqtt: section for the backfill scenario"
         grep -q "^nuki:" "$SETTINGS" && fail "test setup: failed to strip the nuki: section for the backfill scenario"
         debconf-set-selections <<EOF
-send-to-influx send-to-influx/sources-to-configure multiselect nuki
-send-to-influx send-to-influx/mqtt-broker-host string ci-mqtt-broker.example.com
-send-to-influx send-to-influx/mqtt-username string ci-mqtt-reader
-send-to-influx send-to-influx/mqtt-password password ${MQTT_TEST_SECRET}
+johomu johomu/sources-to-configure multiselect nuki
+johomu johomu/mqtt-broker-host string ci-mqtt-broker.example.com
+johomu johomu/mqtt-username string ci-mqtt-reader
+johomu johomu/mqtt-password password ${MQTT_TEST_SECRET}
 EOF
-        out=$(dpkg-reconfigure -fnoninteractive send-to-influx 2>&1) || { echo "$out"; fail "post-upgrade reconfigure failed"; }
+        out=$(dpkg-reconfigure -fnoninteractive johomu 2>&1) || { echo "$out"; fail "post-upgrade reconfigure failed"; }
         grep -q "^mqtt:" "$SETTINGS" || { echo "$out"; fail "mqtt: section not back-filled after upgrade"; }
         grep -q "^nuki:" "$SETTINGS" || { echo "$out"; fail "nuki: section not back-filled after upgrade"; }
         grep -q "ci-mqtt-broker.example.com" "$SETTINGS" || fail "mqtt.broker_host not written after back-fill"
         # dpkg-reconfigure runs preinst as "upgrade <version>" with no unpack
         # following it, so anything preinst deletes is gone for good - an earlier
         # version of it removed the whole venv here and permanently broke the install.
-        [ -x /usr/sbin/send-to-influx-set-credential ] || fail "reconfigure destroyed the venv"
+        [ -x /usr/sbin/johomu-set-credential ] || fail "reconfigure destroyed the venv"
         creds_dir="$(credentials_directory_for_check)" || fail "could not decrypt the credstore for the post-upgrade check-config"
         check_status=0
         CREDENTIALS_DIRECTORY="$creds_dir" \
-            /opt/send-to-influx/venv/bin/send-to-influx --settings "$SETTINGS" --check-config >/dev/null \
+            /opt/johomu/venv/bin/johomu --settings "$SETTINGS" --check-config >/dev/null \
             || check_status=$?
         rm -rf "$creds_dir"
         [ "$check_status" -eq 0 ] || fail "settings.yaml no longer valid after post-upgrade reconfigure"
@@ -354,21 +354,21 @@ EOF
 
         # The OAuth state migration must refuse a symlink rather than follow it. postinst runs
         # as root, and the installs the migration exists for are precisely those where
-        # /etc/send-to-influx was writable by the service user - so a planted symlink is
+        # /etc/johomu was writable by the service user - so a planted symlink is
         # reachable. `[ -f ]` is true for a symlink to a regular file, `mv` moves the link
         # rather than its target, and `chown` dereferences by default: the sequence would have
         # handed ownership of any root-owned file to the service user during an upgrade.
         printf 'do not chown me\n' > /root/state-symlink-canary
         chown root:root /root/state-symlink-canary
         chmod 600 /root/state-symlink-canary
-        rm -f /etc/send-to-influx/mcp-oauth-state.json
-        ln -s /root/state-symlink-canary /etc/send-to-influx/mcp-oauth-state.json
+        rm -f /etc/johomu/mcp-oauth-state.json
+        ln -s /root/state-symlink-canary /etc/johomu/mcp-oauth-state.json
         # The exit status is checked, not discarded. An untouched canary proves nothing if
         # dpkg-reconfigure never ran - the assertions below would pass for the wrong reason,
         # which is exactly the shape of guard this suite exists to avoid. The refusal is a
         # message on stderr, not a failure, so postinst must still succeed here; if refusing a
         # symlink ever becomes fatal, that is itself worth failing on.
-        reconf_out="$(DEBCONF_FRONTEND=noninteractive dpkg-reconfigure -f noninteractive send-to-influx 2>&1)" \
+        reconf_out="$(DEBCONF_FRONTEND=noninteractive dpkg-reconfigure -f noninteractive johomu 2>&1)" \
             || fail "dpkg-reconfigure failed with a symlinked state file, so the migration guard was never exercised: $reconf_out"
         # Reported, not asserted. Whether debconf's noninteractive frontend passes maintainer-
         # script stderr through is not something this suite can rely on, and failing the run on
@@ -386,12 +386,12 @@ EOF
             || fail "the state migration followed a symlink and chowned /root/state-symlink-canary to $canary_owner"
         [ "$canary_mode" = "600" ] \
             || fail "the state migration followed a symlink and chmodded /root/state-symlink-canary to $canary_mode"
-        [ ! -e /var/lib/send-to-influx/mcp-oauth-state.json ] \
+        [ ! -e /var/lib/johomu/mcp-oauth-state.json ] \
             || fail "the state migration moved a symlink into the state directory"
-        rm -f /etc/send-to-influx/mcp-oauth-state.json /root/state-symlink-canary
+        rm -f /etc/johomu/mcp-oauth-state.json /root/state-symlink-canary
         pass "the OAuth state migration refuses a symlink instead of dereferencing it"
 
-        dpkg -P send-to-influx >/dev/null 2>&1
+        dpkg -P johomu >/dev/null 2>&1
         pass "released-then-upgraded install purged cleanly"
     fi
 fi
@@ -400,34 +400,34 @@ fi
 echo "=== scenario: fresh seeded install ==="
 seed_answers_nuki
 dpkg -i "$DEB" >/dev/null 2>&1 || dpkg -i "$DEB"
-/opt/send-to-influx/venv/bin/send-to-influx --version >/dev/null || fail "--version smoke test failed"
+/opt/johomu/venv/bin/johomu --version >/dev/null || fail "--version smoke test failed"
 # Each entry point is installed under its johomu name and its earlier name, and the command
 # line reports the package's version under both.
 # A dev build spells its suffix differently on each side (8.0.0~dev... for dpkg, 8.0.0.dev... for
 # Python), so the release both start with is what is compared.
-deb_version=$(dpkg-query -W -f='${Version}' send-to-influx)
+deb_version=$(dpkg-query -W -f='${Version}' johomu)
 release=${deb_version%%~*}
-for command in johomu send-to-influx; do
-    reported=$(/opt/send-to-influx/venv/bin/$command --version) || fail "$command --version failed"
+for command in johomu johomu; do
+    reported=$(/opt/johomu/venv/bin/$command --version) || fail "$command --version failed"
     case "${reported##* }" in
         "$release" | "$release".dev*) ;;
         *) fail "$command --version reported '$reported', the package is $deb_version" ;;
     esac
 done
-for command in johomu-set-credential send-to-influx-set-credential; do
-    [ -x "/opt/send-to-influx/venv/bin/$command" ] || fail "$command is not installed in the venv"
+for command in johomu-set-credential johomu-set-credential; do
+    [ -x "/opt/johomu/venv/bin/$command" ] || fail "$command is not installed in the venv"
 done
-cp /usr/share/send-to-influx/example_settings.yaml /tmp/ci-settings.yaml
+cp /usr/share/johomu/example_settings.yaml /tmp/ci-settings.yaml
 # The shipped example ships nothing enabled (a bare `sources:` key with every entry
 # commented out, so it parses as null) by design, so --check-config must report that
 # as a failure rather than "Configuration OK".
-/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-settings.yaml >/dev/null \
+/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-settings.yaml >/dev/null \
     && fail "--check-config unexpectedly succeeded on the shipped example (nothing is configured)"
 # Captured rather than piped directly into grep: under this script's `set -o pipefail`, a
-# pipeline reports failure if send-to-influx exits non-zero (which it does here, by
+# pipeline reports failure if johomu exits non-zero (which it does here, by
 # design) regardless of whether grep found the message - see the stream_out/stream_err
 # capture pattern used just below for the same reason.
-nothing_configured_err=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-settings.yaml 2>&1 >/dev/null || true)
+nothing_configured_err=$(/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-settings.yaml 2>&1 >/dev/null || true)
 grep -qi "no sources are configured" <<<"$nothing_configured_err" \
     || fail "expected the no-sources-configured message on the shipped example, got: $nothing_configured_err"
 # A copy with one source enabled - the shipped hue: block's interval/db and the shipped
@@ -447,26 +447,26 @@ grep -q 'sources: \["hue"\]' /tmp/ci-good-settings.yaml || fail "test setup: fai
 printf 'sources: [hue]\ninflux: {db: home, user: u, password: p}\nhue: {host: h, user: t, interval: 5, db: home}\n' \
     > /tmp/ci-bad-settings.yaml
 chmod 600 /tmp/ci-bad-settings.yaml
-stream_out=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-bad-settings.yaml 2>/dev/null || true)
-stream_err=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-bad-settings.yaml 2>&1 >/dev/null || true)
+stream_out=$(/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-bad-settings.yaml 2>/dev/null || true)
+stream_err=$(/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-bad-settings.yaml 2>&1 >/dev/null || true)
 [ -z "$stream_out" ] || fail "diagnostics reached stdout on the installed package: $stream_out"
 grep -q "Configuration error" <<<"$stream_err" || fail "diagnostics did not reach stderr on the installed package"
-good_out=$(/opt/send-to-influx/venv/bin/send-to-influx --check-config --settings /tmp/ci-good-settings.yaml 2>/dev/null) \
+good_out=$(/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-good-settings.yaml 2>/dev/null) \
     || fail "--check-config failed on a valid config on the installed package"
 grep -q "Configuration OK" <<<"$good_out" || fail "the --check-config verdict is not on stdout on the installed package"
 rm -f /tmp/ci-bad-settings.yaml /tmp/ci-good-settings.yaml
 pass "installed package: diagnostics on stderr, the --check-config verdict on stdout"
 [ -f "$SETTINGS" ] || fail "settings.yaml not created"
-[ -f /usr/share/send-to-influx/example_settings.yaml ] || fail "example not shipped under /usr/share"
+[ -f /usr/share/johomu/example_settings.yaml ] || fail "example not shipped under /usr/share"
 # The Nuki migration and its instructions ship beside the example, so an apt install can run
 # the 5.2->5.3 data migration without cloning the repo. Asserted because the alternative
 # failure is silent: the collector works fine, and the operator only discovers the script is
 # missing at the point they need to rescue their history.
-[ -f /usr/share/send-to-influx/migrate-nuki-device-tag.py ] \
+[ -f /usr/share/johomu/migrate-nuki-device-tag.py ] \
     || fail "the Nuki migration script is not shipped under /usr/share"
-[ -x /usr/share/send-to-influx/migrate-nuki-device-tag.py ] \
+[ -x /usr/share/johomu/migrate-nuki-device-tag.py ] \
     || fail "the Nuki migration script is not executable"
-[ -f /usr/share/send-to-influx/UPGRADING.md ] || fail "UPGRADING.md is not shipped under /usr/share"
+[ -f /usr/share/johomu/UPGRADING.md ] || fail "UPGRADING.md is not shipped under /usr/share"
 # It must never be on $PATH: a destructive, irreversible one-off that nothing should be able to
 # run by accident or by tab-completion.
 command -v migrate-nuki-device-tag.py >/dev/null 2>&1 \
@@ -477,14 +477,14 @@ command -v migrate-nuki-device-tag.py >/dev/null 2>&1 \
 # ModuleNotFoundError on any machine that does not happen to have it. --help also proves the
 # script loads with no johomu import and no settings.yaml present, which is what lets it run
 # against a database this host does not collect for.
-/opt/send-to-influx/venv/bin/python3 /usr/share/send-to-influx/migrate-nuki-device-tag.py --help \
+/opt/johomu/venv/bin/python3 /usr/share/johomu/migrate-nuki-device-tag.py --help \
     >/dev/null 2>&1 || fail "the Nuki migration script does not run under the packaged venv python"
 pass "the Nuki migration script and UPGRADING.md ship under /usr/share, off \$PATH, runnable"
 # settings.yaml is deliberately NOT a conffile (see build-deb.sh) - but the
 # rsyslog/logrotate config deliberately IS, since no maintainer script
 # ever rewrites either. Assert exactly those two, no more, no fewer.
 CONFFILES_ACTUAL="$(dpkg-deb -I "$DEB" conffiles 2>/dev/null | tr -d ' ' | sort)"
-CONFFILES_EXPECTED="$(printf '%s\n' /etc/logrotate.d/send-to-influx /etc/rsyslog.d/49-send-to-influx.conf | sort)"
+CONFFILES_EXPECTED="$(printf '%s\n' /etc/logrotate.d/johomu /etc/rsyslog.d/49-johomu.conf | sort)"
 [ "$CONFFILES_ACTUAL" = "$CONFFILES_EXPECTED" ] || fail "package conffiles are '$CONFFILES_ACTUAL', expected '$CONFFILES_EXPECTED'"
 grep -qw systemd < <(dpkg-deb -f "$DEB" Depends) && fail "package Depends on systemd"
 grep -qw rsyslog < <(dpkg-deb -f "$DEB" Recommends) || fail "package does not Recommend rsyslog"
@@ -496,11 +496,11 @@ grep -qw logrotate < <(dpkg-deb -f "$DEB" Recommends) || fail "package does not 
 # the resulting SIGPIPE on dpkg -L's side registers as a pipeline failure
 # regardless of whether grep actually matched, making `dpkg -L ... | grep -q`
 # fail close to every time for an early match. Capturing first avoids it.
-INSTALLED_FILES="$(dpkg -L send-to-influx)"
+INSTALLED_FILES="$(dpkg -L johomu)"
 # A here-string, not a pipe from echo - grep reads it as a temp file/fd, with
 # no live producer process on the other end that an early match could SIGPIPE.
-grep -qx /etc/rsyslog.d/49-send-to-influx.conf <<< "$INSTALLED_FILES" || fail "rsyslog config not shipped"
-grep -qx /etc/logrotate.d/send-to-influx <<< "$INSTALLED_FILES" || fail "logrotate config not shipped"
+grep -qx /etc/rsyslog.d/49-johomu.conf <<< "$INSTALLED_FILES" || fail "rsyslog config not shipped"
+grep -qx /etc/logrotate.d/johomu <<< "$INSTALLED_FILES" || fail "logrotate config not shipped"
 if command -v rsyslogd >/dev/null 2>&1; then
     # Unlike logrotate -d -f below, rsyslogd -N1's exit code is reliable
     # (verified: 0 for a valid config, 1 for a genuinely broken one) - use
@@ -532,9 +532,9 @@ if command -v logrotate >/dev/null 2>&1; then
     # "action 'action-0-builtin:omfile' suspended" in rsyslog's own journal to show for it.
     # Reproduced exactly that way in an ubuntu:24.04 systemd container while chasing a CI
     # failure. On a real install nothing creates this file: rsyslog makes it syslog:adm 0640.
-    touch /var/log/send-to-influx.log
-    logrotate -d -f /etc/logrotate.d/send-to-influx >/tmp/logrotate-check.out 2>&1 || true
-    rm -f /var/log/send-to-influx.log
+    touch /var/log/johomu.log
+    logrotate -d -f /etc/logrotate.d/johomu >/tmp/logrotate-check.out 2>&1 || true
+    rm -f /var/log/johomu.log
     # Anchored on the actual "error:" prefix logrotate uses for a genuine
     # parse/permission failure (verified directly), not a bare substring -
     # a success run could otherwise false-positive on unrelated text
@@ -543,15 +543,15 @@ if command -v logrotate >/dev/null 2>&1; then
 else
     echo "logrotate not installed - skipping logrotate config validation"
 fi
-[ "$(stat -c '%U:%G %a' "$SETTINGS")" = "send-to-influx:send-to-influx 644" ] || fail "settings.yaml owner/mode wrong"
-[ "$(stat -c '%U' /opt/send-to-influx)" = root ] || fail "/opt/send-to-influx not root-owned"
+[ "$(stat -c '%U:%G %a' "$SETTINGS")" = "johomu:johomu 644" ] || fail "settings.yaml owner/mode wrong"
+[ "$(stat -c '%U' /opt/johomu)" = root ] || fail "/opt/johomu not root-owned"
 # abi3 extensions (cryptography, via the mcp SDK's pyjwt[crypto]) ship one wheel
 # per architecture whose .so name carries no architecture tag, so build-deb.sh
 # stages both as <name>.so.<arch> and postinst links the host's own. Assert the
 # whole chain, because every link in it fails silently: both variants present in
 # the package, the link created, pointing at THIS host's architecture, and - the
 # one that actually matters - the module importable by the venv's interpreter.
-SP=/opt/send-to-influx/venv/lib/python3/site-packages
+SP=/opt/johomu/venv/lib/python3/site-packages
 RUST_SO="$SP/cryptography/hazmat/bindings/_rust.abi3.so"
 for a in x86_64 aarch64; do
     [ -f "$RUST_SO.$a" ] || fail "abi3 variant for $a missing from the installed package"
@@ -565,21 +565,21 @@ if [ -n "$want" ]; then
     [ -L "$RUST_SO" ] || fail "postinst did not create the abi3 symlink for $(dpkg --print-architecture)"
     [ "$(readlink "$RUST_SO")" = "_rust.abi3.so.$want" ] \
         || fail "abi3 symlink points at $(readlink "$RUST_SO"), expected _rust.abi3.so.$want"
-    /opt/send-to-influx/venv/bin/python3 -c "import cryptography.exceptions" \
+    /opt/johomu/venv/bin/python3 -c "import cryptography.exceptions" \
         || fail "cryptography not importable from the installed venv"
     # The real point of all of it: the mcp SDK imports cryptography unconditionally,
     # so this is what would have failed at service start.
-    /opt/send-to-influx/venv/bin/python3 -c "import mcp.server.mcpserver" \
+    /opt/johomu/venv/bin/python3 -c "import mcp.server.mcpserver" \
         || fail "mcp SDK not importable from the installed venv"
     # cffi is per-minor rather than abi3, and only the running interpreter's variant
     # can be proven here - the build fails if any of the matrix is missing.
-    /opt/send-to-influx/venv/bin/python3 -c "import _cffi_backend" \
+    /opt/johomu/venv/bin/python3 -c "import _cffi_backend" \
         || fail "_cffi_backend not importable from the installed venv"
     pass "abi3/compiled extensions: both variants shipped, correct one linked, mcp SDK imports"
 else
     echo "architecture $(dpkg --print-architecture) has no staged abi3 variant - skipping"
 fi
-/opt/send-to-influx/venv/bin/python3 - <<PYEOF
+/opt/johomu/venv/bin/python3 - <<PYEOF
 import yaml
 with open("$SETTINGS", encoding="utf8") as f:
     data = yaml.safe_load(f)
@@ -594,7 +594,7 @@ if [ "$CREDS_WORK" = 1 ]; then
     grep -q "stored in systemd-creds" "$SETTINGS" || fail "hue.user not rewritten to the sentinel"
     # MCP enabled end to end: public_url + user in settings.yaml (password is a
     # credential, migrated to the credstore above, not in plaintext here).
-    /opt/send-to-influx/venv/bin/python3 - <<PYEOF || fail "MCP block not applied when systemd-creds works"
+    /opt/johomu/venv/bin/python3 - <<PYEOF || fail "MCP block not applied when systemd-creds works"
 import yaml
 d = yaml.safe_load(open("$SETTINGS", encoding="utf8"))
 assert d["mcp"]["public_url"] == "https://ci-mcp.example.org", d["mcp"]["public_url"]
@@ -606,12 +606,12 @@ else
     # cleanly *disabled* block rather than the fatal user-without-password. Assert
     # exactly that - mcp.user blank and settings.yaml still valid - matching the
     # relaxed-credential-assertions contract in this script's header.
-    /opt/send-to-influx/venv/bin/python3 - <<PYEOF || fail "MCP not cleanly disabled when systemd-creds is unavailable"
+    /opt/johomu/venv/bin/python3 - <<PYEOF || fail "MCP not cleanly disabled when systemd-creds is unavailable"
 import yaml
 d = yaml.safe_load(open("$SETTINGS", encoding="utf8"))
 assert not d.get("mcp", {}).get("user"), "mcp.user should be reverted when mcp-password can't be stored"
 PYEOF
-    /opt/send-to-influx/venv/bin/send-to-influx --check-config --settings "$SETTINGS" >/dev/null 2>&1 \
+    /opt/johomu/venv/bin/johomu --check-config --settings "$SETTINGS" >/dev/null 2>&1 \
         || fail "settings.yaml invalid after MCP disabled-on-no-creds"
 fi
 # The seeded MCP secret must not leak into settings.yaml or debconf's database.
@@ -639,9 +639,9 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
     # seeded install" scenario above - hue and nuki are enabled against fake-but-
     # present endpoints, which pass validation and simply fail/retry with backoff,
     # so the service stays active without any real InfluxDB or bridge behind it.
-    systemctl enable --now send-to-influx >/dev/null 2>&1
+    systemctl enable --now johomu >/dev/null 2>&1
     sleep 3
-    systemctl is-active --quiet send-to-influx || fail "service did not stay active on the seeded config"
+    systemctl is-active --quiet johomu || fail "service did not stay active on the seeded config"
     # The seeded settings.yaml has the MCP server enabled, so - when systemd-creds
     # actually migrated its password - it must be listening on its loopback port
     # under the FULL systemd sandbox: the hardening directives plus
@@ -660,7 +660,7 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
         pass "MCP server bound and served OAuth metadata under the hardened systemd sandbox"
 
         # Binding is not the same as being able to keep state, and that gap hid a real bug:
-        # the service runs as send-to-influx while /etc/send-to-influx is root-owned 755, so
+        # the service runs as johomu while /etc/johomu is root-owned 755, so
         # the OAuth state file - and the .tmp its atomic write needs beside it - could never
         # be created. save() logs the failure and carries on by design, so nothing crashed
         # and nothing failed a test; the only symptom was a connected MCP client having to
@@ -670,9 +670,9 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
         # systemd's StateDirectory= is supposed to give it. The file itself only appears once
         # a client registers, which this suite has no client to do - the writability of the
         # directory is the property that was missing, and it is what the unit now provides.
-        STATE_DIR=/var/lib/send-to-influx
+        STATE_DIR=/var/lib/johomu
         [ -d "$STATE_DIR" ] || fail "systemd did not create $STATE_DIR from StateDirectory="
-        [ "$(stat -c %U "$STATE_DIR")" = "send-to-influx" ] \
+        [ "$(stat -c %U "$STATE_DIR")" = "johomu" ] \
             || fail "$STATE_DIR is owned by $(stat -c %U "$STATE_DIR"), not the service user"
         [ "$(stat -c %a "$STATE_DIR")" = "700" ] \
             || fail "$STATE_DIR is mode $(stat -c %a "$STATE_DIR"), expected 700 - it holds tokens"
@@ -682,9 +682,9 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
         # ownership and mode assertions above already cover it, and a guard that fails for a
         # missing tool is one someone switches off.
         if command -v runuser >/dev/null 2>&1; then
-            as_service_user() { runuser -u send-to-influx -- "$@"; }
+            as_service_user() { runuser -u johomu -- "$@"; }
         elif command -v su >/dev/null 2>&1; then
-            as_service_user() { su -s /bin/sh send-to-influx -c "$*"; }
+            as_service_user() { su -s /bin/sh johomu -c "$*"; }
         else
             as_service_user() { return 127; }
         fi
@@ -700,9 +700,9 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
         # And /etc must NOT have been loosened to achieve it: the state moved out precisely so
         # the service user does not get write access to the directory holding settings.yaml
         # and the credential store.
-        [ "$(stat -c %U /etc/send-to-influx)" = "root" ] \
-            || fail "/etc/send-to-influx is no longer root-owned - the state file should have moved, not /etc opened up"
-        pass "/etc/send-to-influx stayed root-owned"
+        [ "$(stat -c %U /etc/johomu)" = "root" ] \
+            || fail "/etc/johomu is no longer root-owned - the state file should have moved, not /etc opened up"
+        pass "/etc/johomu stayed root-owned"
     fi
     # Nothing was *lost* by moving diagnostics to stderr: the journal must still capture them.
     # This deliberately does not claim to prove *which* stream they came from - systemd captures
@@ -717,7 +717,7 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
     # case, not the unlikely one.
     journal_ok=0
     for _ in $(seq 1 10); do
-        service_journal="$(journalctl -u send-to-influx --no-pager 2>/dev/null || true)"
+        service_journal="$(journalctl -u johomu --no-pager 2>/dev/null || true)"
         if grep -q "Starting johomu" <<< "$service_journal"; then
             journal_ok=1; break
         fi
@@ -754,32 +754,32 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
         done
     fi
     if [ "$journald_forward" = "yes" ]; then
-        systemctl restart send-to-influx >/dev/null 2>&1 || true
+        systemctl restart johomu >/dev/null 2>&1 || true
         log_ok=0
         for _ in $(seq 1 15); do
-            if grep -q "Starting johomu" /var/log/send-to-influx.log 2>/dev/null; then
+            if grep -q "Starting johomu" /var/log/johomu.log 2>/dev/null; then
                 log_ok=1; break
             fi
             sleep 1
         done
         if [ "$log_ok" = 1 ]; then
-            pass "rsyslog routes the service's logging to /var/log/send-to-influx.log"
+            pass "rsyslog routes the service's logging to /var/log/johomu.log"
         else
             # Every line guarded: this block only runs when something is already wrong, and under
             # `set -euo pipefail` an unguarded `grep -c` on an empty file or `grep -o` with no match
             # exits 1 and takes the run down mid-dump - which previously stopped the output before
             # the useful part.
-            echo "  logfile: $(ls -l /var/log/send-to-influx.log 2>&1 || true)"
-            echo "  logfile lines: $(wc -l < /var/log/send-to-influx.log 2>/dev/null || echo 0)"
-            journal_json="$(journalctl -u send-to-influx -o json --no-pager -n 1 2>/dev/null || true)"
+            echo "  logfile: $(ls -l /var/log/johomu.log 2>&1 || true)"
+            echo "  logfile lines: $(wc -l < /var/log/johomu.log 2>/dev/null || echo 0)"
+            journal_json="$(journalctl -u johomu -o json --no-pager -n 1 2>/dev/null || true)"
             echo "  identifier: $(grep -o '"SYSLOG_IDENTIFIER":"[^"]*"' <<< "$journal_json" | head -1 || true)"
-            # Count OUR lines specifically - syslog renders them as "send-to-influx[pid]:" - not any
+            # Count OUR lines specifically - syslog renders them as "johomu[pid]:" - not any
             # line merely mentioning the string, which also matches systemd's own unit messages and
             # made an earlier version of this dump misleading.
-            echo "  our lines in syslog: $(grep -c 'send-to-influx\[' /var/log/syslog 2>/dev/null || echo 0)"
-            echo "  any mention in syslog: $(grep -c 'send-to-influx' /var/log/syslog 2>/dev/null || echo 0)"
+            echo "  our lines in syslog: $(grep -c 'johomu\[' /var/log/syslog 2>/dev/null || echo 0)"
+            echo "  any mention in syslog: $(grep -c 'johomu' /var/log/syslog 2>/dev/null || echo 0)"
             echo "  rsyslog loaded our rule: $(pgrep -x rsyslogd >/dev/null 2>&1 && echo 'rsyslogd running' || echo 'rsyslogd absent')"
-            fail "/var/log/send-to-influx.log captured no startup line although journald->syslog forwarding was proven working"
+            fail "/var/log/johomu.log captured no startup line although journald->syslog forwarding was proven working"
         fi
     else
         echo "note: NOT VERIFIED - journald->syslog forwarding is not active here" \
@@ -792,22 +792,22 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
     # settled process and the upgrade starts from the state this scenario is about.
     active_ok=0
     for _ in $(seq 1 15); do
-        if systemctl is-active --quiet send-to-influx; then
+        if systemctl is-active --quiet johomu; then
             active_ok=1; break
         fi
         sleep 1
     done
-    [ "$active_ok" = 1 ] || fail "service did not reach 'active' before the restart-on-upgrade scenario (state: $(systemctl is-active send-to-influx 2>&1 || true))"
-    pid_before=$(systemctl show -p MainPID --value send-to-influx)
+    [ "$active_ok" = 1 ] || fail "service did not reach 'active' before the restart-on-upgrade scenario (state: $(systemctl is-active johomu 2>&1 || true))"
+    pid_before=$(systemctl show -p MainPID --value johomu)
     SERVICE_DIAG_SINCE="$(date '+%Y-%m-%d %H:%M:%S')"
     upgrade_and_assert_silent "upgrade with running service"
     grep -q "has been restarted" <<<"$LAST_UPGRADE_OUTPUT" || fail "expected the restarted upgrade message"
-    systemctl is-active --quiet send-to-influx || fail "service not active after restart-on-upgrade"
-    pid_after=$(systemctl show -p MainPID --value send-to-influx)
+    systemctl is-active --quiet johomu || fail "service not active after restart-on-upgrade"
+    pid_after=$(systemctl show -p MainPID --value johomu)
     [ "$pid_before" != "$pid_after" ] || fail "MainPID unchanged - service was not actually restarted"
     # preinst stops the service before removing the venv and leaves a marker for postinst;
     # one left behind would make a later configure start a service the operator stopped.
-    [ ! -e /run/send-to-influx.restart-after-upgrade ] || fail "preinst's restart marker was left behind after the upgrade"
+    [ ! -e /run/johomu.restart-after-upgrade ] || fail "preinst's restart marker was left behind after the upgrade"
     SERVICE_DIAG_SINCE=""
     pass "restart-on-upgrade: service restarted (pid $pid_before -> $pid_after) and active"
 
@@ -825,22 +825,22 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
     mkdir "$ctrl/shim"
     cat > "$ctrl/shim/rm" <<SHIM
 #!/bin/sh
-if [ "\$*" = "-rf /opt/send-to-influx/venv" ]; then
-    systemctl is-active send-to-influx > "$ctrl/state-at-rm" 2>&1 || true
+if [ "\$*" = "-rf /opt/johomu/venv" ]; then
+    systemctl is-active johomu > "$ctrl/state-at-rm" 2>&1 || true
 fi
 exec "$(command -v rm)" "\$@"
 SHIM
     chmod 755 "$ctrl/shim/rm"
     for from in active activating; do
         SERVICE_DIAG_SINCE="$(date '+%Y-%m-%d %H:%M:%S')"
-        systemctl is-active --quiet send-to-influx || fail "service not active before the preinst check ($from)"
+        systemctl is-active --quiet johomu || fail "service not active before the preinst check ($from)"
         if [ "$from" = activating ]; then
-            systemctl kill -s KILL send-to-influx
+            systemctl kill -s KILL johomu
             for _ in $(seq 1 20); do
-                [ "$(systemctl is-active send-to-influx 2>&1 || true)" = activating ] && break
+                [ "$(systemctl is-active johomu 2>&1 || true)" = activating ] && break
                 sleep 0.1
             done
-            state="$(systemctl is-active send-to-influx 2>&1 || true)"
+            state="$(systemctl is-active johomu 2>&1 || true)"
             [ "$state" = activating ] || fail "could not put the unit in its restart wait (state '$state')"
         fi
         rm -f "$ctrl/state-at-rm"
@@ -849,15 +849,15 @@ SHIM
         [ -e "$ctrl/state-at-rm" ] || fail "preinst did not remove the venv through rm -rf as the shim expects ($from)"
         state="$(cat "$ctrl/state-at-rm")"
         [ "$state" = inactive ] || fail "preinst removed the venv with the service '$state', starting from '$from' - it must stop it first"
-        [ -e /run/send-to-influx.restart-after-upgrade ] || fail "preinst stopped the service but left no marker for postinst ($from)"
+        [ -e /run/johomu.restart-after-upgrade ] || fail "preinst stopped the service but left no marker for postinst ($from)"
         upgrade_and_assert_silent "upgrade after preinst stopped the service ($from)"
         grep -q "has been restarted" <<<"$LAST_UPGRADE_OUTPUT" || fail "expected the restarted upgrade message after preinst stopped the service ($from)"
-        systemctl is-active --quiet send-to-influx || fail "service not started again after preinst stopped it ($from)"
-        [ ! -e /run/send-to-influx.restart-after-upgrade ] || fail "postinst left the restart marker behind ($from)"
+        systemctl is-active --quiet johomu || fail "service not started again after preinst stopped it ($from)"
+        [ ! -e /run/johomu.restart-after-upgrade ] || fail "postinst left the restart marker behind ($from)"
         SERVICE_DIAG_SINCE=""
         pass "preinst stops the service before removing the venv, from '$from', and postinst starts it again"
         # Settle before the next round, as above, so its kill lands on a running process.
-        for _ in $(seq 1 15); do systemctl is-active --quiet send-to-influx && break; sleep 1; done
+        for _ in $(seq 1 15); do systemctl is-active --quiet johomu && break; sleep 1; done
         sleep 2
     done
     rm -rf "$ctrl"
@@ -867,7 +867,7 @@ fi
 
 # --- Scenario: reconfigure applies answers; stored creds satisfy blank secrets
 echo "=== scenario: dpkg-reconfigure ==="
-out=$(dpkg-reconfigure -fnoninteractive send-to-influx 2>&1) || { echo "$out"; fail "reconfigure failed"; }
+out=$(dpkg-reconfigure -fnoninteractive johomu 2>&1) || { echo "$out"; fail "reconfigure failed"; }
 if [ "$CREDS_WORK" = 1 ]; then
     grep -qi "Hue not fully configured" <<<"$out" && { echo "$out"; fail "reconfigure warned despite stored hue-user credential"; }
     # The blank mqtt-password prompt must likewise be satisfied by the stored
@@ -912,11 +912,11 @@ if [ "$CREDS_WORK" = 1 ]; then
     # reconfigure with a changed URL and a blank secret: the stored token must
     # satisfy the secret requirement (no warning, auto-enable unblocked) AND
     # the new URL must still be applied - not silently dropped.
-    printf 'ci-test-influx-token' | /usr/sbin/send-to-influx-set-credential influx-token >/dev/null
+    printf 'ci-test-influx-token' | /usr/sbin/johomu-set-credential influx-token >/dev/null
     debconf-set-selections <<'EOF'
-send-to-influx send-to-influx/influx-url string http://influx-changed.example.com:8086
+johomu johomu/influx-url string http://influx-changed.example.com:8086
 EOF
-    out=$(dpkg-reconfigure -fnoninteractive send-to-influx 2>&1) || { echo "$out"; fail "reconfigure with stored token failed"; }
+    out=$(dpkg-reconfigure -fnoninteractive johomu 2>&1) || { echo "$out"; fail "reconfigure with stored token failed"; }
     grep -qi "not provided - skipping" <<<"$out" && { echo "$out"; fail "stored influx-token did not satisfy the blank secret"; }
     # --ensure-influx-storage is expected to fail here (the URL points at
     # nothing) - but it must fail on the *connection*, never on decrypting
@@ -934,9 +934,9 @@ EOF
     # silently dropped.
     sum_cred=$(md5sum < "$CREDSTORE/influx-token.cred")
     debconf-set-selections <<'EOF'
-send-to-influx send-to-influx/influx-secret password ci-rotated-token
+johomu johomu/influx-secret password ci-rotated-token
 EOF
-    out=$(dpkg-reconfigure -fnoninteractive send-to-influx 2>&1) || { echo "$out"; fail "token-rotation reconfigure failed"; }
+    out=$(dpkg-reconfigure -fnoninteractive johomu 2>&1) || { echo "$out"; fail "token-rotation reconfigure failed"; }
     [ "$(md5sum < "$CREDSTORE/influx-token.cred")" != "$sum_cred" ] || fail "secret entered with blank identity did not rotate the stored token"
     pass "reconfigure: a new secret alone rotates the stored influx-token"
 fi
@@ -945,7 +945,7 @@ fi
 echo "=== scenario: question visibility at priority high ==="
 # teletype frontend at priority high (debconf's default threshold): blank the
 # three InfluxDB prompts, pick "1" (hue) at the multiselect, blank the rest.
-out=$(on_teletype $'\n\n\n1\n\n\n\n\n\n' dpkg-reconfigure -p high send-to-influx) || true
+out=$(on_teletype $'\n\n\n1\n\n\n\n\n\n' dpkg-reconfigure -p high johomu) || true
 assert_teletype_used "$out" "question visibility, hue selected"
 grep -q "Hue bridge hostname" <<<"$out" || { echo "$out"; fail "hue-host not shown at priority high"; }
 grep -q "Hue bridge username" <<<"$out" || fail "hue-user not shown at priority high"
@@ -958,7 +958,7 @@ pass "per-source questions appear at priority high; mqtt questions correctly abs
 
 # Same frontend/priority, selecting nuki (choice 9) instead: the three
 # shared-MQTT-block questions must now all be shown.
-out=$(on_teletype $'\n\n\n9\n\n\n\n\n\n' dpkg-reconfigure -p high send-to-influx) || true
+out=$(on_teletype $'\n\n\n9\n\n\n\n\n\n' dpkg-reconfigure -p high johomu) || true
 assert_teletype_used "$out" "question visibility, nuki selected"
 grep -q "MQTT broker hostname" <<<"$out" || { echo "$out"; fail "mqtt-broker-host not shown at priority high with nuki selected"; }
 grep -q "MQTT broker username" <<<"$out" || fail "mqtt-username not shown at priority high with nuki selected"
@@ -974,44 +974,44 @@ pass "shared mqtt questions appear at priority high when an MQTT source is selec
 # hard-fails unit startup with 243/CREDENTIALS).
 echo "=== scenario: incoherent MQTT auth (username, no password) ==="
 if [ "$CREDS_WORK" = 1 ]; then
-    /usr/sbin/send-to-influx-set-credential mqtt-password --remove >/dev/null
+    /usr/sbin/johomu-set-credential mqtt-password --remove >/dev/null
 fi
 debconf-set-selections <<'EOF'
-send-to-influx send-to-influx/sources-to-configure multiselect nuki
-send-to-influx send-to-influx/mqtt-broker-host string ci-mqtt-broker.example.com
-send-to-influx send-to-influx/mqtt-username string ci-mqtt-reader
-send-to-influx send-to-influx/mqtt-password password
+johomu johomu/sources-to-configure multiselect nuki
+johomu johomu/mqtt-broker-host string ci-mqtt-broker.example.com
+johomu johomu/mqtt-username string ci-mqtt-reader
+johomu johomu/mqtt-password password
 EOF
-out=$(dpkg-reconfigure -fnoninteractive send-to-influx 2>&1) || { echo "$out"; fail "incoherent-auth reconfigure failed"; }
+out=$(dpkg-reconfigure -fnoninteractive johomu 2>&1) || { echo "$out"; fail "incoherent-auth reconfigure failed"; }
 grep -qi "username given without a password" <<<"$out" \
     || { echo "$out"; fail "expected the incoherent-auth warning instead of auto-enabling"; }
 pass "incoherent MQTT auth warns instead of auto-enabling"
 
 # --- Scenario: purge -----------------------------------------------------------
 echo "=== scenario: purge ==="
-dpkg -P send-to-influx >/dev/null 2>&1 || dpkg -P send-to-influx
-[ ! -e /etc/send-to-influx ] || fail "/etc/send-to-influx survived purge"
+dpkg -P johomu >/dev/null 2>&1 || dpkg -P johomu
+[ ! -e /etc/johomu ] || fail "/etc/johomu survived purge"
 # systemd removes a StateDirectory only on `systemctl clean`, never on package removal, so
 # postrm has to take it - it holds OAuth client registrations and hashed refresh tokens, which
 # must not outlive the package.
-[ ! -e /var/lib/send-to-influx ] || fail "/var/lib/send-to-influx survived purge (OAuth state)"
-[ ! -e /etc/systemd/system/send-to-influx.service.d ] || fail "systemd drop-in directory survived purge"
-getent passwd send-to-influx >/dev/null 2>&1 && fail "service user survived purge"
+[ ! -e /var/lib/johomu ] || fail "/var/lib/johomu survived purge (OAuth state)"
+[ ! -e /etc/systemd/system/johomu.service.d ] || fail "systemd drop-in directory survived purge"
+getent passwd johomu >/dev/null 2>&1 && fail "service user survived purge"
 if [ "$HAVE_SYSTEMD" = 1 ]; then
-    systemctl is-active --quiet send-to-influx 2>/dev/null && fail "service still active after purge"
+    systemctl is-active --quiet johomu 2>/dev/null && fail "service still active after purge"
 fi
-grep -q . < <(debconf-show send-to-influx 2>/dev/null) && fail "debconf answers survived purge"
+grep -q . < <(debconf-show johomu 2>/dev/null) && fail "debconf answers survived purge"
 # postinst creates the venv's python3.X symlinks itself, so dpkg does not own them
-# and will not remove them - without postrm's cleanup /opt/send-to-influx survives a
+# and will not remove them - without postrm's cleanup /opt/johomu survives a
 # purge as a directory of dangling symlinks.
-[ ! -e /opt/send-to-influx ] || fail "/opt/send-to-influx survived purge: $(ls -R /opt/send-to-influx | head -5)"
+[ ! -e /opt/johomu ] || fail "/opt/johomu survived purge: $(ls -R /opt/johomu | head -5)"
 # The rsyslog/logrotate config files themselves are real conffiles, removed by
 # dpkg's own purge handling; the dedicated logfile and any rotated/compressed
 # backups are runtime-created (by rsyslog, not the package) and need postrm's
 # own explicit cleanup.
-[ ! -e /etc/rsyslog.d/49-send-to-influx.conf ] || fail "rsyslog conffile survived purge"
-[ ! -e /etc/logrotate.d/send-to-influx ] || fail "logrotate conffile survived purge"
-ls /var/log/send-to-influx.log* >/dev/null 2>&1 && fail "log file/backups survived purge"
+[ ! -e /etc/rsyslog.d/49-johomu.conf ] || fail "rsyslog conffile survived purge"
+[ ! -e /etc/logrotate.d/johomu ] || fail "logrotate conffile survived purge"
+ls /var/log/johomu.log* >/dev/null 2>&1 && fail "log file/backups survived purge"
 pass "purge: config, credentials, drop-in, user, debconf answers, and log files all removed"
 
 # --- Scenario: nothing configured stops the service and is not respawned ----
@@ -1031,21 +1031,21 @@ echo "=== scenario: nothing configured stops the service and is not respawned ==
 if [ "$HAVE_SYSTEMD" = 1 ]; then
     dpkg -i "$DEB" >/dev/null 2>&1 || dpkg -i "$DEB"
     grep -qE '^sources:\s*$' "$SETTINGS" || fail "expected a bare 'sources:' on a fully-defaulted install, got: $(grep '^sources:' "$SETTINGS")"
-    systemctl enable --now send-to-influx >/dev/null 2>&1
+    systemctl enable --now johomu >/dev/null 2>&1
     sleep 8  # past RestartSec (5s) - a bounce would already have happened by now
-    systemctl is-active --quiet send-to-influx \
+    systemctl is-active --quiet johomu \
         && fail "service is still active with nothing configured - should have exited"
-    systemctl is-failed --quiet send-to-influx \
-        || fail "service should report as failed (not just inactive) so monitoring notices - got: $(systemctl is-active send-to-influx)"
-    restarts_1=$(systemctl show -p NRestarts --value send-to-influx)
+    systemctl is-failed --quiet johomu \
+        || fail "service should report as failed (not just inactive) so monitoring notices - got: $(systemctl is-active johomu)"
+    restarts_1=$(systemctl show -p NRestarts --value johomu)
     sleep 8
-    restarts_2=$(systemctl show -p NRestarts --value send-to-influx)
+    restarts_2=$(systemctl show -p NRestarts --value johomu)
     [ "$restarts_1" = "$restarts_2" ] \
         || fail "service was respawned ($restarts_1 -> $restarts_2 restarts) - RestartPreventExitStatus=1 did not take effect"
-    grep -q "No sources are configured" < <(journalctl -u send-to-influx --no-pager 2>/dev/null) \
+    grep -q "No sources are configured" < <(journalctl -u johomu --no-pager 2>/dev/null) \
         || fail "expected the 'no sources are configured' message in the journal"
     pass "nothing configured: service logs plainly, stops, reports failed, and is not respawned by systemd"
-    dpkg -P send-to-influx >/dev/null 2>&1 || dpkg -P send-to-influx
+    dpkg -P johomu >/dev/null 2>&1 || dpkg -P johomu
 else
     echo "note: skipping nothing-configured scenario (systemd not running here)"
 fi

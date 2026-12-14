@@ -1,4 +1,4 @@
-"""send-to-influx-set-credential: the credential CLI for the packaged install.
+"""johomu-set-credential: the credential CLI for the packaged install.
 
 Manages secrets in systemd-creds for the packaged .deb/systemd install, and makes small
 direct edits to settings.yaml alongside them.
@@ -44,15 +44,15 @@ from johomu.credentials import (
     slot_credential_names,
 )
 
-DEFAULT_SETTINGS_PATH = "/etc/send-to-influx/settings.yaml"
+DEFAULT_SETTINGS_PATH = "/etc/johomu/settings.yaml"
 # The pristine example the package ships; postinst copies it into place on a fresh
 # install and --ensure-section below back-fills individual sections from it on an
 # upgrade (settings.yaml itself is never rewritten wholesale - see build-deb.sh).
-DEFAULT_EXAMPLE_PATH = "/usr/share/send-to-influx/example_settings.yaml"
+DEFAULT_EXAMPLE_PATH = "/usr/share/johomu/example_settings.yaml"
 # The collector settings, in the service's state directory, and the example they are back-filled
 # from, which ships beside the settings example.  See johomu/settings_split.py for which settings
 # live where.
-DEFAULT_COLLECTORS_PATH = "/var/lib/send-to-influx/collectors.yaml"
+DEFAULT_COLLECTORS_PATH = "/var/lib/johomu/collectors.yaml"
 COLLECTORS_EXAMPLE_NAME = "example_collectors.yaml"
 # Timeouts for the commands this CLI runs. Sized to the work rather than shared:
 # a version banner is immediate, a TPM-backed encrypt or decrypt is not, and a
@@ -62,8 +62,8 @@ VERSION_TIMEOUT_SECONDS = 10
 CREDS_TIMEOUT_SECONDS = 30
 DAEMON_RELOAD_TIMEOUT_SECONDS = 60
 
-CREDSTORE_DIR = "/etc/send-to-influx/credstore.encrypted"
-DROPIN_DIR = "/etc/systemd/system/send-to-influx.service.d"
+CREDSTORE_DIR = "/etc/johomu/credstore.encrypted"
+DROPIN_DIR = "/etc/systemd/system/johomu.service.d"
 DROPIN_PATH = os.path.join(DROPIN_DIR, "50-credentials.conf")
 MIN_SYSTEMD_CREDS_VERSION = 250
 HTTP_TIMEOUT_SECONDS = 5
@@ -450,7 +450,7 @@ def _atomic_write(path, content):  # noqa: DOC503
     """Write content to path atomically, preserving the original file's owner and mode.
 
     Uses a temp file plus os.replace. A naive rewrite would otherwise land owned by
-    whoever ran this script instead of send-to-influx:send-to-influx 0600/0644.
+    whoever ran this script instead of johomu:johomu 0600/0644.
 
     If path is a symlink in a directory only root or the caller can change (see
     _in_trusted_directory), writes through to its resolved target instead of
@@ -1020,7 +1020,7 @@ def _ensure_influx_storage(name, settings_path=None, credstore_dir=None) -> None
         influx = (settings or {}).get("influx") or {}
         url = influx.get("url", "").rstrip("/")
         if not url:
-            logging.warning("send-to-influx-set-credential: no influx.url configured, skipping storage creation")
+            logging.warning("johomu-set-credential: no influx.url configured, skipping storage creation")
             return
         # Must match johomu/influx.py's own verify=not insecure - otherwise this
         # would fail (falls into the broad except below, logged as an opaque TLS
@@ -1419,7 +1419,7 @@ def _cmd_set_field(dotted_path, value, settings_path, collectors_path=None):
         raise CredentialCliError(
             f"'{dotted_path}' is a credential field - --set-field only writes plain, "
             f"non-secret values, and would put it back into {settings_path} in plaintext. "
-            f"Use 'send-to-influx-set-credential {credential_name}' instead."
+            f"Use 'johomu-set-credential {credential_name}' instead."
         )
     if field and classify(top_key, field) == COLLECTOR:
         settings_path = collectors_path or DEFAULT_COLLECTORS_PATH
@@ -1520,7 +1520,7 @@ def _build_parser():
 
 def _require_root():
     if os.geteuid() != 0:
-        raise CredentialCliError("must be run as root (sudo) - it writes /etc/send-to-influx and systemd unit config")
+        raise CredentialCliError("must be run as root (sudo) - it writes /etc/johomu and systemd unit config")
 
 
 def main(argv=None):
@@ -1543,7 +1543,7 @@ def main(argv=None):
             _cmd_detect_influx_version(args.detect_influx_version)
             return 0
 
-        # Everything else writes to /etc/send-to-influx and/or systemd unit config,
+        # Everything else writes to /etc/johomu and/or systemd unit config,
         # or (--list) reads credstore_dir - which is 0700 root:root, so a non-root
         # caller wouldn't get a PermissionError here, just os.path.isfile() silently
         # returning False for every credential and --list misreporting everything
@@ -1572,7 +1572,7 @@ def main(argv=None):
             _cmd_set(args.name, args.settings)
         return 0
     except CredentialCliError as exc:
-        print(f"send-to-influx-set-credential: {exc}", file=sys.stderr)
+        print(f"johomu-set-credential: {exc}", file=sys.stderr)
         return 1
 
 

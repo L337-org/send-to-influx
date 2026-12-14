@@ -403,8 +403,8 @@ class TestValidateSettings:
         del sample_settings["influx"]["url"]
         with caplog.at_level("CRITICAL"):
             with pytest.raises(ConfigError):
-                validate_settings(sample_settings, settings_path="/etc/send-to-influx/settings.yaml")
-        assert any("/etc/send-to-influx/settings.yaml: influx.url is required" in r.message for r in caplog.records)
+                validate_settings(sample_settings, settings_path="/etc/johomu/settings.yaml")
+        assert any("/etc/johomu/settings.yaml: influx.url is required" in r.message for r in caplog.records)
         assert not any("settings.yaml: influx.url is required" == r.message for r in caplog.records)
 
     def test_invalid_mqtt_broker_port_raises_config_error(self, sample_settings):
@@ -518,7 +518,7 @@ class TestConfigWarningCaveat:
     def test_under_the_service_the_caveat_is_omitted(self, monkeypatch, caplog):
         """With the directory present the value was substituted, so a warning really does
         mean unset - saying otherwise would be misdirection."""
-        monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/run/credentials/send-to-influx.service")
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/run/credentials/johomu.service")
         with caplog.at_level("WARNING"):
             validate_settings(dict(self.SETTINGS), warn=True)
         assert "not visible outside the service" not in caplog.text
@@ -669,10 +669,8 @@ class TestGetClass:
         with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             with patch("johomu.philipshue.Hue") as mock_hue:
-                get_class("hue", settings_file="/etc/send-to-influx/settings.yaml")
-                mock_hue.assert_called_once_with(
-                    "hue", settings_file="/etc/send-to-influx/settings.yaml", instance=None
-                )
+                get_class("hue", settings_file="/etc/johomu/settings.yaml")
+                mock_hue.assert_called_once_with("hue", settings_file="/etc/johomu/settings.yaml", instance=None)
 
     def test_get_class_datahandler_is_not_selectable(self):
         """get_class('DataHandler') raises ConfigError - it's the abstract base, not a real source."""
@@ -1085,7 +1083,7 @@ class TestRenderValues:
 
 class TestLogRecordsCannotForgeAnEntry:
     """Every entry begins with a timestamp, and the packaged install sends them to
-    `/var/log/send-to-influx.log` through rsyslog - a plain, line-oriented file. A newline
+    `/var/log/johomu.log` through rsyslog - a plain, line-oriented file. A newline
     anywhere in a record therefore lets whatever follows start a line of its own, and that
     line can be written to look exactly like a genuine entry.
 

@@ -190,12 +190,12 @@ class TestMain:
             patch("johomu.cli.time.sleep", side_effect=SystemExit(0)),
             patch(
                 "johomu.cli.sys.argv",
-                ["johomu", "-s", "zappi", "--settings", "/etc/send-to-influx/settings.yaml"],
+                ["johomu", "-s", "zappi", "--settings", "/etc/johomu/settings.yaml"],
             ),
         ):
             with pytest.raises(SystemExit):
                 cli.main()
-            mock_get_class.assert_called_once_with("zappi", "/etc/send-to-influx/settings.yaml", instance="zappi")
+            mock_get_class.assert_called_once_with("zappi", "/etc/johomu/settings.yaml", instance="zappi")
 
     def test_main_registers_sigterm_handler(self, mock_main_deps):
         """main registers signal_handler for both SIGINT and SIGTERM."""
@@ -514,7 +514,7 @@ octopus:
             patch("johomu.cli.johomu.configure_logging") as mock_configure_logging,
         ):
             mock_load_settings.return_value = {
-                "logfile": "/tmp/send-to-influx-test.log",
+                "logfile": "/tmp/johomu-test.log",
                 "log_max_bytes": 123,
                 "log_backup_count": 7,
             }
@@ -1482,7 +1482,7 @@ class TestConfigureLogging:
         before = set(root.handlers)
         try:
             with pytest.raises(ConfigError, match="Cannot open logfile"):
-                configure_logging(logfile="/nonexistent-directory/send-to-influx.log")
+                configure_logging(logfile="/nonexistent-directory/johomu.log")
         finally:
             self._remove_handlers(root, [h for h in root.handlers if h not in before])
 
@@ -1515,10 +1515,10 @@ class TestMaybeStartMcpServer:
         start.assert_not_called()
 
     def test_enabled_settings_start_the_server_thread(self):
-        args = SimpleNamespace(print=False, dump=False, settings="/etc/send-to-influx/settings.yaml")
+        args = SimpleNamespace(print=False, dump=False, settings="/etc/johomu/settings.yaml")
         with patch("johomu.mcpserver.start_mcp_server_thread") as start:
             result = cli.maybe_start_mcp_server(self.ENABLED_SETTINGS, args)
-        start.assert_called_once_with(self.ENABLED_SETTINGS, "/etc/send-to-influx/settings.yaml", supervisor=None)
+        start.assert_called_once_with(self.ENABLED_SETTINGS, "/etc/johomu/settings.yaml", supervisor=None)
         assert result is start.return_value
 
     def test_main_does_not_start_mcp_server_when_nothing_configured(self):

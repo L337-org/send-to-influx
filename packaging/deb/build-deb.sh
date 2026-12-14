@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build a .deb package for send-to-influx.
+# Build a .deb package for johomu.
 #
 # Bundles the app and its Python dependencies into a venv under
-# /opt/send-to-influx, with a systemd unit to run it as a service.
+# /opt/johomu, with a systemd unit to run it as a service.
 #
 # The package is Architecture: all - the app and its dependencies are pure
 # Python with pure-Python fallbacks for any optional compiled accelerators
@@ -47,7 +47,7 @@ if [ -e "$REPO_ROOT/build" ] && [ "${ALLOW_STALE_BUILD_DIR:-0}" != "1" ]; then
     echo "shipping the wrong code. Remove it and re-run:  rm -rf '$REPO_ROOT/build'" >&2
     exit 1
 fi
-PKG_NAME="send-to-influx"
+PKG_NAME="johomu"
 # The Python distribution the venv installs, `[project].name` in pyproject.toml, which is not the
 # Debian package name above.
 DIST_NAME="johomu"
@@ -74,13 +74,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# /etc/send-to-influx ships as an (empty) directory even though settings.yaml
+# /etc/johomu ships as an (empty) directory even though settings.yaml
 # itself is no longer packaged (see the /usr/share example note below): dpkg
 # then keeps owning the directory across upgrades from versions that *did*
 # ship a file inside it, instead of warning "unable to delete old directory:
 # Directory not empty" on the first upgrade past that change.
-mkdir -p "$PKG_ROOT/DEBIAN" "$PKG_ROOT/opt/send-to-influx" "$PKG_ROOT/usr/share/send-to-influx" \
-    "$PKG_ROOT/etc/send-to-influx" "$PKG_ROOT/lib/systemd/system" "$PKG_ROOT/usr/sbin"
+mkdir -p "$PKG_ROOT/DEBIAN" "$PKG_ROOT/opt/johomu" "$PKG_ROOT/usr/share/johomu" \
+    "$PKG_ROOT/etc/johomu" "$PKG_ROOT/lib/systemd/system" "$PKG_ROOT/usr/sbin"
 
 if ! command -v uv >/dev/null 2>&1; then
     echo "error: uv is required to build the package: the dependencies are installed from" >&2
@@ -94,7 +94,7 @@ echo "Building venv payload from $REPO_ROOT ..."
 # symlink to whatever created it, and only /usr/bin/python3 exists on the target (see above).
 # --without-pip: uv installs everything below, and nothing at runtime installs packages, so
 # pip (and the setuptools some Pythons seed beside it) would only ship unused, unlocked code.
-"$BUILD_PYTHON" -m venv --without-pip "$PKG_ROOT/opt/send-to-influx/venv"
+"$BUILD_PYTHON" -m venv --without-pip "$PKG_ROOT/opt/johomu/venv"
 # Exactly the locked runtime dependencies, hash-checked, and then the package itself with
 # --no-deps so nothing outside the lock can be resolved in. --locked fails the build if
 # uv.lock no longer matches pyproject.toml, rather than quietly shipping a re-resolution.
@@ -106,9 +106,9 @@ uv export --project "$REPO_ROOT" --locked --no-dev --no-emit-project \
     --format requirements.txt --quiet -o "$LOCKED_REQUIREMENTS"
 # --link-mode=copy because uv otherwise links files from its cache, and nothing that ships
 # should share an inode with a cache the steps below would then be editing through.
-uv pip install --python "$PKG_ROOT/opt/send-to-influx/venv/bin/python" --link-mode=copy \
+uv pip install --python "$PKG_ROOT/opt/johomu/venv/bin/python" --link-mode=copy \
     --require-hashes --no-deps --quiet -r "$LOCKED_REQUIREMENTS"
-uv pip install --python "$PKG_ROOT/opt/send-to-influx/venv/bin/python" --link-mode=copy \
+uv pip install --python "$PKG_ROOT/opt/johomu/venv/bin/python" --link-mode=copy \
     --no-deps --quiet "$REPO_ROOT"
 
 # The installers bake the venv's *build-time* staging path (this script's mktemp -d, not
@@ -117,8 +117,8 @@ uv pip install --python "$PKG_ROOT/opt/send-to-influx/venv/bin/python" --link-mo
 # or the resulting .deb installs "successfully" but every entry point is
 # non-executable ("cannot execute: required file not found", a missing
 # shebang interpreter) and activate exports the wrong VIRTUAL_ENV.
-VENV_STAGING_PATH="$PKG_ROOT/opt/send-to-influx/venv"
-VENV_INSTALL_PATH="/opt/send-to-influx/venv"
+VENV_STAGING_PATH="$PKG_ROOT/opt/johomu/venv"
+VENV_INSTALL_PATH="/opt/johomu/venv"
 # -I skips binary files (e.g. the python3 symlink target); the process substitution
 # (rather than a literal `| while`) plus `|| true` keeps `grep` finding zero matches
 # from tripping `set -o pipefail` and aborting the whole build.
@@ -127,8 +127,8 @@ while IFS= read -r f; do
 done < <(grep -rlI "$VENV_STAGING_PATH" "$VENV_STAGING_PATH/bin" 2>/dev/null || true)
 find "$VENV_STAGING_PATH/bin" -name "*.bak" -delete
 
-# venv/bin isn't on $PATH, so send-to-influx-set-credential (meant for direct human/
-# debconf invocation, unlike the main send-to-influx binary which is only ever
+# venv/bin isn't on $PATH, so johomu-set-credential (meant for direct human/
+# debconf invocation, unlike the main johomu binary which is only ever
 # invoked via the systemd unit's absolute ExecStart= path) needs a $PATH-reachable
 # symlink. Shipped as part of the package's own file tree (built here, at package
 # build time) rather than created imperatively by postinst - /usr/local is reserved
@@ -136,7 +136,7 @@ find "$VENV_STAGING_PATH/bin" -name "*.bak" -delete
 # /usr/sbin is the correct target; and a dpkg-tracked file gets removed automatically
 # on both `dpkg -r` and `--purge`, unlike a symlink postinst/postrm would otherwise
 # have to create and clean up by hand outside dpkg's own file-list tracking.
-ln -s /opt/send-to-influx/venv/bin/send-to-influx-set-credential "$PKG_ROOT/usr/sbin/send-to-influx-set-credential"
+ln -s /opt/johomu/venv/bin/johomu-set-credential "$PKG_ROOT/usr/sbin/johomu-set-credential"
 
 # Strip any compiled extensions the dependency install happened to pull
 # in (e.g. PyYAML's / charset-normalizer's optional C accelerators) - those
@@ -146,7 +146,7 @@ ln -s /opt/send-to-influx/venv/bin/send-to-influx-set-credential "$PKG_ROOT/usr/
 # extensions, which have NO pure-Python fallback - the compiled-wheel-matrix
 # step further down re-adds those for every supported minor and both
 # architectures, which is what keeps Architecture: all honest.
-find "$PKG_ROOT/opt/send-to-influx/venv/lib" -type f \( -name "*.so" -o -name "*.pyd" \) -delete
+find "$PKG_ROOT/opt/johomu/venv/lib" -type f \( -name "*.so" -o -name "*.pyd" \) -delete
 
 # A venv's site-packages lives at lib/pythonX.Y/site-packages, named after the exact
 # major.minor of the interpreter that created it - so a target system whose python3 is
@@ -165,11 +165,11 @@ find "$PKG_ROOT/opt/send-to-influx/venv/lib" -type f \( -name "*.so" -o -name "*
 # together (below) - keeping them as one source of truth, since a target whose python3
 # is newer than the last symlinked minor would otherwise hit the exact same missing-
 # site-packages failure this change exists to prevent, just at a higher version number.
-PYTHON_MAJOR_MINOR="$("$PKG_ROOT/opt/send-to-influx/venv/bin/python" -c \
+PYTHON_MAJOR_MINOR="$("$PKG_ROOT/opt/johomu/venv/bin/python" -c \
     'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
 PYTHON_MIN_SUPPORTED_MINOR=11
 PYTHON_MAX_SUPPORTED_MINOR=30
-VENV_LIB_DIR="$PKG_ROOT/opt/send-to-influx/venv/lib"
+VENV_LIB_DIR="$PKG_ROOT/opt/johomu/venv/lib"
 # Read the version from the venv while its site-packages is still at the path the
 # interpreter computes (lib/python<major.minor>/) - after the rename below it is not
 # on sys.path at all. Run it from a neutral cwd too: `python -c` puts the current
@@ -179,7 +179,7 @@ VENV_LIB_DIR="$PKG_ROOT/opt/send-to-influx/venv/lib"
 # package. That masked this exact ordering bug (the lookup appeared to work while
 # silently consulting the wrong thing) and is the same failure class as building
 # from a stale build/ directory.
-VERSION="$(cd / && "$PKG_ROOT/opt/send-to-influx/venv/bin/python" -c \
+VERSION="$(cd / && "$PKG_ROOT/opt/johomu/venv/bin/python" -c \
     "from importlib.metadata import version; print(version('${DIST_NAME}'))")"
 
 # Give the real site-packages directory a version-INDEPENDENT name and point every
@@ -366,8 +366,8 @@ fi
 VERSION="${DEB_VERSION_OVERRIDE:-$VERSION}"
 
 # The example settings ship under /usr/share; postinst copies them to
-# /etc/send-to-influx/settings.yaml only if that file doesn't exist yet.
-# Deliberately NOT a dpkg conffile: postinst and send-to-influx-set-credential
+# /etc/johomu/settings.yaml only if that file doesn't exist yet.
+# Deliberately NOT a dpkg conffile: postinst and johomu-set-credential
 # write debconf answers/sentinels into settings.yaml, and dpkg's conffile
 # machinery treats any such write as a local modification - guaranteeing a
 # confusing "modified (by you or by a script)" prompt on every upgrade that
@@ -378,7 +378,10 @@ VERSION="${DEB_VERSION_OVERRIDE:-$VERSION}"
 # maintainer scripts, removed by postrm on purge). Upgrades never touch the
 # file at all - the earlier conffile-shipped copy simply goes obsolete in
 # dpkg's records and stays in place on disk.
-cp "$REPO_ROOT/example_settings.yaml" "$PKG_ROOT/usr/share/send-to-influx/example_settings.yaml"
+cp "$REPO_ROOT/example_settings.yaml" "$PKG_ROOT/usr/share/johomu/example_settings.yaml"
+# The collector settings example, copied into the state directory by postinst on the same terms:
+# only if missing, never a conffile, because the service and an MCP client write that file.
+cp "$REPO_ROOT/example_collectors.yaml" "$PKG_ROOT/usr/share/johomu/example_collectors.yaml"
 
 # The Nuki device-tag migration, shipped alongside the example so an apt install can run it
 # without cloning the repo. Deliberately NOT a pyproject.toml entry point and not on $PATH:
@@ -386,20 +389,20 @@ cp "$REPO_ROOT/example_settings.yaml" "$PKG_ROOT/usr/share/send-to-influx/exampl
 # the package or the service ever invokes it - see UPGRADING.md and the script's own docstring
 # for why it must be a deliberate, hand-run act. It needs `requests`, which this package keeps
 # in its own venv rather than as a system dependency, so UPGRADING.md documents running it with
-# /opt/send-to-influx/venv/bin/python3 - a bare `python3` only works where python3-requests
+# /opt/johomu/venv/bin/python3 - a bare `python3` only works where python3-requests
 # happens to be installed.
-cp "$REPO_ROOT/scripts/migrate-nuki-device-tag.py" "$PKG_ROOT/usr/share/send-to-influx/migrate-nuki-device-tag.py"
-chmod 755 "$PKG_ROOT/usr/share/send-to-influx/migrate-nuki-device-tag.py"
+cp "$REPO_ROOT/scripts/migrate-nuki-device-tag.py" "$PKG_ROOT/usr/share/johomu/migrate-nuki-device-tag.py"
+chmod 755 "$PKG_ROOT/usr/share/johomu/migrate-nuki-device-tag.py"
 
 # UPGRADING.md travels with it: the script's summary output means little without the narrative
 # of what changed, when to run each phase, and how to verify before the irreversible one. Kept
 # beside the script rather than in /usr/share/doc, which this package does not otherwise use -
 # adding a directory there would mean dpkg managing its ownership across upgrades for one file,
 # and the instructions are most useful next to the thing they are instructions for.
-cp "$REPO_ROOT/UPGRADING.md" "$PKG_ROOT/usr/share/send-to-influx/UPGRADING.md"
+cp "$REPO_ROOT/UPGRADING.md" "$PKG_ROOT/usr/share/johomu/UPGRADING.md"
 
 # systemd unit (format-agnostic, stays at the top of packaging/) and .deb-specific maintainer scripts
-cp "$REPO_ROOT/packaging/send-to-influx.service" "$PKG_ROOT/lib/systemd/system/send-to-influx.service"
+cp "$REPO_ROOT/packaging/johomu.service" "$PKG_ROOT/lib/systemd/system/johomu.service"
 cp "$REPO_ROOT/packaging/deb/preinst" "$PKG_ROOT/DEBIAN/preinst"
 cp "$REPO_ROOT/packaging/deb/postinst" "$PKG_ROOT/DEBIAN/postinst"
 # postinst creates the venv's python3.X -> python3 symlinks (see above), and needs
@@ -417,7 +420,7 @@ fi
 cp "$REPO_ROOT/packaging/deb/prerm" "$PKG_ROOT/DEBIAN/prerm"
 cp "$REPO_ROOT/packaging/deb/postrm" "$PKG_ROOT/DEBIAN/postrm"
 cp "$REPO_ROOT/packaging/deb/config" "$PKG_ROOT/DEBIAN/config"
-cp "$REPO_ROOT/packaging/deb/send-to-influx.templates" "$PKG_ROOT/DEBIAN/templates"
+cp "$REPO_ROOT/packaging/deb/johomu.templates" "$PKG_ROOT/DEBIAN/templates"
 chmod 755 "$PKG_ROOT/DEBIAN/preinst" "$PKG_ROOT/DEBIAN/postinst" "$PKG_ROOT/DEBIAN/prerm" "$PKG_ROOT/DEBIAN/postrm" "$PKG_ROOT/DEBIAN/config"
 
 # rsyslog + logrotate config for the packaged install's own dedicated logfile
@@ -427,11 +430,11 @@ chmod 755 "$PKG_ROOT/DEBIAN/preinst" "$PKG_ROOT/DEBIAN/postinst" "$PKG_ROOT/DEBI
 # DEBIAN/conffiles write below), exactly like haproxy's own
 # /etc/rsyslog.d/49-haproxy.conf + /etc/logrotate.d/haproxy.
 mkdir -p "$PKG_ROOT/etc/rsyslog.d" "$PKG_ROOT/etc/logrotate.d"
-cp "$REPO_ROOT/packaging/deb/send-to-influx.rsyslog" "$PKG_ROOT/etc/rsyslog.d/49-send-to-influx.conf"
-cp "$REPO_ROOT/packaging/deb/send-to-influx.logrotate" "$PKG_ROOT/etc/logrotate.d/send-to-influx"
+cp "$REPO_ROOT/packaging/deb/johomu.rsyslog" "$PKG_ROOT/etc/rsyslog.d/49-johomu.conf"
+cp "$REPO_ROOT/packaging/deb/johomu.logrotate" "$PKG_ROOT/etc/logrotate.d/johomu"
 cat > "$PKG_ROOT/DEBIAN/conffiles" <<'CONFFILES'
-/etc/rsyslog.d/49-send-to-influx.conf
-/etc/logrotate.d/send-to-influx
+/etc/rsyslog.d/49-johomu.conf
+/etc/logrotate.d/johomu
 CONFFILES
 
 # No hard Depends: on systemd - shipping a unit file doesn't require it
@@ -458,7 +461,7 @@ Recommends: rsyslog, logrotate
 Suggests: mosquitto, mosquitto-clients
 Maintainer: Gavin Lucas
 Description: Collects data from smart home / energy devices and writes it to InfluxDB
- send-to-influx polls Hue, MyEnergi, Octopus, Open-Meteo, National Grid Carbon
+ johomu polls Hue, MyEnergi, Octopus, Open-Meteo, National Grid Carbon
  Intensity, Nuki smart locks (via MQTT) and Speedtest sources and writes the
  results to InfluxDB using the line protocol, for visualisation in Grafana.
  .

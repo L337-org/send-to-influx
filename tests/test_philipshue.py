@@ -754,7 +754,7 @@ class TestEnumerateBridges:
     def test_caveat_is_absent_under_the_service(self, monkeypatch):
         """Under systemd the value really was substituted, so an unset token is genuinely
         unset - the credential-store caveat would be misdirection."""
-        monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/run/credentials/send-to-influx.service")
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/run/credentials/johomu.service")
         _, _, warnings = enumerate_bridges(self._hue(host="a.example.com", user="t1", host2="b.example.com"))
         assert len(warnings) == 1
         assert "set-credential" not in warnings[0]

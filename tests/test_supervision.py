@@ -61,7 +61,7 @@ def _refuse_to_spawn(*_args, **_kwargs):
     Raises:
         ConfigError: always
     """
-    raise ConfigError("could not start 'send-to-influx': no such file")
+    raise ConfigError("could not start 'johomu': no such file")
 
 
 def _quick(name, devices, **overrides):
@@ -887,7 +887,7 @@ class TestTheRestartDecisionItself:
             Raises:
                 ConfigError: always
             """
-            raise ConfigError("could not start 'send-to-influx': no such file")
+            raise ConfigError("could not start 'johomu': no such file")
 
         monkeypatch.setattr(supervisor, "start", refuse)
         events = supervisor.poll(timeout=0)
@@ -1045,8 +1045,8 @@ class TestADocumentThatIsNotTheRightShape:
 
 class TestFindingTheConsoleScript:
     """Where the supervisor looks for the thing it starts. On the packaged install the
-    console script is not on the PATH at all - it lives in /opt/send-to-influx/venv/bin and
-    only send-to-influx-set-credential is symlinked into /usr/sbin, while the unit sets no
+    console script is not on the PATH at all - it lives in /opt/johomu/venv/bin and
+    only johomu-set-credential is symlinked into /usr/sbin, while the unit sets no
     Environment=PATH. Resolving by name alone means no control ever starts there, and every
     test in this file passes anyway because a checkout has it on the PATH."""
 

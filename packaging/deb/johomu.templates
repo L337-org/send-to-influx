@@ -1,15 +1,15 @@
-Template: send-to-influx/sources-to-configure
+Template: johomu/sources-to-configure
 Type: multiselect
 Choices: hue, zappi, harvi, eddi, octopus, openmeteo, carbonintensity, speedtest, nuki
 Default:
 Description: Which data sources do you want to configure now?
- You can leave this empty and edit /etc/send-to-influx/settings.yaml by hand
- later, or run 'dpkg-reconfigure send-to-influx' at any time to change this.
+ You can leave this empty and edit /etc/johomu/settings.yaml by hand
+ later, or run 'dpkg-reconfigure johomu' at any time to change this.
  Only the fields needed to actually reach each source's API are asked here -
  tuning settings (intervals, timeouts, which fields to collect) keep their
  shipped defaults and can be adjusted in settings.yaml afterwards.
 
-Template: send-to-influx/influx-url
+Template: johomu/influx-url
 Type: string
 Default:
 Description: InfluxDB URL (leave blank for a local instance)
@@ -19,7 +19,7 @@ Description: InfluxDB URL (leave blank for a local instance)
  in systemd-creds, a blank URL keeps the currently configured one - enter
  http://localhost:8086 explicitly to point it back at a local instance.
 
-Template: send-to-influx/influx-identity
+Template: johomu/influx-identity
 Type: string
 Default:
 Description: InfluxDB user (v1) or organisation (v2)
@@ -29,7 +29,7 @@ Description: InfluxDB user (v1) or organisation (v2)
  need to know your InfluxDB version to answer this.
  When reconfiguring, leaving this blank keeps the currently configured value.
 
-Template: send-to-influx/influx-secret
+Template: johomu/influx-secret
 Type: password
 Description: InfluxDB password (v1) or API token (v2)
  For InfluxDB v1 enter the password. For InfluxDB v2 enter the API token.
@@ -37,7 +37,7 @@ Description: InfluxDB password (v1) or API token (v2)
  in systemd-creds, if any (a secret kept in plaintext in settings.yaml is
  not read back here).
 
-Template: send-to-influx/mqtt-broker-host
+Template: johomu/mqtt-broker-host
 Type: string
 Default:
 Description: MQTT broker hostname or IP address
@@ -47,11 +47,11 @@ Description: MQTT broker hostname or IP address
  When reconfiguring, your previous answer is offered as the default - this
  field is required, so accept or edit it rather than blanking it.
 
-Template: send-to-influx/mqtt-username
+Template: johomu/mqtt-username
 Type: string
 Default:
-Description: MQTT broker username for send-to-influx
- send-to-influx's own (read-only) broker login - use a separate account from
+Description: MQTT broker username for johomu
+ johomu's own (read-only) broker login - use a separate account from
  the one the lock itself publishes with, so either can be rotated or revoked
  independently.
  Leave blank (with the password also blank) if your broker allows anonymous
@@ -59,20 +59,20 @@ Description: MQTT broker username for send-to-influx
  When reconfiguring, a blank answer keeps the currently configured value -
  switching an existing authenticated install to anonymous is done by blanking
  mqtt.username in settings.yaml and running
- 'send-to-influx-set-credential mqtt-password --remove', not via these
+ 'johomu-set-credential mqtt-password --remove', not via these
  prompts (blank means keep, never remove - the same convention as every
  other credential here).
 
-Template: send-to-influx/mqtt-password
+Template: johomu/mqtt-password
 Type: password
-Description: MQTT broker password for send-to-influx
+Description: MQTT broker password for johomu
  The password for the broker username above. Leave blank (with the username
  also blank) for anonymous access, if your broker allows it.
  When reconfiguring, leaving this blank keeps the credential already stored
  in systemd-creds, if any (a secret kept in plaintext in settings.yaml is
  not read back here).
 
-Template: send-to-influx/mcp-enable
+Template: johomu/mcp-enable
 Type: boolean
 Default: false
 Description: Enable the remote MCP server (for an MCP client such as Claude)?
@@ -82,7 +82,7 @@ Description: Enable the remote MCP server (for an MCP client such as Claude)?
  front it with your own TLS-terminating reverse proxy. Leave this off unless you
  want that; the collector works exactly as before either way.
 
-Template: send-to-influx/mcp-public-url
+Template: johomu/mcp-public-url
 Type: string
 Default:
 Description: External HTTPS URL your reverse proxy serves for the MCP server
@@ -95,7 +95,7 @@ Description: External HTTPS URL your reverse proxy serves for the MCP server
  unconfigured; to rotate only the password, leave this and the username as
  pre-filled and enter just the new password below).
 
-Template: send-to-influx/mcp-user
+Template: johomu/mcp-user
 Type: string
 Default:
 Description: MCP server login username
@@ -104,7 +104,7 @@ Description: MCP server login username
  or edit it rather than blanking it (a blank username leaves the server
  unconfigured).
 
-Template: send-to-influx/mcp-password
+Template: johomu/mcp-password
 Type: password
 Description: MCP server login password
  The password for the MCP login username above.
@@ -112,12 +112,12 @@ Description: MCP server login password
  in systemd-creds, if any (a secret kept in plaintext in settings.yaml is
  not read back here).
 
-Template: send-to-influx/hue-host
+Template: johomu/hue-host
 Type: string
 Default:
 Description: Hue bridge hostname or IP address
 
-Template: send-to-influx/hue-user
+Template: johomu/hue-user
 Type: password
 Description: Hue bridge username/API key
  See https://developers.meethue.com/develop/get-started-2/ for how to
@@ -126,7 +126,7 @@ Description: Hue bridge username/API key
  in systemd-creds, if any (a secret kept in plaintext in settings.yaml is
  not read back here).
 
-Template: send-to-influx/hue-temperature-units
+Template: johomu/hue-temperature-units
 Type: select
 Choices: C, F
 Default: C
@@ -134,7 +134,7 @@ Description: Temperature units for Hue sensor readings
  Pre-filled from your system locale where possible, but always worth
  double-checking.
 
-Template: send-to-influx/myenergi-apikey
+Template: johomu/myenergi-apikey
 Type: password
 Description: MyEnergi API key
  Shared across Zappi/Eddi/Harvi devices - asked once regardless of how many
@@ -143,22 +143,22 @@ Description: MyEnergi API key
  in systemd-creds, if any (a secret kept in plaintext in settings.yaml is
  not read back here).
 
-Template: send-to-influx/zappi-serial
+Template: johomu/zappi-serial
 Type: string
 Default:
 Description: Zappi device serial number
 
-Template: send-to-influx/harvi-serial
+Template: johomu/harvi-serial
 Type: string
 Default:
 Description: Harvi device serial number
 
-Template: send-to-influx/eddi-serial
+Template: johomu/eddi-serial
 Type: string
 Default:
 Description: Eddi device serial number
 
-Template: send-to-influx/octopus-api-key
+Template: johomu/octopus-api-key
 Type: password
 Description: Octopus Energy API key
  From https://octopus.energy/dashboard/developer/
@@ -166,24 +166,24 @@ Description: Octopus Energy API key
  in systemd-creds, if any (a secret kept in plaintext in settings.yaml is
  not read back here).
 
-Template: send-to-influx/octopus-mpan
+Template: johomu/octopus-mpan
 Type: string
 Default:
 Description: Octopus Energy electricity meter MPAN
  The 13-digit MPAN number found on your bill.
 
-Template: send-to-influx/octopus-meter-serial
+Template: johomu/octopus-meter-serial
 Type: string
 Default:
 Description: Octopus Energy electricity meter serial number
  Found on your bill or on the meter itself.
 
-Template: send-to-influx/openmeteo-latitude
+Template: johomu/openmeteo-latitude
 Type: string
 Default:
 Description: Latitude for Open-Meteo weather data
 
-Template: send-to-influx/openmeteo-longitude
+Template: johomu/openmeteo-longitude
 Type: string
 Default:
 Description: Longitude for Open-Meteo weather data

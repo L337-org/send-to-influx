@@ -430,7 +430,7 @@ class Supervisor:
 
         Looked for **next to the running interpreter** before the PATH, because on the
         packaged install it is not on the PATH at all: the script lives in
-        ``/opt/send-to-influx/venv/bin`` and only ``send-to-influx-set-credential`` is
+        ``/opt/johomu/venv/bin`` and only ``johomu-set-credential`` is
         symlinked into ``/usr/sbin``, while the unit sets no ``Environment=PATH``. Resolving
         by name alone would mean no control ever started on a packaged install, and every
         test here passes because a checkout has it on the PATH.

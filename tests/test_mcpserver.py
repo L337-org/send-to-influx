@@ -313,40 +313,40 @@ class TestResolveStatePath:
         someone who can write beside their own settings file."""
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("STATE_DIRECTORY", None)
-            path = resolve_state_path({"mcp": {}}, "/etc/send-to-influx/settings.yaml")
-        assert path == "/etc/send-to-influx/mcp-oauth-state.json"
+            path = resolve_state_path({"mcp": {}}, "/etc/johomu/settings.yaml")
+        assert path == "/etc/johomu/mcp-oauth-state.json"
 
     def test_systemd_state_directory_is_preferred(self):
         """Under the packaged service the file belongs in StateDirectory=, not /etc.
 
-        This is the bug: the service runs as send-to-influx while /etc/send-to-influx is
+        This is the bug: the service runs as johomu while /etc/johomu is
         root-owned 755, so creating the state file - and the .tmp the atomic write needs
         beside it - failed with PermissionError on every save. Persistence silently degraded
         to nothing and a connected MCP client had to re-authorize after every restart,
         noticed only at upgrades because that is when the service restarts.
         """
-        with patch.dict(os.environ, {"STATE_DIRECTORY": "/var/lib/send-to-influx"}):
-            path = resolve_state_path({"mcp": {}}, "/etc/send-to-influx/settings.yaml")
-        assert path == "/var/lib/send-to-influx/mcp-oauth-state.json"
+        with patch.dict(os.environ, {"STATE_DIRECTORY": "/var/lib/johomu"}):
+            path = resolve_state_path({"mcp": {}}, "/etc/johomu/settings.yaml")
+        assert path == "/var/lib/johomu/mcp-oauth-state.json"
 
     def test_only_the_first_state_directory_is_used(self):
         """systemd makes it colon-separated when a unit declares several, so adding a second
         StateDirectory= later must not silently move this file."""
-        with patch.dict(os.environ, {"STATE_DIRECTORY": "/var/lib/send-to-influx:/var/lib/other"}):
-            path = resolve_state_path({"mcp": {}}, "/etc/send-to-influx/settings.yaml")
-        assert path == "/var/lib/send-to-influx/mcp-oauth-state.json"
+        with patch.dict(os.environ, {"STATE_DIRECTORY": "/var/lib/johomu:/var/lib/other"}):
+            path = resolve_state_path({"mcp": {}}, "/etc/johomu/settings.yaml")
+        assert path == "/var/lib/johomu/mcp-oauth-state.json"
 
     def test_a_blank_state_directory_falls_back(self):
         """An empty or whitespace value is not a path. Treating it as one would put the file
         at the filesystem root."""
         for value in ("", "   ", ":"):
             with patch.dict(os.environ, {"STATE_DIRECTORY": value}):
-                path = resolve_state_path({"mcp": {}}, "/etc/send-to-influx/settings.yaml")
-            assert path == "/etc/send-to-influx/mcp-oauth-state.json", value
+                path = resolve_state_path({"mcp": {}}, "/etc/johomu/settings.yaml")
+            assert path == "/etc/johomu/mcp-oauth-state.json", value
 
     def test_an_explicit_setting_beats_the_state_directory(self):
         """An operator who named a path meant it, systemd or not."""
-        with patch.dict(os.environ, {"STATE_DIRECTORY": "/var/lib/send-to-influx"}):
+        with patch.dict(os.environ, {"STATE_DIRECTORY": "/var/lib/johomu"}):
             path = resolve_state_path({"mcp": {"state_file": "/srv/custom/state.json"}})
         assert path == "/srv/custom/state.json"
 
@@ -357,7 +357,7 @@ class TestResolveStatePath:
         state_dir = tmp_path / "var-lib"
         state_dir.mkdir()
         with patch.dict(os.environ, {"STATE_DIRECTORY": str(state_dir)}):
-            store = OAuthStateStore(resolve_state_path({"mcp": {}}, "/etc/send-to-influx/settings.yaml"))
+            store = OAuthStateStore(resolve_state_path({"mcp": {}}, "/etc/johomu/settings.yaml"))
             store.clients["client-1"] = {"client_id": "client-1"}
             store.save()
         written = state_dir / "mcp-oauth-state.json"

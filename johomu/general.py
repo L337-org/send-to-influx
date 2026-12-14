@@ -81,7 +81,7 @@ class IndentedFormatter(logging.Formatter):
     """A formatter whose records cannot forge a second log entry.
 
     Every entry this project writes begins with a timestamp, and the packaged install sends
-    them to ``/var/log/send-to-influx.log`` through rsyslog - a plain, line-oriented file. So
+    them to ``/var/log/johomu.log`` through rsyslog - a plain, line-oriented file. So
     a newline anywhere in a record lets whatever follows it start a line of its own, and a
     line of its own can be written to look exactly like a genuine entry::
 
@@ -145,7 +145,7 @@ def configure_logging(
     # both the journal and an rsyslog rule copying it to a file stamp every line themselves.
     # Emitting ours as well put two timestamps on each line of an already long one:
     #
-    #   Sep 25 15:53:57 galahad send-to-influx[2309344]: 2026-09-25 15:53:57 ERROR    ...
+    #   Sep 25 15:53:57 galahad johomu[2309344]: 2026-09-25 15:53:57 ERROR    ...
     #
     # Deliberately not a tty check, which would get the common case backwards: output
     # redirected to a file by hand has nothing else stamping it, and is exactly where the
@@ -180,7 +180,7 @@ def configure_logging(
     # diagnostics are diagnostics, and splitting them across two streams by severity would
     # interleave unpredictably. Under systemd both streams reach the journal (the unit pins
     # neither), and the rsyslog rule matches on programname rather than stream, so
-    # journalctl and /var/log/send-to-influx.log are unaffected.
+    # journalctl and /var/log/johomu.log are unaffected.
     stderr_handler = logging.StreamHandler(sys.stderr)
     stderr_handler.setFormatter(stderr_fmt)
     stderr_handler._johomu_handler = True  # pyright: ignore[reportAttributeAccessIssue] - a marker of our own, read back with getattr
@@ -192,7 +192,7 @@ def configure_logging(
         except OSError as exc:
             raise ConfigError(
                 f"Cannot open logfile '{logfile}' for writing ({exc.strerror or exc}). If this is the "
-                "packaged systemd service, only /etc/send-to-influx/ is writable by default - see the "
+                "packaged systemd service, only /etc/johomu/ is writable by default - see the "
                 "README's 'Running as a systemd service' section for how to log to a file under systemd."
             ) from exc
         file_handler.setFormatter(fmt)
@@ -283,8 +283,8 @@ def resolve_state_dir(settings_file=None):
 
     Runtime state is what the service writes as it runs - OAuth client registrations,
     control configurations - as distinct from configuration, which an admin writes. The
-    two have different homes because they have different owners: ``/etc/send-to-influx``
-    is root-owned and the service runs as ``send-to-influx``, so nothing there is
+    two have different homes because they have different owners: ``/etc/johomu``
+    is root-owned and the service runs as ``johomu``, so nothing there is
     writable by it.
 
     Under systemd this is the unit's ``StateDirectory``, read from the environment rather
@@ -1018,7 +1018,7 @@ def mcp_block_errors(settings):
         errors.append(
             "mcp.user and mcp.password must be set together to enable the MCP server "
             "(one without the other is never valid). If the password was migrated to "
-            "systemd-creds, check 'send-to-influx-set-credential --list' - a missing "
+            "systemd-creds, check 'johomu-set-credential --list' - a missing "
             "credential file leaves the password blank here. Alternatively, set "
             "mcp.disabled: true to force the server off regardless of credential state."
         )
@@ -1879,7 +1879,7 @@ def _clear_unsubstituted_credential_sentinels(settings):
             raise ConfigError(
                 "influx.token was migrated to systemd-creds but could not be loaded in "
                 "this execution context (drop-in removed? not running under systemd?) - "
-                "run 'send-to-influx-set-credential --list' to check its status, or run "
+                "run 'johomu-set-credential --list' to check its status, or run "
                 "this under the packaged systemd service."
             )
         block[field] = ""

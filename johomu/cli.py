@@ -795,7 +795,7 @@ def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
     supervisor over an empty list would look healthy while collecting nothing, which is the
     worst of the available outcomes - and neither cause resolves itself by waiting, so this
     exits (code 1, the same as a fatal ``ConfigError`` - see the exit-codes table in
-    AGENTS.md/README.md) rather than retrying. ``packaging/send-to-influx.service`` marks
+    AGENTS.md/README.md) rather than retrying. ``packaging/johomu.service`` marks
     that code ``RestartPreventExitStatus``, so the packaged service is not respawned for
     either cause.
 
@@ -1486,7 +1486,7 @@ def check_for_stalled_sources(units, stopped_units, last_activity, stalled_units
                 logging.critical(
                     "'%s' has not completed a cycle (success or failure) in over %d "
                     "seconds - its worker thread is likely stuck rather than merely slow. Send "
-                    "SIGUSR1 to this process (e.g. 'systemctl kill -s SIGUSR1 send-to-influx') to "
+                    "SIGUSR1 to this process (e.g. 'systemctl kill -s SIGUSR1 johomu') to "
                     "dump every thread's stack trace to the log, and raise this as an issue.",
                     worker_label(*unit),
                     threshold,

@@ -520,7 +520,7 @@ def test_the_command_line_wins_over_the_settings_file(tmp_path):
     "password",
     [
         "your_influx_password",
-        "<stored in systemd-creds - run 'send-to-influx-set-credential influx-password' to modify>",
+        "<stored in systemd-creds - run 'johomu-set-credential influx-password' to modify>",
         "",
     ],
     ids=["the example's", "systemd-creds'", "empty"],

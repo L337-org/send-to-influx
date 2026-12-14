@@ -225,12 +225,12 @@ class TestEnvironmentAllowList:
         assert result.stdout.strip() == b"/run/credentials/test"
 
     def test_state_directory_is_passed_through(self):
-        with patch.dict(os.environ, {"STATE_DIRECTORY": "/var/lib/send-to-influx"}, clear=False):
+        with patch.dict(os.environ, {"STATE_DIRECTORY": "/var/lib/johomu"}, clear=False):
             result = run_command(
                 python_c("import os; print(os.environ.get('STATE_DIRECTORY', 'absent'))"),
                 timeout=30,
             )
-        assert result.stdout.strip() == b"/var/lib/send-to-influx"
+        assert result.stdout.strip() == b"/var/lib/johomu"
 
     def test_env_extra_overrides_an_inherited_value(self):
         with patch.dict(os.environ, {"TZ": "Europe/London"}, clear=False):

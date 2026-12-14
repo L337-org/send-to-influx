@@ -1,7 +1,7 @@
 """The credential shape shared by the runtime substitution and the credential CLI.
 
 Used by the systemd-creds runtime substitution (johomu/general.py) and the
-send-to-influx-set-credential CLI (johomu/credential_cli.py), kept in one place so the
+johomu-set-credential CLI (johomu/credential_cli.py), kept in one place so the
 two cannot drift apart.
 """
 
@@ -236,7 +236,7 @@ def sentinel_for(name):
     Returns:
         str: sentinel string
     """
-    return f"{SENTINEL_PREFIX} - run 'send-to-influx-set-credential {name}' to modify>"
+    return f"{SENTINEL_PREFIX} - run 'johomu-set-credential {name}' to modify>"
 
 
 def apply_credential_substitution(settings):

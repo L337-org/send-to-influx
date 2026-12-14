@@ -1,5 +1,5 @@
 #!/bin/sh
-# config for send-to-influx.deb.
+# config for johomu.deb.
 #
 # debconf question-gathering ONLY - no side effects. This is a hard Debian
 # packaging convention: config must be safe to run (and re-run, via
@@ -63,15 +63,15 @@ fi
 # reasonable default" - a Hue bridge address or API key has none), and
 # there's no prompt-spam risk: each one is only asked at all if the user
 # explicitly selected that source.
-db_input high send-to-influx/influx-url || true
-db_input high send-to-influx/influx-identity || true
-db_input high send-to-influx/influx-secret || true
+db_input high johomu/influx-url || true
+db_input high johomu/influx-identity || true
+db_input high johomu/influx-secret || true
 db_go || true
 
-db_input high send-to-influx/sources-to-configure || true
+db_input high johomu/sources-to-configure || true
 db_go || true
 
-db_get send-to-influx/sources-to-configure
+db_get johomu/sources-to-configure
 # Normalise debconf's multiselect answer (comma-separated, with or without a
 # following space depending on frontend) into a space-padded string so a
 # simple `case ... *" name "*` substring match works reliably either way.
@@ -79,8 +79,8 @@ SOURCES=" $(echo "$RET" | tr ',' ' ') "
 
 case "$SOURCES" in
     *" hue "*)
-        db_input high send-to-influx/hue-host || true
-        db_input high send-to-influx/hue-user || true
+        db_input high johomu/hue-host || true
+        db_input high johomu/hue-user || true
         # Computed default, not a static one - db_set before the first
         # db_input makes it the pre-filled, fully user-editable default,
         # not a silent unreviewable guess. locale -k LC_MEASUREMENT was
@@ -95,61 +95,61 @@ case "$SOURCES" in
         # redisplayed *without* resetting their seen flag, so an unguarded
         # db_set here would silently clobber a user's previous choice with
         # a freshly-recomputed locale guess on every reconfigure.
-        db_fget send-to-influx/hue-temperature-units seen || RET=""
+        db_fget johomu/hue-temperature-units seen || RET=""
         if [ "$RET" = "false" ]; then
             loc="${LC_ALL:-${LANG:-}}"
             case "$loc" in
                 *_US*) default_unit=F ;;
                 *) default_unit=C ;;
             esac
-            db_set send-to-influx/hue-temperature-units "$default_unit"
+            db_set johomu/hue-temperature-units "$default_unit"
         fi
-        db_input high send-to-influx/hue-temperature-units || true
+        db_input high johomu/hue-temperature-units || true
         db_go || true
         ;;
 esac
 
 case "$SOURCES" in
     *" zappi "*|*" harvi "*|*" eddi "*)
-        db_input high send-to-influx/myenergi-apikey || true
+        db_input high johomu/myenergi-apikey || true
         db_go || true
         ;;
 esac
 
 case "$SOURCES" in
     *" zappi "*)
-        db_input high send-to-influx/zappi-serial || true
+        db_input high johomu/zappi-serial || true
         db_go || true
         ;;
 esac
 
 case "$SOURCES" in
     *" harvi "*)
-        db_input high send-to-influx/harvi-serial || true
+        db_input high johomu/harvi-serial || true
         db_go || true
         ;;
 esac
 
 case "$SOURCES" in
     *" eddi "*)
-        db_input high send-to-influx/eddi-serial || true
+        db_input high johomu/eddi-serial || true
         db_go || true
         ;;
 esac
 
 case "$SOURCES" in
     *" octopus "*)
-        db_input high send-to-influx/octopus-api-key || true
-        db_input high send-to-influx/octopus-mpan || true
-        db_input high send-to-influx/octopus-meter-serial || true
+        db_input high johomu/octopus-api-key || true
+        db_input high johomu/octopus-mpan || true
+        db_input high johomu/octopus-meter-serial || true
         db_go || true
         ;;
 esac
 
 case "$SOURCES" in
     *" openmeteo "*)
-        db_input high send-to-influx/openmeteo-latitude || true
-        db_input high send-to-influx/openmeteo-longitude || true
+        db_input high johomu/openmeteo-latitude || true
+        db_input high johomu/openmeteo-longitude || true
         db_go || true
         ;;
 esac
@@ -163,9 +163,9 @@ esac
 # debconf checklist in CONTRIBUTING.md's new-data-source section).
 case "$SOURCES" in
     *" nuki "*)
-        db_input high send-to-influx/mqtt-broker-host || true
-        db_input high send-to-influx/mqtt-username || true
-        db_input high send-to-influx/mqtt-password || true
+        db_input high johomu/mqtt-broker-host || true
+        db_input high johomu/mqtt-username || true
+        db_input high johomu/mqtt-password || true
         db_go || true
         ;;
 esac
@@ -182,14 +182,14 @@ esac
 # it's a tuning field with a safe default (127.0.0.1:8420) and public binds
 # are refused anyway, so it keeps the shipped default and is hand-edited if
 # ever needed, consistent with every other tuning field.
-db_input high send-to-influx/mcp-enable || true
+db_input high johomu/mcp-enable || true
 db_go || true
 
-db_get send-to-influx/mcp-enable
+db_get johomu/mcp-enable
 if [ "$RET" = "true" ]; then
-    db_input high send-to-influx/mcp-public-url || true
-    db_input high send-to-influx/mcp-user || true
-    db_input high send-to-influx/mcp-password || true
+    db_input high johomu/mcp-public-url || true
+    db_input high johomu/mcp-user || true
+    db_input high johomu/mcp-password || true
     db_go || true
 fi
 

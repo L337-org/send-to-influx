@@ -1,5 +1,5 @@
 #!/bin/sh
-# postinst for send-to-influx.deb
+# postinst for johomu.deb
 set -e
 
 # Only "configure" has a well-defined role for a plain, non-debhelper package
@@ -26,10 +26,10 @@ fi
 # which also drive the Depends: range - one source of truth, so a future version bump
 # cannot leave a supported interpreter without its symlink (or create one outside the
 # declared range). build-deb.sh fails the build if these placeholders survive.
-if [ -d /opt/send-to-influx/venv/lib/python3 ]; then
+if [ -d /opt/johomu/venv/lib/python3 ]; then
     minor=@PYTHON_MIN_SUPPORTED_MINOR@
     while [ "$minor" -le @PYTHON_MAX_SUPPORTED_MINOR@ ]; do
-        link="/opt/send-to-influx/venv/lib/python3.${minor}"
+        link="/opt/johomu/venv/lib/python3.${minor}"
         [ -L "$link" ] || rm -rf "$link"
         ln -sfn python3 "$link"
         minor=$((minor + 1))
@@ -48,14 +48,14 @@ fi
 # are pure Python and unaffected, and the optional MCP server reports its usual
 # "could not be imported" ConfigError instead of loading a foreign object.
 # Idempotent, and re-run on every upgrade because the unpack replaces the venv.
-if [ -d /opt/send-to-influx/venv/lib/python3/site-packages ]; then
+if [ -d /opt/johomu/venv/lib/python3/site-packages ]; then
     case "$(dpkg --print-architecture 2>/dev/null)" in
         amd64) so_arch=x86_64 ;;
         arm64) so_arch=aarch64 ;;
         *) so_arch="" ;;
     esac
     if [ -n "$so_arch" ]; then
-        find /opt/send-to-influx/venv/lib/python3/site-packages \
+        find /opt/johomu/venv/lib/python3/site-packages \
             -name "*.so.${so_arch}" -type f | while read -r staged; do
             # Relative target (basename), so the link survives any prefix move.
             ln -sfn "$(basename "$staged")" "${staged%".${so_arch}"}"
@@ -63,74 +63,56 @@ if [ -d /opt/send-to-influx/venv/lib/python3/site-packages ]; then
     fi
 fi
 
-if ! getent passwd send-to-influx >/dev/null 2>&1; then
-    adduser --system --group --no-create-home --shell /usr/sbin/nologin send-to-influx
+if ! getent passwd johomu >/dev/null 2>&1; then
+    adduser --system --group --no-create-home --shell /usr/sbin/nologin johomu
 fi
 
-# /opt/send-to-influx (the code) deliberately stays root-owned, exactly as
+# /opt/johomu (the code) deliberately stays root-owned, exactly as
 # dpkg unpacked it: the service only needs read/execute access (the venv is
 # world-readable by default), and a service user that can write its own code
 # turns any service compromise into persistent arbitrary-code execution. (An
-# earlier version chown -R'ed the whole tree to send-to-influx on every
+# earlier version chown -R'ed the whole tree to johomu on every
 # configure, for no operational benefit.)
 
 # settings.yaml is deliberately NOT a dpkg conffile (see build-deb.sh for the
-# full reasoning: this script and send-to-influx-set-credential write into it,
+# full reasoning: this script and johomu-set-credential write into it,
 # which dpkg's conffile machinery would flag as a local modification and prompt
 # about on every upgrade that ships a changed example). Instead the example
-# ships under /usr/share/send-to-influx and is copied into place only if
+# ships under /usr/share/johomu and is copied into place only if
 # missing, so an upgrade never touches an existing file - nor any
 # permissions/ownership an admin has since changed for their own reasons.
-# 644 (not 600) is safe as the initial default: send-to-influx never writes a
+# 644 (not 600) is safe as the initial default: johomu never writes a
 # real secret into this file, only placeholder text or (once systemd-creds is
 # used) a cosmetic sentinel - see enforce_permissions in example_settings.yaml
 # and SECURITY.md.
-mkdir -p /etc/send-to-influx
-if [ ! -e /etc/send-to-influx/settings.yaml ]; then
-    cp /usr/share/send-to-influx/example_settings.yaml /etc/send-to-influx/settings.yaml
-    chown send-to-influx:send-to-influx /etc/send-to-influx/settings.yaml
-    chmod 644 /etc/send-to-influx/settings.yaml
+mkdir -p /etc/johomu
+if [ ! -e /etc/johomu/settings.yaml ]; then
+    cp /usr/share/johomu/example_settings.yaml /etc/johomu/settings.yaml
+    chown johomu:johomu /etc/johomu/settings.yaml
+    chmod 644 /etc/johomu/settings.yaml
 fi
 
-# Move an existing OAuth state file into the state directory. Only some installs have
-# one: /etc/send-to-influx has been root-owned since the chown -R was removed, so the
-# service user could not create it there - but an install predating that change may have
-# a working file, and losing it would cost a needless re-authorization. systemd creates
-# /var/lib/send-to-influx itself at unit start, so this only has to exist early enough
-# for the move; ownership and mode are set to match what StateDirectoryMode gives it.
-OLD_STATE=/etc/send-to-influx/mcp-oauth-state.json
-NEW_STATE=/var/lib/send-to-influx/mcp-oauth-state.json
-# A symlink here is refused outright, not followed. This runs as root, and the installs the
-# migration exists for are exactly the ones where /etc/send-to-influx was writable by the
-# service user - so a planted symlink is reachable. `[ -f ]` is true for a symlink to a
-# regular file, `mv` moves the link rather than its target, and `chown` dereferences by
-# default: the sequence would have handed ownership of any root-owned file on the system to
-# the service user during an upgrade. Refused and reported rather than skipped silently,
-# because a state file that is a symlink means something is wrong and the operator should
-# know. chown -h as well, so nothing in this block can ever dereference.
-if [ -L "$OLD_STATE" ]; then
-    echo "send-to-influx: $OLD_STATE is a symlink; refusing to migrate it. Remove it by hand" >&2
-    echo "send-to-influx: if it is not something you created deliberately, treat it as suspicious." >&2
-elif [ -f "$OLD_STATE" ] && [ ! -e "$NEW_STATE" ] && [ ! -L "$NEW_STATE" ]; then
-    mkdir -p /var/lib/send-to-influx
-    chown -h send-to-influx:send-to-influx /var/lib/send-to-influx
-    chmod 700 /var/lib/send-to-influx
-    mv "$OLD_STATE" "$NEW_STATE"
-    chown -h send-to-influx:send-to-influx "$NEW_STATE"
-    chmod 600 "$NEW_STATE"
-    echo "send-to-influx: moved the MCP OAuth state file to /var/lib/send-to-influx." >&2
+# The collector settings live in the state directory, which the service owns and can write:
+# see johomu/settings_split.py.  systemd creates the directory at unit start, but the
+# debconf flow below writes answers into collectors.yaml before the unit has ever run, so it
+# is created here, with the owner and mode StateDirectoryMode= gives it.  Copied from the
+# example only if missing, like settings.yaml, so an upgrade never touches it.  The copy runs
+# as the service user: root writing into a directory another user controls can be steered
+# through a symlink planted there, and the service user can only reach its own files.
+mkdir -p /var/lib/johomu
+chown -h johomu:johomu /var/lib/johomu
+chmod 700 /var/lib/johomu
+if [ ! -e /var/lib/johomu/collectors.yaml ] && [ ! -L /var/lib/johomu/collectors.yaml ]; then
+    runuser -u johomu -- cp /usr/share/johomu/example_collectors.yaml /var/lib/johomu/collectors.yaml
 fi
-# A leftover .tmp from a crashed save is not worth carrying across. -f only, never following
-# a link: rm does not dereference, so this removes the link itself if that is what it is.
-rm -f /etc/send-to-influx/mcp-oauth-state.json.tmp
 
-mkdir -p /etc/send-to-influx/credstore.encrypted
-chmod 700 /etc/send-to-influx/credstore.encrypted
-chown root:root /etc/send-to-influx/credstore.encrypted
+mkdir -p /etc/johomu/credstore.encrypted
+chmod 700 /etc/johomu/credstore.encrypted
+chown root:root /etc/johomu/credstore.encrypted
 
 # --- debconf-driven configuration -------------------------------------------
 # Reads back whatever was answered in packaging/deb/config and acts on it via
-# send-to-influx-set-credential - the only place any of this touches the
+# johomu-set-credential - the only place any of this touches the
 # filesystem (config itself is side-effect-free, a hard Debian packaging
 # convention: dpkg-reconfigure/backing out of an install must never leave
 # partial changes). See architecture/packaging.md's "Credential storage" >
@@ -154,7 +136,7 @@ chown root:root /etc/send-to-influx/credstore.encrypted
 if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     . /usr/share/debconf/confmodule
 
-    CLI=/usr/sbin/send-to-influx-set-credential
+    CLI=/usr/sbin/johomu-set-credential
     CLI_FAILED=0
     # Secret prompts always come back blank on a reconfigure (debconf never
     # redisplays a password answer, and postinst clears the stored values
@@ -165,7 +147,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     # already-configured install would wrongly report its sources "not fully
     # configured" and skip auto-enable, purely because the admin (correctly)
     # left the secret prompts blank.
-    CREDSTORE=/etc/send-to-influx/credstore.encrypted
+    CREDSTORE=/etc/johomu/credstore.encrypted
 
     # $1 = credential name, $2 = value. Failure is recorded in $CLI_FAILED rather
     # than aborting (this whole flow is best-effort - a systemd-creds problem must
@@ -173,7 +155,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     set_secret() {
         if ! printf '%s' "$2" | "$CLI" "$1" >/dev/null; then
             CLI_FAILED=1
-            echo "send-to-influx: could not store credential '$1' - run 'sudo $CLI $1' by hand to finish, or (e.g. on systemd < 250, where systemd-creds is unavailable) put the value in /etc/send-to-influx/settings.yaml instead." >&2
+            echo "johomu: could not store credential '$1' - run 'sudo $CLI $1' by hand to finish, or (e.g. on systemd < 250, where systemd-creds is unavailable) put the value in /etc/johomu/settings.yaml instead." >&2
         fi
     }
 
@@ -188,7 +170,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     ensure_section() {
         if ! "$CLI" --ensure-section "$1" >/dev/null; then
             CLI_FAILED=1
-            echo "send-to-influx: could not add the '$1:' section to /etc/send-to-influx/settings.yaml - copy it from /usr/share/send-to-influx/example_settings.yaml by hand." >&2
+            echo "johomu: could not add the '$1:' section to /etc/johomu/settings.yaml - copy it from /usr/share/johomu/example_settings.yaml by hand." >&2
         fi
     }
 
@@ -196,11 +178,11 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     set_field() {
         if ! "$CLI" --set-field "$1" "$2" >/dev/null; then
             CLI_FAILED=1
-            echo "send-to-influx: could not write '$1' to settings.yaml - edit it by hand." >&2
+            echo "johomu: could not write '$1' to settings.yaml - edit it by hand." >&2
         fi
     }
 
-    db_get send-to-influx/sources-to-configure
+    db_get johomu/sources-to-configure
     SOURCES_RAW="$RET"
     # Normalise debconf's multiselect answer (comma-separated, with or without a
     # following space depending on frontend) so a simple substring match works.
@@ -209,15 +191,15 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     # --- InfluxDB connection - unconditional, regardless of source selection.
     # Leaving influx-url blank defaults to a local instance; identity/secret are
     # always applied regardless - even a bare local InfluxDB v2 needs a token.
-    db_get send-to-influx/influx-url
+    db_get johomu/influx-url
     INFLUX_URL_RAW="$RET"
     INFLUX_URL="$INFLUX_URL_RAW"
     if [ -z "$INFLUX_URL" ]; then
         INFLUX_URL="http://localhost:8086"
     fi
-    db_get send-to-influx/influx-identity
+    db_get johomu/influx-identity
     INFLUX_IDENTITY="$RET"
-    db_get send-to-influx/influx-secret
+    db_get johomu/influx-secret
     INFLUX_SECRET="$RET"
     # Type: password answers are written to debconf's own database (a separate
     # passwords.dat store, chmod 600) - debconf-devel(7) advises clearing a
@@ -230,14 +212,14 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     # on the next run, so debconf re-asked it, blank, on every upgrade.)
     # Cleared here, right after reading, regardless of what happens with the
     # value from here on.
-    db_set send-to-influx/influx-secret "" || true
+    db_set johomu/influx-secret "" || true
     # influx-identity is cleared too, even though it's Type: string: for a v1
     # install it's the InfluxDB *username*, which everywhere else is treated
     # as a credential (encrypted into systemd-creds as influx-user) - leaving
     # it in debconf's regular, more widely readable database indefinitely
     # would be internally inconsistent. Like the secrets, it's re-collected
     # fresh on a reconfigure, where blank means "keep what's configured".
-    db_set send-to-influx/influx-identity "" || true
+    db_set johomu/influx-identity "" || true
 
     INFLUX_OK=0
     if [ -n "$INFLUX_IDENTITY" ] && [ -n "$INFLUX_SECRET" ]; then
@@ -278,7 +260,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
                 INFLUX_OK=1
             fi
         else
-            echo "send-to-influx: could not detect the InfluxDB version at $INFLUX_URL (unreachable?) - run 'sudo dpkg-reconfigure send-to-influx' once it's reachable." >&2
+            echo "johomu: could not detect the InfluxDB version at $INFLUX_URL (unreachable?) - run 'sudo dpkg-reconfigure johomu' once it's reachable." >&2
         fi
     elif [ -e "$CREDSTORE/influx-token.cred" ] || { [ -e "$CREDSTORE/influx-user.cred" ] && [ -e "$CREDSTORE/influx-password.cred" ]; }; then
         # Blank secret with InfluxDB credentials already stored in
@@ -328,7 +310,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
         # everything was left blank (e.g. a non-interactive install) stays
         # silent.
         if [ -n "$SOURCES_RAW" ] || [ -n "$INFLUX_SECRET" ]; then
-            echo "send-to-influx: InfluxDB user/org or password/token not provided - skipping InfluxDB setup and any source auto-enable this run." >&2
+            echo "johomu: InfluxDB user/org or password/token not provided - skipping InfluxDB setup and any source auto-enable this run." >&2
         fi
     fi
 
@@ -336,19 +318,19 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     HUE_OK=0
     case "$SOURCES" in
         *" hue "*)
-            db_get send-to-influx/hue-host
+            db_get johomu/hue-host
             HUE_HOST="$RET"
-            db_get send-to-influx/hue-user
+            db_get johomu/hue-user
             HUE_USER="$RET"
             # Clear the consumed password (see influx-secret above).
-            db_set send-to-influx/hue-user "" || true
+            db_set johomu/hue-user "" || true
             if [ -n "$HUE_HOST" ] && { [ -n "$HUE_USER" ] || [ -e "$CREDSTORE/hue-user.cred" ]; }; then
                 CLI_FAILED=0
                 set_field hue.host "$HUE_HOST"
                 if [ -n "$HUE_USER" ]; then
                     set_secret hue-user "$HUE_USER"
                 fi
-                db_get send-to-influx/hue-temperature-units
+                db_get johomu/hue-temperature-units
                 if [ -n "$RET" ]; then
                     set_field hue.temperature_units "$RET"
                 fi
@@ -356,7 +338,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
                     HUE_OK=1
                 fi
             else
-                echo "send-to-influx: Hue not fully configured (host/user missing) - not enabling it." >&2
+                echo "johomu: Hue not fully configured (host/user missing) - not enabling it." >&2
             fi
             ;;
     esac
@@ -367,10 +349,10 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     MYENERGI_OK=0
     case "$SOURCES" in
         *" zappi "*|*" harvi "*|*" eddi "*)
-            db_get send-to-influx/myenergi-apikey
+            db_get johomu/myenergi-apikey
             MYENERGI_APIKEY="$RET"
             # Clear the consumed password (see influx-secret above).
-            db_set send-to-influx/myenergi-apikey "" || true
+            db_set johomu/myenergi-apikey "" || true
             if [ -n "$MYENERGI_APIKEY" ]; then
                 CLI_FAILED=0
                 set_secret myenergi-apikey "$MYENERGI_APIKEY"
@@ -386,7 +368,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     ZAPPI_OK=0
     case "$SOURCES" in
         *" zappi "*)
-            db_get send-to-influx/zappi-serial
+            db_get johomu/zappi-serial
             ZAPPI_SERIAL="$RET"
             if [ "$MYENERGI_OK" = 1 ] && [ -n "$ZAPPI_SERIAL" ]; then
                 CLI_FAILED=0
@@ -395,7 +377,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
                     ZAPPI_OK=1
                 fi
             else
-                echo "send-to-influx: Zappi not fully configured (MyEnergi API key/serial missing) - not enabling it." >&2
+                echo "johomu: Zappi not fully configured (MyEnergi API key/serial missing) - not enabling it." >&2
             fi
             ;;
     esac
@@ -403,7 +385,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     HARVI_OK=0
     case "$SOURCES" in
         *" harvi "*)
-            db_get send-to-influx/harvi-serial
+            db_get johomu/harvi-serial
             HARVI_SERIAL="$RET"
             if [ "$MYENERGI_OK" = 1 ] && [ -n "$HARVI_SERIAL" ]; then
                 CLI_FAILED=0
@@ -412,7 +394,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
                     HARVI_OK=1
                 fi
             else
-                echo "send-to-influx: Harvi not fully configured (MyEnergi API key/serial missing) - not enabling it." >&2
+                echo "johomu: Harvi not fully configured (MyEnergi API key/serial missing) - not enabling it." >&2
             fi
             ;;
     esac
@@ -420,7 +402,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     EDDI_OK=0
     case "$SOURCES" in
         *" eddi "*)
-            db_get send-to-influx/eddi-serial
+            db_get johomu/eddi-serial
             EDDI_SERIAL="$RET"
             if [ "$MYENERGI_OK" = 1 ] && [ -n "$EDDI_SERIAL" ]; then
                 CLI_FAILED=0
@@ -429,7 +411,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
                     EDDI_OK=1
                 fi
             else
-                echo "send-to-influx: Eddi not fully configured (MyEnergi API key/serial missing) - not enabling it." >&2
+                echo "johomu: Eddi not fully configured (MyEnergi API key/serial missing) - not enabling it." >&2
             fi
             ;;
     esac
@@ -438,13 +420,13 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     OCTOPUS_OK=0
     case "$SOURCES" in
         *" octopus "*)
-            db_get send-to-influx/octopus-api-key
+            db_get johomu/octopus-api-key
             OCTOPUS_KEY="$RET"
             # Clear the consumed password (see influx-secret above).
-            db_set send-to-influx/octopus-api-key "" || true
-            db_get send-to-influx/octopus-mpan
+            db_set johomu/octopus-api-key "" || true
+            db_get johomu/octopus-mpan
             OCTOPUS_MPAN="$RET"
-            db_get send-to-influx/octopus-meter-serial
+            db_get johomu/octopus-meter-serial
             OCTOPUS_METER="$RET"
             if { [ -n "$OCTOPUS_KEY" ] || [ -e "$CREDSTORE/octopus-api-key.cred" ]; } && [ -n "$OCTOPUS_MPAN" ] && [ -n "$OCTOPUS_METER" ]; then
                 CLI_FAILED=0
@@ -457,7 +439,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
                     OCTOPUS_OK=1
                 fi
             else
-                echo "send-to-influx: Octopus not fully configured (API key/MPAN/meter serial missing) - not enabling it." >&2
+                echo "johomu: Octopus not fully configured (API key/MPAN/meter serial missing) - not enabling it." >&2
             fi
             ;;
     esac
@@ -466,9 +448,9 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     OPENMETEO_OK=0
     case "$SOURCES" in
         *" openmeteo "*)
-            db_get send-to-influx/openmeteo-latitude
+            db_get johomu/openmeteo-latitude
             OM_LAT="$RET"
-            db_get send-to-influx/openmeteo-longitude
+            db_get johomu/openmeteo-longitude
             OM_LON="$RET"
             if [ -n "$OM_LAT" ] && [ -n "$OM_LON" ]; then
                 CLI_FAILED=0
@@ -478,7 +460,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
                     OPENMETEO_OK=1
                 fi
             else
-                echo "send-to-influx: Open-Meteo not fully configured (latitude/longitude missing) - not enabling it." >&2
+                echo "johomu: Open-Meteo not fully configured (latitude/longitude missing) - not enabling it." >&2
             fi
             ;;
     esac
@@ -494,17 +476,17 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     NUKI_OK=0
     case "$SOURCES" in
         *" nuki "*)
-            db_get send-to-influx/mqtt-broker-host
+            db_get johomu/mqtt-broker-host
             MQTT_HOST="$RET"
-            db_get send-to-influx/mqtt-username
+            db_get johomu/mqtt-username
             MQTT_USER="$RET"
-            db_get send-to-influx/mqtt-password
+            db_get johomu/mqtt-password
             MQTT_PASS="$RET"
             # Clear the consumed password (see influx-secret above); the
             # username is cleared too, like influx-identity - it's the other
             # half of a credential pair.
-            db_set send-to-influx/mqtt-password "" || true
-            db_set send-to-influx/mqtt-username "" || true
+            db_set johomu/mqtt-password "" || true
+            db_set johomu/mqtt-username "" || true
             # A non-empty broker host is required (hue-host style, not
             # blank-keeps: debconf *string* answers persist across
             # reconfigures, so any install configured through these prompts
@@ -515,13 +497,13 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
             # anonymous access, both supplied means authenticated - a username
             # with no password material is neither (see the elif).
             if [ -z "$MQTT_HOST" ]; then
-                echo "send-to-influx: Nuki not fully configured (MQTT broker host missing) - not enabling it." >&2
+                echo "johomu: Nuki not fully configured (MQTT broker host missing) - not enabling it." >&2
             elif [ -n "$MQTT_USER" ] && [ -z "$MQTT_PASS" ] && [ ! -e "$CREDSTORE/mqtt-password.cred" ]; then
                 # Incoherent auth: a username with no password material would
                 # auto-enable straight into an authenticated connect with an
                 # empty password - a guaranteed rejection retry loop. Both for
                 # authenticated access, neither for anonymous.
-                echo "send-to-influx: Nuki not fully configured (username given without a password - provide both for authenticated access, or neither for anonymous) - not enabling it." >&2
+                echo "johomu: Nuki not fully configured (username given without a password - provide both for authenticated access, or neither for anonymous) - not enabling it." >&2
             else
                 CLI_FAILED=0
                 # Both sections may be absent on an install that predates them.
@@ -558,13 +540,13 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     # inside the auto-enable/INFLUX_OK block below. The service is only (re)started
     # at the very END of this script, so only the FINAL settings.yaml state matters
     # - which is what makes the enable-then-revert on a password failure safe.
-    db_get send-to-influx/mcp-enable
+    db_get johomu/mcp-enable
     if [ "$RET" = "true" ]; then
-        db_get send-to-influx/mcp-public-url
+        db_get johomu/mcp-public-url
         MCP_URL="$RET"
-        db_get send-to-influx/mcp-user
+        db_get johomu/mcp-user
         MCP_USER="$RET"
-        db_get send-to-influx/mcp-password
+        db_get johomu/mcp-password
         MCP_PASS="$RET"
         # Clear only the consumed *secret*. mcp-user is a non-secret string, and -
         # unlike mqtt-username (optional, blank=anonymous) - it is *required*: it
@@ -572,7 +554,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
         # and mqtt-broker-host, so leave it in debconf's database (see the
         # required-field templates). Clearing it here was the bug that made it
         # blank on reconfigure and blocked password-only rotation.
-        db_set send-to-influx/mcp-password "" || true
+        db_set johomu/mcp-password "" || true
         # Was a credential already stored before this run? If so this is a
         # reconfigure of an already-enabled install, which changes the failure
         # handling below (never disable a working install).
@@ -586,9 +568,9 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
         # untouched - which keeps a hand-configured install working and a shipped
         # blank block disabled, without ever writing an incoherent partial block.
         if [ -z "$MCP_URL" ] || [ -z "$MCP_USER" ]; then
-            echo "send-to-influx: MCP server not fully configured (public URL and username required) - leaving its configuration unchanged." >&2
+            echo "johomu: MCP server not fully configured (public URL and username required) - leaving its configuration unchanged." >&2
         elif [ -z "$MCP_PASS" ] && [ "$MCP_CRED_EXISTED" = 0 ]; then
-            echo "send-to-influx: MCP server not fully configured (login password required) - leaving its configuration unchanged." >&2
+            echo "johomu: MCP server not fully configured (login password required) - leaving its configuration unchanged." >&2
         else
             ensure_section mcp
             set_field mcp.public_url "$MCP_URL"
@@ -600,7 +582,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
                         # A password was already stored: the previously-working
                         # credential is still in place, so the block stays coherent
                         # and enabled. Only the *new* password wasn't stored.
-                        echo "send-to-influx: could not store the new MCP login password - keeping the previously stored one. Retry with 'sudo $CLI mcp-password'." >&2
+                        echo "johomu: could not store the new MCP login password - keeping the previously stored one. Retry with 'sudo $CLI mcp-password'." >&2
                     else
                         # Fresh enable with no prior credential: user+public_url got
                         # written but the password didn't, which is
@@ -613,7 +595,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
                         # failure to revert is itself tracked and reported rather
                         # than silently leaving the fatal user-without-password.
                         set_field mcp.user ""
-                        echo "send-to-influx: could not store the MCP login password - MCP server disabled (username reverted). Set it by hand with 'sudo $CLI mcp-password', then re-run 'dpkg-reconfigure send-to-influx'." >&2
+                        echo "johomu: could not store the MCP login password - MCP server disabled (username reverted). Set it by hand with 'sudo $CLI mcp-password', then re-run 'dpkg-reconfigure johomu'." >&2
                     fi
                 fi
             fi
@@ -630,7 +612,7 @@ if [ -z "$2" ] || [ "${DEBCONF_RECONFIGURE:-}" = "1" ]; then
     # ticking hue, and that answer would otherwise sit in passwords.dat
     # indefinitely. Re-clearing the already-cleared ones is harmless.
     for q in influx-secret influx-identity hue-user myenergi-apikey octopus-api-key mqtt-password mqtt-username mcp-password; do
-        db_set "send-to-influx/$q" "" || true
+        db_set "johomu/$q" "" || true
     done
 
     # --- Auto-enable: only sources that were selected AND had every required
@@ -689,7 +671,7 @@ if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 
     # Reload rsyslog so a newly-dropped-in or changed
-    # /etc/rsyslog.d/49-send-to-influx.conf takes effect now rather than
+    # /etc/rsyslog.d/49-johomu.conf takes effect now rather than
     # needing a manual step or reboot. try-restart (not restart) is a no-op
     # if rsyslog isn't currently running, so this can't start a service the
     # operator has deliberately left stopped or never installed (rsyslog is a
@@ -703,7 +685,7 @@ if [ -d /run/systemd/system ]; then
 
     # On an upgrade (or a dpkg-reconfigure that just rewrote configuration),
     # restart the service if - and only if - it's currently running: dpkg has
-    # already replaced the code under /opt/send-to-influx, but the running
+    # already replaced the code under /opt/johomu, but the running
     # process keeps executing the old version until restarted, and upgrades
     # are commonly unattended (cron/apt timers), so a "please restart" hint
     # in the output would never be seen - even on an attended run, nobody
@@ -718,20 +700,20 @@ if [ -d /run/systemd/system ]; then
     # removing the code under it, and left a marker saying so; that marker,
     # not the current state, is what says it was running. A dpkg-reconfigure
     # skips preinst's stop, so the current state still decides there.
-    UPGRADE_MARKER=/run/send-to-influx.restart-after-upgrade
+    UPGRADE_MARKER=/run/johomu.restart-after-upgrade
     if [ -e "$UPGRADE_MARKER" ]; then
         WAS_STOPPED_FOR_UPGRADE=1
         rm -f "$UPGRADE_MARKER"
     fi
-    if [ "$WAS_STOPPED_FOR_UPGRADE" = 1 ] || systemctl is-active --quiet send-to-influx 2>/dev/null; then
+    if [ "$WAS_STOPPED_FOR_UPGRADE" = 1 ] || systemctl is-active --quiet johomu 2>/dev/null; then
         WAS_ACTIVE=1
         if [ -n "$2" ]; then
-            if systemctl restart send-to-influx; then
+            if systemctl restart johomu; then
                 RESTARTED=1
             elif [ "$WAS_STOPPED_FOR_UPGRADE" = 1 ]; then
-                echo "send-to-influx: could not start the service again after the upgrade - it was running before and is now stopped. Check 'systemctl status send-to-influx'." >&2
+                echo "johomu: could not start the service again after the upgrade - it was running before and is now stopped. Check 'systemctl status johomu'." >&2
             else
-                echo "send-to-influx: automatic restart after upgrade failed - the service may still be running the previous version. Check 'systemctl status send-to-influx'." >&2
+                echo "johomu: automatic restart after upgrade failed - the service may still be running the previous version. Check 'systemctl status johomu'." >&2
             fi
         fi
     fi
@@ -750,23 +732,23 @@ fi
 # configured version, empty only on a fresh install" here.)
 if [ "${DEBCONF_RECONFIGURE:-}" = "1" ] && [ -n "$2" ]; then
     if [ "$RESTARTED" = 1 ]; then
-        echo "send-to-influx: service restarted to apply the new configuration."
+        echo "johomu: service restarted to apply the new configuration."
     fi
 else
     if [ -z "$2" ]; then
         cat <<'MSG'
 
-send-to-influx installed. Before starting the service:
+johomu installed. Before starting the service:
 
-  1. Edit /etc/send-to-influx/settings.yaml with your device and InfluxDB details.
+  1. Edit /etc/johomu/settings.yaml with your device and InfluxDB details.
      (Copied from example_settings.yaml - it will not work as-is. If you answered
      the install prompts, some sources may already be fully configured and enabled.)
   2. Optionally store secrets in systemd-creds instead of plaintext (requires systemd >= 250):
-       sudo send-to-influx-set-credential <name>
-     Run 'sudo send-to-influx-set-credential --list' to see the available credential names.
-     Run 'sudo dpkg-reconfigure send-to-influx' to revisit the install prompts.
+       sudo johomu-set-credential <name>
+     Run 'sudo johomu-set-credential --list' to see the available credential names.
+     Run 'sudo dpkg-reconfigure johomu' to revisit the install prompts.
   3. Enable and start the service:
-       systemctl enable --now send-to-influx
+       systemctl enable --now johomu
 
 The service is not started automatically since it needs configuration first.
 
@@ -775,19 +757,19 @@ MSG
         if [ "$RESTARTED" = 1 ]; then
             cat <<'MSG'
 
-send-to-influx upgraded; the service was running, so it has been restarted
-and is now running the new version. Your /etc/send-to-influx/settings.yaml
+johomu upgraded; the service was running, so it has been restarted
+and is now running the new version. Your /etc/johomu/settings.yaml
 and any systemd-creds credentials are untouched - upgrades never modify
-them. Run 'sudo dpkg-reconfigure send-to-influx' at any time to revisit the
+them. Run 'sudo dpkg-reconfigure johomu' at any time to revisit the
 interactive setup (including migrating secrets into systemd-creds).
 
 MSG
         elif [ "$WAS_STOPPED_FOR_UPGRADE" = 1 ]; then
             cat <<'MSG'
 
-send-to-influx upgraded, but the service, which was running before the
+johomu upgraded, but the service, which was running before the
 upgrade, could not be started again - it is STOPPED. Check
-'systemctl status send-to-influx' and start it by hand. Your configuration
+'systemctl status johomu' and start it by hand. Your configuration
 is untouched.
 
 MSG
@@ -797,19 +779,19 @@ MSG
             # of the final status output.
             cat <<'MSG'
 
-send-to-influx upgraded, but restarting the running service failed - it is
+johomu upgraded, but restarting the running service failed - it is
 likely still running the PREVIOUS version. Check
-'systemctl status send-to-influx' and restart it by hand. Your configuration
+'systemctl status johomu' and restart it by hand. Your configuration
 is untouched.
 
 MSG
         else
             cat <<'MSG'
 
-send-to-influx upgraded. The service was not running, so it has not been
-started - it's left exactly as it was. Your /etc/send-to-influx/settings.yaml
+johomu upgraded. The service was not running, so it has not been
+started - it's left exactly as it was. Your /etc/johomu/settings.yaml
 and any systemd-creds credentials are untouched. Run
-'sudo dpkg-reconfigure send-to-influx' at any time to revisit the interactive
+'sudo dpkg-reconfigure johomu' at any time to revisit the interactive
 setup (including migrating secrets into systemd-creds).
 
 MSG

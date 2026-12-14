@@ -92,7 +92,7 @@ class TestWhereControlsLive:
         # there. Anchored on the settings file rather than the working directory so the
         # answer does not depend on where the process happened to be started.
         monkeypatch.delenv("STATE_DIRECTORY", raising=False)
-        assert control_dir("/etc/send-to-influx/settings.yaml").startswith("/etc/send-to-influx")
+        assert control_dir("/etc/johomu/settings.yaml").startswith("/etc/johomu")
 
     def test_a_colon_separated_state_directory_takes_the_first(self, monkeypatch, tmp_path):
         # systemd joins several StateDirectory= entries with the path separator. Taking

@@ -1,4 +1,4 @@
-"""Unit tests for johomu.credential_cli (send-to-influx-set-credential)."""
+"""Unit tests for johomu.credential_cli (johomu-set-credential)."""
 
 import argparse
 from pathlib import Path
@@ -563,7 +563,7 @@ class TestCmdSet:
     def test_stores_a_slot_credential_and_creates_its_field(self, tmp_path, monkeypatch):
         """The whole "add a bridge" command, end to end.
 
-        _cmd_set indexed CREDENTIAL_FIELDS directly, so `send-to-influx-set-credential
+        _cmd_set indexed CREDENTIAL_FIELDS directly, so `johomu-set-credential
         hue-user2` raised KeyError - the primary documented command for adding a bridge could
         not run. It also has to *create* hue.user2, since a config written from the shipped
         example has no such key.
@@ -685,7 +685,7 @@ class TestCmdRemove:
     def test_removes_a_slot_credential(self, tmp_path, monkeypatch):
         """The command entry point, not just the plumbing under it.
 
-        _cmd_remove indexed CREDENTIAL_FIELDS directly, so `send-to-influx-set-credential
+        _cmd_remove indexed CREDENTIAL_FIELDS directly, so `johomu-set-credential
         hue-user2 --remove` raised KeyError - the command for removing a bridge could not
         remove one. My tests exercised _rewrite_settings_field and _cmd_set_field and passed
         throughout, which is exactly why this goes through _cmd_remove instead.
@@ -811,7 +811,7 @@ class TestCmdSetField:
         settings_path = tmp_path / "settings.yaml"
         original = 'influx:\n  password: "your_influx_password"\n'
         settings_path.write_text(original)
-        with pytest.raises(CredentialCliError, match="send-to-influx-set-credential influx-password"):
+        with pytest.raises(CredentialCliError, match="johomu-set-credential influx-password"):
             _cmd_set_field("influx.password", "a-real-secret", str(settings_path))
         assert settings_path.read_text() == original
 
@@ -819,7 +819,7 @@ class TestCmdSetField:
         settings_path = tmp_path / "settings.yaml"
         settings_path.write_text("influx: {}\nhue: {}\nmyenergi: {}\noctopus: {}\n")
         for name, (top_key, field) in CREDENTIAL_FIELDS.items():
-            with pytest.raises(CredentialCliError, match=f"send-to-influx-set-credential {name}"):
+            with pytest.raises(CredentialCliError, match=f"johomu-set-credential {name}"):
                 _cmd_set_field(f"{top_key}.{field}", "value", str(settings_path))
 
 
@@ -1086,7 +1086,7 @@ class TestEnsureInfluxStorage:
         the sentinel text, real values are in credstore.encrypted) - both must be
         decrypted, not read as their literal (sentinel) settings.yaml text. This is
         exactly the postinst v1 flow: identity and secret both go through
-        send-to-influx-set-credential."""
+        johomu-set-credential."""
         settings_path = tmp_path / "settings.yaml"
         settings_path.write_text(
             "influx:\n"
@@ -1780,9 +1780,7 @@ class TestSystemdCredsOutputCannotForgeADiagnostic:
 class TestUsageNamesTheCommandAsInvoked:
     """Usage names whichever command was run, not one fixed name: both are installed."""
 
-    @pytest.mark.parametrize(
-        "argv0", ["/usr/sbin/send-to-influx-set-credential", "/opt/x/venv/bin/johomu-set-credential"]
-    )
+    @pytest.mark.parametrize("argv0", ["/usr/sbin/johomu-set-credential", "/opt/x/venv/bin/johomu-set-credential"])
     def test_usage_names_the_command_it_was_run_as(self, monkeypatch, argv0):
         import sys
 
