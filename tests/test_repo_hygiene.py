@@ -461,6 +461,37 @@ def test_the_declared_licence_agrees_across_the_project():
     )
 
 
+def test_releases_are_numbered_and_tagged_as_the_organisation_does():
+    """The version is MAJOR.MINOR.PATCH and a release is tagged with a v before it.
+
+    That is the form every other repository in the organisation uses, as v8.0.0 for 8.0.0;
+    this one used a bare two-part version, such as 7.2, up to 7.2. The two halves live apart -
+    the version in pyproject.toml, the prefix in the release workflow's preflight - and the
+    preflight refuses a published release whose tag is not the prefix followed by the version,
+    so a two-part version or a dropped prefix would first be found when a release failed.
+    """
+    declared = _pyproject().get("project", {}).get("version")
+    assert isinstance(declared, str), "could not find a string `version` in pyproject.toml"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", declared), (
+        f"pyproject.toml declares version {declared!r}; declare MAJOR.MINOR.PATCH, such as 8.0.0"
+    )
+
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8"))
+    preflights = [
+        step
+        for job in workflow.get("jobs", {}).values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("L337-org/github-workflows/actions/release-preflight@")
+    ]
+    assert len(preflights) == 1, (
+        f"expected one release-preflight step in release.yaml, found {len(preflights)}; this test "
+        "reads its tag-prefix, so it needs updating if the preflight moved or was split"
+    )
+    # Absent means the action's own default, which is also v.
+    prefix = preflights[0].get("with", {}).get("tag-prefix", "v")
+    assert prefix == "v", f"release.yaml's preflight passes tag-prefix {prefix!r}; releases are tagged v{declared}"
+
+
 def test_the_docstring_exemption_matches_the_decorators_in_use():
     """The docstring rules must keep skipping the tool docstrings, and only those.
 
