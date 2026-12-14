@@ -1051,7 +1051,7 @@ Usage
 > &emsp;                       'sources' list are started. If no sources are configured, the process logs that plainly and exits.  
 > &emsp; --control CONTROL     run one stored control as this process, rather than collecting. One process per control; the supervisor starts these, and an
 > &emsp;                       operator rarely does  
-> &emsp; --heartbeat-fd HEARTBEAT_FD an inherited pipe to beat down once per cycle, so a supervisor can tell a slow control from a dead one. Set by the supervisor
+> &emsp; --heartbeat-fd HEARTBEAT_FD  an inherited pipe to beat down once per cycle, so a supervisor can tell a slow control from a dead one. Set by the supervisor
 > &emsp;                       when it starts a control
 
 ### Exit codes

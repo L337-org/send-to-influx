@@ -22,6 +22,7 @@ import ast
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -458,6 +459,50 @@ def test_the_declared_licence_agrees_across_the_project():
             disagreeing[str(path.relative_to(REPO_ROOT))] = header.get("__license__")
     assert not disagreeing, f"pyproject.toml declares {packaged!r} but these modules disagree:\n  " + "\n  ".join(
         f"{where}: {what!r}" for where, what in sorted(disagreeing.items())
+    )
+
+
+def _help_options(lines):
+    """Return the option strings of a --help options list, such as ``-s, --source SOURCE``.
+
+    Args:
+        lines (list): the lines of the list, each an option string then two or more spaces
+
+    Returns:
+        set: the option strings
+    """
+    return {re.split(r"\s{2,}", line.strip(), maxsplit=1)[0] for line in lines if line.strip().startswith("-")}
+
+
+def test_the_readme_s_copy_of_help_matches_the_program():
+    """The README's ``johomu --help`` block has the program's usage line, description and options.
+
+    It is a hand-kept copy of output the parser produces, and it drifted once: the usage line lost
+    two options that the parser had gained. Wrapping and the README's own line breaks are not
+    compared, only what a reader would act on.
+    """
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+    start = readme.index(">$ ./.venv/bin/johomu --help  ")
+    block = []
+    for line in readme[start + 1 :]:
+        if not line.startswith(">"):
+            break
+        block.append(line[1:].replace("&emsp;", "").rstrip())
+    run = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.argv = ['johomu', '--help']; from johomu.cli import main; main()"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "COLUMNS": "1000"},
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    actual = run.stdout.splitlines()
+    assert block[0] == actual[0], "the README's usage line differs from the program's"
+    assert block[2] == actual[2], "the README's description differs from the program's"
+    options_at = actual.index("options:")
+    assert _help_options(block) == _help_options(actual[options_at + 1 :]), (
+        "the README's options list differs from the program's"
     )
 
 
