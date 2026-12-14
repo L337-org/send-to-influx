@@ -53,6 +53,30 @@ service_diagnostics() {
 }
 fail() { echo "FAIL: $*" >&2; service_diagnostics; exit 1; }
 
+# $1 = what to type, then the command. Runs it with debconf's teletype frontend, its stdin on a
+# terminal fed $1. From debconf 1.5.91 (Debian 13) teletype refuses a stdin that is not a
+# terminal ("This frontend requires a controlling tty") and falls back to noninteractive, which
+# shows no question at all: a piped answer is then never read, and a check that no question
+# appears passes having checked nothing. script(1) runs the command on a pty and copies its own
+# stdin there; an empty $1 gives the command end-of-file at its first prompt, as </dev/null does.
+# Prints the command's output without the pty's carriage returns, and returns its exit status.
+on_teletype() {
+    local input=$1
+    shift
+    printf '%s' "$input" \
+        | DEBIAN_FRONTEND=teletype SHELL=/bin/bash script -qec "$(printf '%q ' "$@")" /dev/null 2>&1 \
+        | tr -d '\r'
+}
+
+# $1 = output from on_teletype, $2 = description. Fails if debconf fell back from teletype
+# anyway, since nothing that output says about prompts could then be trusted.
+assert_teletype_used() {
+    if grep -q "falling back to frontend" <<<"$1"; then
+        echo "$1"
+        fail "$2: debconf did not use the teletype frontend"
+    fi
+}
+
 HAVE_SYSTEMD=0
 [ -d /run/systemd/system ] && HAVE_SYSTEMD=1
 
@@ -215,7 +239,8 @@ EOF
 upgrade_and_assert_silent() {
     local out
     LAST_UPGRADE_OUTPUT=""
-    out=$(DEBIAN_FRONTEND=teletype dpkg -i "$DEB" </dev/null 2>&1) || { echo "$out"; fail "$1: dpkg -i failed"; }
+    out=$(on_teletype "" dpkg -i "$DEB") || { echo "$out"; fail "$1: dpkg -i failed"; }
+    assert_teletype_used "$out" "$1"
     grep -qi "InfluxDB URL\|Hue bridge\|data sources do you want" <<<"$out" && { echo "$out"; fail "$1: prompted debconf questions"; }
     grep -q "(Y/I/N/O/D/Z)" <<<"$out" && { echo "$out"; fail "$1: conffile prompt appeared"; }
     grep -qi "not fully configured\|not provided - skipping" <<<"$out" && { echo "$out"; fail "$1: emitted configuration warnings"; }
@@ -919,7 +944,8 @@ fi
 echo "=== scenario: question visibility at priority high ==="
 # teletype frontend at priority high (debconf's default threshold): blank the
 # three InfluxDB prompts, pick "1" (hue) at the multiselect, blank the rest.
-out=$(printf '\n\n\n1\n\n\n\n\n\n' | DEBIAN_FRONTEND=teletype dpkg-reconfigure -p high send-to-influx 2>&1) || true
+out=$(on_teletype $'\n\n\n1\n\n\n\n\n\n' dpkg-reconfigure -p high send-to-influx) || true
+assert_teletype_used "$out" "question visibility, hue selected"
 grep -q "Hue bridge hostname" <<<"$out" || { echo "$out"; fail "hue-host not shown at priority high"; }
 grep -q "Hue bridge username" <<<"$out" || fail "hue-user not shown at priority high"
 grep -q "Temperature units" <<<"$out" || fail "hue-temperature-units not shown at priority high"
@@ -931,7 +957,8 @@ pass "per-source questions appear at priority high; mqtt questions correctly abs
 
 # Same frontend/priority, selecting nuki (choice 9) instead: the three
 # shared-MQTT-block questions must now all be shown.
-out=$(printf '\n\n\n9\n\n\n\n\n\n' | DEBIAN_FRONTEND=teletype dpkg-reconfigure -p high send-to-influx 2>&1) || true
+out=$(on_teletype $'\n\n\n9\n\n\n\n\n\n' dpkg-reconfigure -p high send-to-influx) || true
+assert_teletype_used "$out" "question visibility, nuki selected"
 grep -q "MQTT broker hostname" <<<"$out" || { echo "$out"; fail "mqtt-broker-host not shown at priority high with nuki selected"; }
 grep -q "MQTT broker username" <<<"$out" || fail "mqtt-username not shown at priority high with nuki selected"
 grep -q "MQTT broker password" <<<"$out" || fail "mqtt-password not shown at priority high with nuki selected"
