@@ -29,9 +29,10 @@ set -e
 # dpkg-reconfigure, and only then.
 # An install carried across from the previous name is not a configuration event either: its
 # configuration is copied by postinst, and asking would offer to overwrite it.  Recognised the
-# same way postinst recognises it.
-if [ "$1" != "reconfigure" ] && [ -z "${2:-}" ] && [ -f /etc/send-to-influx/settings.yaml ] \
-    && [ ! -e /etc/johomu/settings.yaml ]; then
+# same way postinst recognises it, including a retry after a hand-over that failed part-way,
+# which postinst's record in /etc/johomu/.hand-over identifies.
+if [ "$1" != "reconfigure" ] && [ -z "${2:-}" ] && { [ -f /etc/johomu/.hand-over ] \
+    || { [ -f /etc/send-to-influx/settings.yaml ] && [ ! -e /etc/johomu/settings.yaml ]; }; }; then
     db_stop || true
     exit 0
 fi

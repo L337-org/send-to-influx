@@ -130,7 +130,7 @@ credentials_directory_for_check() {
         name="$(basename "$cred" .cred)"
         if ! err="$(systemd-creds decrypt "$cred" "$dir/$name" --name="$name" 2>&1)"; then
             echo "systemd-creds decrypt failed for credential '$name': $err" >&2
-            rm -rf "$dir"
+            rm -rf "${dir:?}"
             return 1
         fi
     done
@@ -169,7 +169,9 @@ class Handler(BaseHTTPRequestHandler):
 HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 PYEOF
 FAKE_INFLUX_PID=$!
-trap 'kill "$FAKE_INFLUX_PID" 2>/dev/null || true' EXIT
+# Scratch files the scenarios make go here, and only this directory is removed on the way out.
+WORK=$(mktemp -d)
+trap 'kill "$FAKE_INFLUX_PID" 2>/dev/null || true; rm -rf "${WORK:?}"' EXIT
 
 # grep -q exits 1 for "no match" (the outcome asserted here) but 2 for a real
 # error (unreadable path) - a bare `! grep` would silently pass on an error
@@ -259,9 +261,9 @@ upgrade_and_assert_silent() {
     LAST_UPGRADE_OUTPUT="$out"
 }
 
-# --- Scenario: hand-over from the last release under the old name ------------
-# The project was packaged as send-to-influx up to 7.2.  This installs that release, seeds it
-# with a configuration, state and credentials, and then installs the pair this build makes: the
+# --- Scenarios: hand-over from the last release under the old name -----------
+# The project was packaged as send-to-influx up to 7.2.  These install that release, seed it
+# with a configuration, state and credentials, and then install the pair this build makes: the
 # empty send-to-influx that depends on johomu, and johomu.  johomu must carry everything across
 # without a question, copying rather than moving; going back to 7.2 must find the old install
 # exactly as it was; and purging the old name must remove what it left without touching johomu.
@@ -271,77 +273,149 @@ OLD_NAME_DEB_FILE="$(dirname "$DEB")/send-to-influx_$(dpkg-deb -f "$DEB" Version
 OLD_SETTINGS=/etc/send-to-influx/settings.yaml
 OLD_CREDSTORE=/etc/send-to-influx/credstore.encrypted
 OLD_STATE=/var/lib/send-to-influx
-if [ "${SKIP_RELEASE_UPGRADE:-0}" = 1 ]; then
-    echo "note: skipping the hand-over scenario (SKIP_RELEASE_UPGRADE=1)"
-elif [ ! -f "$OLD_NAME_DEB_FILE" ]; then
-    fail "the hand-over package $OLD_NAME_DEB_FILE was not built beside $DEB"
-else
-    OLD_RELEASE_DEB=""
-    auth=()
-    [ -n "${GITHUB_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-    old_url=$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/L337-org/johomu/releases/tags/$OLD_NAME_RELEASE" 2>/dev/null \
-        | grep -o 'https://[^"]*/send-to-influx_[^"]*_all\.deb' | head -1) || true
-    # No auth on the asset download: the token is only needed for API rate
-    # limits, and the download redirects cross-host (older curl would forward
-    # the Authorization header there, which the object store rejects).
-    if [ -n "$old_url" ] && curl -fsSL -o /tmp/old-name-release.deb "$old_url"; then
-        OLD_RELEASE_DEB=/tmp/old-name-release.deb
-    fi
-    if [ -z "$OLD_RELEASE_DEB" ]; then
-        echo "note: skipping the hand-over scenario (could not download send-to-influx $OLD_NAME_RELEASE)"
-    else
-        echo "=== scenario: hand-over from send-to-influx $(dpkg-deb -f "$OLD_RELEASE_DEB" Version) ==="
-        seed_answers_old_name
-        dpkg -i "$OLD_RELEASE_DEB" >/dev/null 2>&1 || dpkg -i "$OLD_RELEASE_DEB"
-        sed -i 's/ci-test-bridge.example.com/hand-edited.example.com/' "$OLD_SETTINGS"
-        grep -q "hand-edited.example.com" "$OLD_SETTINGS" || fail "test setup: the old settings have no hue host to edit"
-        # Something in the state directory, as the spool or the controls would leave there.
-        # systemd makes the directory from StateDirectory= when the service first starts, so
-        # without systemd, or before a start, it is made here the way systemd would.
-        install -d -o send-to-influx -g send-to-influx -m 700 "$OLD_STATE"
-        runuser -u send-to-influx -- sh -c "echo ci-state > $OLD_STATE/ci-state-marker"
-        old_settings_sum=$(md5sum < "$OLD_SETTINGS")
-        old_creds_listing=$(cd "$OLD_CREDSTORE" 2>/dev/null && ls -1 *.cred 2>/dev/null | sort || true)
-        OLD_WAS_ACTIVE=0
-        if [ "$HAVE_SYSTEMD" = 1 ]; then
-            systemctl enable --now send-to-influx >/dev/null 2>&1 || true
-            sleep 3
-            systemctl is-active --quiet send-to-influx && OLD_WAS_ACTIVE=1
-            [ "$OLD_WAS_ACTIVE" = 1 ] || echo "note: send-to-influx $OLD_NAME_RELEASE did not stay running; the hand-over is checked without a running service"
+
+# $1 = the package name.  Fails listing anything the package or its maintainer scripts made
+# that is still there.  Checked rather than deleted: a purge that leaves something behind is a
+# fault, and removing the leftovers here would hide it.
+assert_nothing_left() {
+    local name=$1 left="" p
+    for p in "/etc/$name" "/var/lib/$name" "/etc/systemd/system/$name.service.d" "/opt/$name" \
+        "/etc/rsyslog.d/49-$name.conf" "/etc/logrotate.d/$name" "/lib/systemd/system/$name.service" \
+        "/usr/sbin/$name-set-credential" "/usr/share/$name" \
+        "/etc/systemd/system/multi-user.target.wants/$name.service"; do
+        if [ -e "$p" ] || [ -L "$p" ]; then left="$left $p"; fi
+    done
+    for p in /var/log/"$name".log* /run/johomu.old-service-was-*; do
+        if [ -e "$p" ]; then left="$left $p"; fi
+    done
+    getent passwd "$name" >/dev/null 2>&1 && left="$left user:$name"
+    getent group "$name" >/dev/null 2>&1 && left="$left group:$name"
+    grep -q . < <(debconf-show "$name" 2>/dev/null) && left="$left debconf:$name"
+    [ -z "$left" ] || fail "purging $name left behind:$left"
+    return 0
+}
+
+# Purges whichever of the two packages are installed, through dpkg alone, and checks nothing
+# under either name is left, so each hand-over starts from nothing and every purge is checked.
+purge_both() {
+    local installed=() name
+    for name in johomu send-to-influx; do
+        if grep -q "ok \(installed\|config-files\|half\|unpacked\)" < <(dpkg-query -W -f='${Status}' "$name" 2>/dev/null); then
+            installed+=("$name")
         fi
+    done
+    if [ "${#installed[@]}" -gt 0 ]; then
+        dpkg -P "${installed[@]}" >/dev/null 2>&1 || dpkg -P "${installed[@]}"
+    fi
+    assert_nothing_left johomu
+    assert_nothing_left send-to-influx
+}
 
-        # Both packages in one run, in the order apt unpacks them (read from an apt upgrade's
-        # term.log): johomu first, then the hand-over package, whose preinst stops the old
-        # service; both are unpacked before either is configured, so that still happens before
-        # johomu's postinst runs.
-        LAST_UPGRADE_OUTPUT=""
-        out=$(on_teletype "" dpkg -i "$DEB" "$OLD_NAME_DEB_FILE") || { echo "$out"; fail "hand-over: dpkg -i failed"; }
-        assert_teletype_used "$out" "hand-over"
-        LAST_UPGRADE_OUTPUT="$out"
-        grep -qi "InfluxDB URL\|Hue bridge\|data sources do you want" <<<"$out" && { echo "$out"; fail "hand-over: prompted debconf questions"; }
-        grep -q "(Y/I/N/O/D/Z)" <<<"$out" && { echo "$out"; fail "hand-over: conffile prompt appeared"; }
-        grep -q "send-to-influx is now johomu" <<<"$out" || { echo "$out"; fail "hand-over: the message saying where everything now lives is missing"; }
-        grep -q "could not split" <<<"$out" && { echo "$out"; fail "hand-over: the old settings could not be split"; }
-        # The old venv holds files dpkg never installed (the per-minor links, __pycache__), so
-        # unless it is gone before the unpack dpkg warns about every directory it cannot remove.
-        grep -q "unable to delete old directory" <<<"$out" \
-            && { grep "unable to delete" <<<"$out"; fail "hand-over: dpkg could not remove the old release's directories"; }
+# $1 = the old service's state before the hand-over: running-enabled (the default),
+# stopped-enabled, running-disabled or failed-enabled.  Installs 7.2 with a configuration, a
+# credential where systemd-creds works, and something in its state directory, then puts the
+# service in that state where systemd runs.  Sets EXPECT_ACTIVE and EXPECT_ENABLED to what
+# johomu must do afterwards, and records what the old install looked like.
+install_old_release() {
+    local state=${1:-running-enabled}
+    purge_both
+    seed_answers_old_name
+    dpkg -i "$OLD_RELEASE_DEB" >/dev/null 2>&1 || dpkg -i "$OLD_RELEASE_DEB"
+    sed -i 's/ci-test-bridge.example.com/hand-edited.example.com/' "$OLD_SETTINGS"
+    grep -q "hand-edited.example.com" "$OLD_SETTINGS" || fail "test setup: the old settings have no hue host to edit"
+    # Something in the state directory, as the spool or the controls would leave there.
+    # systemd makes the directory from StateDirectory= when the service first starts, so
+    # without systemd, or before a start, it is made here the way systemd would.
+    install -d -o send-to-influx -g send-to-influx -m 700 "$OLD_STATE"
+    runuser -u send-to-influx -- sh -c "echo ci-state > $OLD_STATE/ci-state-marker"
+    EXPECT_ACTIVE=0
+    EXPECT_ENABLED=0
+    if [ "$HAVE_SYSTEMD" = 1 ]; then
+        case "$state" in
+            running-enabled)
+                systemctl enable --now send-to-influx >/dev/null 2>&1 || true
+                EXPECT_ENABLED=1
+                ;;
+            stopped-enabled)
+                systemctl enable send-to-influx >/dev/null 2>&1
+                EXPECT_ENABLED=1
+                ;;
+            running-disabled)
+                systemctl start send-to-influx >/dev/null 2>&1 || true
+                ;;
+            failed-enabled)
+                # Failed as a configuration error leaves it: exit 1, which the unit does not
+                # restart.  A runtime drop-in, under /run where systemd forgets it at the next boot
+                # anyway, makes the start fail without touching the old install's files, and stops
+                # the 5-second restart that would otherwise start it again once the drop-in is
+                # gone; it is removed before the hand-over, leaving the unit failed.
+                systemctl enable send-to-influx >/dev/null 2>&1
+                mkdir -p /run/systemd/system/send-to-influx.service.d
+                printf '[Service]\nExecStartPre=/bin/false\nRestart=no\n' > /run/systemd/system/send-to-influx.service.d/ci-fail.conf
+                systemctl daemon-reload
+                systemctl start send-to-influx >/dev/null 2>&1 && fail "test setup: send-to-influx started despite ExecStartPre=/bin/false"
+                rm -f /run/systemd/system/send-to-influx.service.d/ci-fail.conf
+                rmdir /run/systemd/system/send-to-influx.service.d
+                systemctl daemon-reload
+                systemctl is-failed --quiet send-to-influx || fail "test setup: send-to-influx is not in the failed state"
+                EXPECT_ENABLED=1
+                ;;
+            *) fail "test setup: unknown old service state $state" ;;
+        esac
+        sleep 3
+        if systemctl is-active --quiet send-to-influx; then
+            EXPECT_ACTIVE=1
+        elif [ "${state%%-*}" = running ]; then
+            echo "note: send-to-influx $OLD_NAME_RELEASE did not stay running; the hand-over is checked without a running service"
+        fi
+    fi
+    old_settings_sum=$(md5sum < "$OLD_SETTINGS")
+    old_creds_listing=$(cd "$OLD_CREDSTORE" 2>/dev/null && ls -1 *.cred 2>/dev/null | sort || true)
+}
 
-        # Copied, never moved: the old install is exactly as it was.
-        [ "$(md5sum < "$OLD_SETTINGS")" = "$old_settings_sum" ] || fail "hand-over modified the old settings.yaml"
-        [ -f "$OLD_STATE/ci-state-marker" ] || fail "hand-over moved the old state rather than copying it"
-        [ "$(cd "$OLD_CREDSTORE" 2>/dev/null && ls -1 *.cred 2>/dev/null | sort || true)" = "$old_creds_listing" ] \
-            || fail "hand-over changed the old credential store"
+# $1 = description, then the dpkg command line.  Runs it through teletype with no input, so any
+# question would show, and checks the output says nothing a hand-over must not.  Leaves the
+# output in HAND_OVER_OUT.
+hand_over() {
+    local label=$1
+    shift
+    HAND_OVER_OUT=$(on_teletype "" "$@") || { echo "$HAND_OVER_OUT"; fail "$label: $* failed"; }
+    assert_teletype_used "$HAND_OVER_OUT" "$label"
+    LAST_UPGRADE_OUTPUT="$HAND_OVER_OUT"
+    grep -qi "InfluxDB URL\|Hue bridge\|data sources do you want" <<<"$HAND_OVER_OUT" \
+        && { echo "$HAND_OVER_OUT"; fail "$label: prompted debconf questions"; }
+    grep -q "(Y/I/N/O/D/Z)" <<<"$HAND_OVER_OUT" && { echo "$HAND_OVER_OUT"; fail "$label: conffile prompt appeared"; }
+    # The old venv holds files dpkg never installed (the per-minor links, __pycache__), so
+    # unless it is gone before the unpack dpkg warns about every directory it cannot remove.
+    grep -q "unable to delete old directory" <<<"$HAND_OVER_OUT" \
+        && { grep "unable to delete" <<<"$HAND_OVER_OUT"; fail "$label: dpkg could not remove the old release's directories"; }
+    return 0
+}
 
-        # Everything is now where johomu looks for it, split and owned correctly.
-        [ -f "$SETTINGS" ] || fail "hand-over did not create $SETTINGS"
-        [ -f "$COLLECTORS" ] || fail "hand-over did not create $COLLECTORS"
-        [ "$(stat -c '%U:%G' "$SETTINGS")" = "johomu:johomu" ] || fail "migrated settings.yaml owner is $(stat -c '%U:%G' "$SETTINGS")"
-        [ "$(stat -c '%a' "$SETTINGS")" = "$(stat -c '%a' "$OLD_SETTINGS")" ] || fail "migrated settings.yaml did not keep the old mode"
-        [ "$(stat -c '%U:%G' "$COLLECTORS")" = "johomu:johomu" ] || fail "migrated collectors.yaml owner is $(stat -c '%U:%G' "$COLLECTORS")"
-        [ "$(cat /var/lib/johomu/ci-state-marker 2>/dev/null)" = ci-state ] || fail "hand-over did not copy the state directory"
-        [ "$(stat -c '%U' /var/lib/johomu/ci-state-marker)" = johomu ] || fail "copied state is not owned by the johomu user"
-        /opt/johomu/venv/bin/python3 - "$SETTINGS" "$COLLECTORS" <<'PYEOF' || fail "hand-over did not split the settings as expected"
+# $1 = description.  Everything the old install had is where johomu looks for it, split, owned
+# and decrypting, the originals are untouched, and johomu took over the old service's state.
+assert_handed_over() {
+    local label=$1
+    grep -q "send-to-influx is now johomu" <<<"$HAND_OVER_OUT" \
+        || { echo "$HAND_OVER_OUT"; fail "$label: the message saying where everything now lives is missing"; }
+    grep -q "could not split" <<<"$HAND_OVER_OUT" && { echo "$HAND_OVER_OUT"; fail "$label: the old settings could not be split"; }
+    grep -q '^state=done$' /etc/johomu/.hand-over 2>/dev/null || fail "$label: the hand-over record does not say done"
+
+    # Copied, never moved: the old install is exactly as it was.
+    [ "$(md5sum < "$OLD_SETTINGS")" = "$old_settings_sum" ] || fail "$label: the old settings.yaml was modified"
+    [ -f "$OLD_STATE/ci-state-marker" ] || fail "$label: the old state was moved rather than copied"
+    [ "$(cd "$OLD_CREDSTORE" 2>/dev/null && ls -1 *.cred 2>/dev/null | sort || true)" = "$old_creds_listing" ] \
+        || fail "$label: the old credential store changed"
+
+    # Everything is now where johomu looks for it, split and owned correctly.
+    [ -f "$SETTINGS" ] || fail "$label: $SETTINGS was not created"
+    [ -f "$COLLECTORS" ] || fail "$label: $COLLECTORS was not created"
+    [ "$(stat -c '%U:%G' "$SETTINGS")" = "johomu:johomu" ] || fail "$label: settings.yaml owner is $(stat -c '%U:%G' "$SETTINGS")"
+    [ "$(stat -c '%a' "$SETTINGS")" = "$(stat -c '%a' "$OLD_SETTINGS")" ] || fail "$label: settings.yaml did not keep the old mode"
+    [ "$(stat -c '%U:%G' "$COLLECTORS")" = "johomu:johomu" ] || fail "$label: collectors.yaml owner is $(stat -c '%U:%G' "$COLLECTORS")"
+    [ "$(cat /var/lib/johomu/ci-state-marker 2>/dev/null)" = ci-state ] || fail "$label: the state directory was not copied"
+    [ "$(stat -c '%U' /var/lib/johomu/ci-state-marker)" = johomu ] || fail "$label: the copied state is not owned by the johomu user"
+    /opt/johomu/venv/bin/python3 - "$SETTINGS" "$COLLECTORS" <<'PYEOF' || fail "$label: the settings were not split as expected"
 import sys
 import yaml
 fixed = yaml.safe_load(open(sys.argv[1], encoding="utf8"))
@@ -353,101 +427,331 @@ assert "hue" in (collector.get("sources") or []), collector.get("sources")
 assert "interval" in collector["hue"], collector["hue"]
 assert "host" not in collector["hue"], "a fixed setting moved to the collector settings"
 PYEOF
-        if [ -n "$old_creds_listing" ]; then
-            [ "$(cd "$CREDSTORE" && ls -1 *.cred | sort)" = "$old_creds_listing" ] \
-                || fail "hand-over did not copy every credential"
-            grep -q "$CREDSTORE/" /etc/systemd/system/johomu.service.d/50-credentials.conf \
-                || fail "the copied credentials drop-in does not point at $CREDSTORE"
-            grep -q "/etc/send-to-influx" /etc/systemd/system/johomu.service.d/50-credentials.conf \
-                && fail "the copied credentials drop-in still points into /etc/send-to-influx"
-        fi
-        # The credentials decrypt under the new install and the configuration is valid there.
-        creds_dir="$(credentials_directory_for_check)" || fail "could not decrypt the copied credentials"
-        check_status=0
-        check_out=$(CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY=/var/lib/johomu \
-            /opt/johomu/venv/bin/johomu --settings "$SETTINGS" --check-config 2>&1) || check_status=$?
-        rm -rf "$creds_dir"
-        [ "$check_status" -eq 0 ] || fail "the migrated configuration does not pass --check-config: $check_out"
-        assert_secret_absent "$SETTINGS"
-        assert_secret_absent "$COLLECTORS"
+    if [ -n "$old_creds_listing" ]; then
+        [ "$(cd "$CREDSTORE" && ls -1 *.cred | sort)" = "$old_creds_listing" ] \
+            || fail "$label: not every credential was copied"
+        grep -q "$CREDSTORE/" /etc/systemd/system/johomu.service.d/50-credentials.conf \
+            || fail "$label: the copied credentials drop-in does not point at $CREDSTORE"
+        grep -q "/etc/send-to-influx" /etc/systemd/system/johomu.service.d/50-credentials.conf \
+            && fail "$label: the copied credentials drop-in still points into /etc/send-to-influx"
+    fi
+    # The credentials decrypt under the new install and the configuration is valid there.
+    local creds_dir check_status=0 check_out
+    creds_dir="$(credentials_directory_for_check)" || fail "$label: could not decrypt the copied credentials"
+    check_out=$(CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY=/var/lib/johomu \
+        /opt/johomu/venv/bin/johomu --settings "$SETTINGS" --check-config 2>&1) || check_status=$?
+    rm -rf "${creds_dir:?}"
+    [ "$check_status" -eq 0 ] || fail "$label: the copied configuration does not pass --check-config: $check_out"
+    assert_secret_absent "$SETTINGS"
+    assert_secret_absent "$COLLECTORS"
 
-        if [ "$HAVE_SYSTEMD" = 1 ]; then
-            systemctl is-active --quiet send-to-influx && fail "the old service is still running after the hand-over"
-            [ -L /etc/systemd/system/multi-user.target.wants/send-to-influx.service ] \
-                && fail "the old service is still enabled after the hand-over"
-            systemctl is-enabled --quiet johomu || fail "johomu was not enabled, as the old service was"
-            if [ "$OLD_WAS_ACTIVE" = 1 ]; then
-                systemctl is-active --quiet johomu || fail "johomu was not started, though the old service was running"
-            fi
+    if [ "$HAVE_SYSTEMD" = 1 ]; then
+        systemctl is-active --quiet send-to-influx && fail "$label: the old service is still running"
+        [ -L /etc/systemd/system/multi-user.target.wants/send-to-influx.service ] \
+            && fail "$label: the old service is still enabled"
+        if [ "$EXPECT_ENABLED" = 1 ]; then
+            systemctl is-enabled --quiet johomu || fail "$label: johomu was not enabled, though the old service was"
+        else
+            systemctl is-enabled --quiet johomu && fail "$label: johomu was enabled, though the old service was not"
         fi
-        # The venv's per-minor links are made by postinst, not shipped: the floor, read from the
-        # package's own Depends: so raising it needs no edit here, a minor in between, and the ceiling.
-        floor=$(dpkg-deb -f "$DEB" Depends | sed -n 's/.*python3 (>= 3\.\([0-9]*\)).*/\1/p')
-        [ -n "$floor" ] || fail "could not read the python3 floor from the package's Depends:"
-        for m in "$floor" $((floor + 1)) 30; do
-            [ "$(readlink "/opt/johomu/venv/lib/python3.$m")" = python3 ] \
-                || fail "venv lib/python3.$m is not a symlink to python3"
+        if [ "$EXPECT_ACTIVE" = 1 ]; then
+            systemctl is-active --quiet johomu || fail "$label: johomu was not started, though the old service was running"
+        else
+            systemctl is-active --quiet johomu && fail "$label: johomu was started, though the old service was not running"
+        fi
+    fi
+    return 0
+}
+
+OLD_RELEASE_DEB=""
+if [ "${SKIP_RELEASE_UPGRADE:-0}" = 1 ]; then
+    echo "note: skipping the hand-over scenarios (SKIP_RELEASE_UPGRADE=1)"
+elif [ ! -f "$OLD_NAME_DEB_FILE" ]; then
+    fail "the hand-over package $OLD_NAME_DEB_FILE was not built beside $DEB"
+else
+    auth=()
+    [ -n "${GITHUB_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    old_url=$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/L337-org/johomu/releases/tags/$OLD_NAME_RELEASE" 2>/dev/null \
+        | grep -o 'https://[^"]*/send-to-influx_[^"]*_all\.deb' | head -1) || true
+    # No auth on the asset download: the token is only needed for API rate
+    # limits, and the download redirects cross-host (older curl would forward
+    # the Authorization header there, which the object store rejects).
+    if [ -n "$old_url" ] && curl -fsSL -o "$WORK/old-name-release.deb" "$old_url"; then
+        OLD_RELEASE_DEB="$WORK/old-name-release.deb"
+    else
+        echo "note: skipping the hand-over scenarios (could not download send-to-influx $OLD_NAME_RELEASE)"
+    fi
+fi
+
+if [ -n "$OLD_RELEASE_DEB" ]; then
+    echo "=== scenario: hand-over from send-to-influx $(dpkg-deb -f "$OLD_RELEASE_DEB" Version) ==="
+    install_old_release running-enabled
+    # Both packages in one run, in the order apt unpacks them (read from an apt upgrade's
+    # term.log): johomu first, then the hand-over package, whose preinst stops the old
+    # service; both are unpacked before either is configured, so that still happens before
+    # johomu's postinst runs.
+    hand_over "hand-over" dpkg -i "$DEB" "$OLD_NAME_DEB_FILE"
+    assert_handed_over "hand-over"
+    # The venv's per-minor links are made by postinst, not shipped: the floor, read from the
+    # package's own Depends: so raising it needs no edit here, a minor in between, and the ceiling.
+    floor=$(dpkg-deb -f "$DEB" Depends | sed -n 's/.*python3 (>= 3\.\([0-9]*\)).*/\1/p')
+    [ -n "$floor" ] || fail "could not read the python3 floor from the package's Depends:"
+    for m in "$floor" $((floor + 1)) 30; do
+        [ "$(readlink "/opt/johomu/venv/lib/python3.$m")" = python3 ] \
+            || fail "venv lib/python3.$m is not a symlink to python3"
+    done
+    # The old release's code is gone: dpkg removed what it shipped, the hand-over package
+    # what the old postinst made.
+    [ ! -e /opt/send-to-influx ] || fail "/opt/send-to-influx survived the hand-over: $(ls -R /opt/send-to-influx | head -5)"
+    pass "hand-over: silent, everything copied and split, originals untouched, service state carried across"
+
+    # Going back: stop johomu and reinstall the old release, which must find its own files.
+    if [ "$HAVE_SYSTEMD" = 1 ]; then
+        systemctl disable --now johomu >/dev/null 2>&1 || true
+    fi
+    dpkg -i "$OLD_RELEASE_DEB" >/dev/null 2>&1 || dpkg -i "$OLD_RELEASE_DEB"
+    [ "$(dpkg-query -W -f='${Version}' send-to-influx)" = "$(dpkg-deb -f "$OLD_RELEASE_DEB" Version)" ] \
+        || fail "going back did not reinstall send-to-influx $OLD_NAME_RELEASE"
+    [ "$(md5sum < "$OLD_SETTINGS")" = "$old_settings_sum" ] || fail "going back changed the old settings.yaml"
+    creds_dir="$(CREDSTORE="$OLD_CREDSTORE" credentials_directory_for_check)" \
+        || fail "could not decrypt the old credentials after going back"
+    check_status=0
+    check_out=$(CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY="$OLD_STATE" \
+        /opt/send-to-influx/venv/bin/send-to-influx --settings "$OLD_SETTINGS" --check-config 2>&1) || check_status=$?
+    rm -rf "${creds_dir:?}"
+    [ "$check_status" -eq 0 ] || fail "send-to-influx $OLD_NAME_RELEASE does not accept its configuration after going back: $check_out"
+    pass "going back: send-to-influx $OLD_NAME_RELEASE reinstalls over the hand-over and finds its configuration"
+
+    # Forward again: johomu already has a configuration, so nothing is copied a second time.
+    johomu_settings_sum=$(md5sum < "$SETTINGS")
+    dpkg -i "$OLD_NAME_DEB_FILE" >/dev/null 2>&1 || dpkg -i "$OLD_NAME_DEB_FILE"
+    [ "$(md5sum < "$SETTINGS")" = "$johomu_settings_sum" ] || fail "handing over again rewrote johomu's settings.yaml"
+    if [ "$HAVE_SYSTEMD" = 1 ]; then
+        systemctl is-active --quiet send-to-influx && fail "the old service is running after handing over again"
+    fi
+    [ ! -e /run/johomu.old-service-was-active ] && [ ! -e /run/johomu.old-service-was-enabled ] \
+        || fail "the hand-over package left markers behind when johomu was already configured"
+    pass "handing over again: johomu's configuration is left alone"
+
+    # Purging the old name removes everything it left, and johomu keeps working.
+    dpkg -P send-to-influx >/dev/null 2>&1 || dpkg -P send-to-influx
+    assert_nothing_left send-to-influx
+    grep -q "install ok installed" < <(dpkg-query -W -f='${Status}' johomu 2>/dev/null) \
+        || fail "purging send-to-influx removed johomu"
+    [ -f "$SETTINGS" ] && [ -f "$COLLECTORS" ] && [ -f /var/lib/johomu/ci-state-marker ] \
+        || fail "purging send-to-influx removed johomu's copies"
+    creds_dir="$(credentials_directory_for_check)" || fail "could not decrypt johomu's credentials after purging send-to-influx"
+    check_status=0
+    CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY=/var/lib/johomu \
+        /opt/johomu/venv/bin/johomu --settings "$SETTINGS" --check-config >/dev/null 2>&1 || check_status=$?
+    rm -rf "${creds_dir:?}"
+    [ "$check_status" -eq 0 ] || fail "johomu's configuration is no longer valid after purging send-to-influx"
+    pass "purging send-to-influx: everything under the old name removed, johomu untouched"
+
+    dpkg -P johomu >/dev/null 2>&1 || dpkg -P johomu
+    assert_nothing_left johomu
+    pass "handed-over install purged cleanly"
+
+    # --- A hand-over that fails part-way is finished by the retry ------------------
+    # Each step of the copy is made to fail once, through a shim earlier on PATH that fails one
+    # call matching that step and then gets out of the way.  dpkg leaves johomu half
+    # configured; `dpkg --configure -a`, what apt -f install runs, must then finish the copy
+    # completely, still without a question.  The last case fails after the copy is finished, in
+    # the rest of postinst, where the retry must know the install was handed over and so apply
+    # no debconf answers to it.
+    echo "=== scenario: a hand-over that fails part-way is finished by the retry ==="
+    SHIM="$WORK/fail-shim"
+    mkdir -p "$SHIM"
+    for step in "cp|-a /var/lib/send-to-influx/." "install|/etc/johomu/settings.yaml" \
+        "runuser|collectors.yaml" "cp|credstore.encrypted" "sed|credstore.encrypted" \
+        "chown|-h johomu:johomu /var/lib/johomu|1"; do
+        # command|arguments to match|how many matching calls to let through first.  The last
+        # case lets the copy's own chown through and fails the one after the copy is finished.
+        command_name=${step%%|*}
+        pattern=${step#*|}
+        skip=0
+        case "$pattern" in *"|"*) skip=${pattern#*|}; pattern=${pattern%|*} ;; esac
+        real=$(command -v "$command_name")
+        # Fails one call whose arguments contain the pattern (for chown, are exactly it, since
+        # the copy also calls chown with it inside a longer argument list), after letting the
+        # number of matching calls in the armed file through, then runs the real command.
+        cat > "$SHIM/$command_name" <<SHIMEOF
+#!/bin/bash
+args="\$*"
+matches=0
+if [ "$command_name" = chown ]; then
+    [ "\$args" = "$pattern" ] && matches=1
+else
+    [ "\$args" != "\${args#*"$pattern"}" ] && matches=1
+fi
+if [ -e "$SHIM/armed" ] && [ "\$matches" = 1 ]; then
+    left=\$(cat "$SHIM/armed")
+    if [ "\$left" -gt 0 ]; then
+        echo \$((left - 1)) > "$SHIM/armed"
+        exec "$real" "\$@"
+    fi
+    rm -f "$SHIM/armed"
+    echo "ci-fail-shim: failing $command_name \$args" >&2
+    exit 1
+fi
+exec "$real" "\$@"
+SHIMEOF
+        chmod 755 "$SHIM/$command_name"
+        install_old_release running-enabled
+        echo "$skip" > "$SHIM/armed"
+        set +e
+        failed_out=$(PATH="$SHIM:$PATH" dpkg -i "$DEB" "$OLD_NAME_DEB_FILE" 2>&1)
+        failed_status=$?
+        set -e
+        rm -f "$SHIM/$command_name"
+        [ -e "$SHIM/armed" ] && { echo "$failed_out"; fail "test setup: the $command_name step matching '$pattern' was never reached"; }
+        [ "$failed_status" -ne 0 ] || { echo "$failed_out"; fail "test setup: the hand-over succeeded although $command_name failed"; }
+        grep -q "ci-fail-shim: failing $command_name" <<<"$failed_out" \
+            || { echo "$failed_out"; fail "test setup: the shim did not report failing $command_name"; }
+        if [ "$skip" -gt 0 ]; then
+            grep -q '^state=done$' /etc/johomu/.hand-over || fail "test setup: the copy had not finished when $command_name failed"
+            copied_sums=$(md5sum "$SETTINGS" "$COLLECTORS")
+        fi
+        hand_over "retry after $command_name failed" dpkg --configure -a
+        assert_handed_over "retry after $command_name failed"
+        if [ "$skip" -gt 0 ]; then
+            # Failed after the copy finished: the retry must still treat it as a hand-over, and
+            # so leave the copied settings exactly as the copy wrote them.
+            [ "$(md5sum "$SETTINGS" "$COLLECTORS")" = "$copied_sums" ] \
+                || fail "the retry after the copy finished changed the copied settings"
+        fi
+        pass "a hand-over that failed at '$command_name $pattern' is finished by dpkg --configure -a"
+    done
+    purge_both
+
+    # --- The old service's state is carried across, whatever it was ----------------
+    if [ "$HAVE_SYSTEMD" = 1 ]; then
+        echo "=== scenario: the old service's state is carried across ==="
+        for state in stopped-enabled running-disabled failed-enabled; do
+            install_old_release "$state"
+            hand_over "hand-over from $state" dpkg -i "$DEB" "$OLD_NAME_DEB_FILE"
+            assert_handed_over "hand-over from $state"
+            pass "hand-over from a $state service: johomu enabled=$EXPECT_ENABLED, running=$EXPECT_ACTIVE, as the old one was"
         done
-        # The old release's code is gone: dpkg removed what it shipped, the hand-over package
-        # what its postinst made.
-        [ ! -e /opt/send-to-influx ] || fail "/opt/send-to-influx survived the hand-over: $(ls -R /opt/send-to-influx | head -5)"
-        pass "hand-over: silent, everything copied and split, originals untouched, service state carried across"
+        purge_both
+    else
+        echo "note: skipping the old-service-state scenarios (systemd not running here)"
+    fi
 
-        # Going back: stop johomu and reinstall the old release, which must find its own files.
-        if [ "$HAVE_SYSTEMD" = 1 ]; then
-            systemctl disable --now johomu >/dev/null 2>&1 || true
+    # --- johomu installed on its own over 7.2 --------------------------------------
+    # Someone installs johomu directly, with 7.2 still installed and no hand-over package.  The
+    # copy happens all the same, and johomu's postinst stops and disables the old service, so
+    # the two never run at once.  The hand-over package arriving later changes nothing.
+    echo "=== scenario: johomu installed on its own over 7.2 ==="
+    install_old_release running-enabled
+    hand_over "johomu alone" dpkg -i "$DEB"
+    assert_handed_over "johomu alone"
+    [ "$(dpkg-query -W -f='${Version}' send-to-influx)" = "$(dpkg-deb -f "$OLD_RELEASE_DEB" Version)" ] \
+        || fail "installing johomu alone changed the installed send-to-influx"
+    johomu_settings_sum=$(md5sum < "$SETTINGS")
+    hand_over "hand-over package after johomu" dpkg -i "$OLD_NAME_DEB_FILE"
+    [ "$(md5sum < "$SETTINGS")" = "$johomu_settings_sum" ] || fail "the hand-over package arriving later rewrote johomu's settings.yaml"
+    if [ "$HAVE_SYSTEMD" = 1 ]; then
+        systemctl is-active --quiet send-to-influx && fail "the old service runs after the hand-over package arrived"
+        if [ "$EXPECT_ACTIVE" = 1 ]; then
+            systemctl is-active --quiet johomu || fail "johomu stopped when the hand-over package arrived"
         fi
-        dpkg -i "$OLD_RELEASE_DEB" >/dev/null 2>&1 || dpkg -i "$OLD_RELEASE_DEB"
-        [ "$(dpkg-query -W -f='${Version}' send-to-influx)" = "$(dpkg-deb -f "$OLD_RELEASE_DEB" Version)" ] \
-            || fail "going back did not reinstall send-to-influx $OLD_NAME_RELEASE"
-        [ "$(md5sum < "$OLD_SETTINGS")" = "$old_settings_sum" ] || fail "going back changed the old settings.yaml"
-        creds_dir="$(CREDSTORE="$OLD_CREDSTORE" credentials_directory_for_check)" \
-            || fail "could not decrypt the old credentials after going back"
-        check_status=0
-        check_out=$(CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY="$OLD_STATE" \
-            /opt/send-to-influx/venv/bin/send-to-influx --settings "$OLD_SETTINGS" --check-config 2>&1) || check_status=$?
-        rm -rf "$creds_dir"
-        [ "$check_status" -eq 0 ] || fail "send-to-influx $OLD_NAME_RELEASE does not accept its configuration after going back: $check_out"
-        pass "going back: send-to-influx $OLD_NAME_RELEASE reinstalls over the hand-over and finds its configuration"
+    fi
+    pass "johomu installed alone over 7.2 carries everything across; the hand-over package later changes nothing"
+    purge_both
 
-        # Forward again: johomu already has a configuration, so nothing is copied a second time.
-        johomu_settings_sum=$(md5sum < "$SETTINGS")
-        dpkg -i "$OLD_NAME_DEB_FILE" >/dev/null 2>&1 || dpkg -i "$OLD_NAME_DEB_FILE"
-        [ "$(md5sum < "$SETTINGS")" = "$johomu_settings_sum" ] || fail "handing over again rewrote johomu's settings.yaml"
-        if [ "$HAVE_SYSTEMD" = 1 ]; then
-            systemctl is-active --quiet send-to-influx && fail "the old service is running after handing over again"
-        fi
-        [ ! -e /run/johomu.old-service-was-active ] && [ ! -e /run/johomu.old-service-was-enabled ] \
-            || fail "the hand-over package left markers behind when johomu was already configured"
-        pass "handing over again: johomu's configuration is left alone"
+    # --- An old settings file the split cannot read ---------------------------------
+    # The examples are installed instead, the message says how to split it by hand, and the
+    # original is left exactly as it was.
+    echo "=== scenario: an old settings file the split cannot read ==="
+    install_old_release stopped-enabled
+    printf 'hue: [unclosed\n' >> "$OLD_SETTINGS"
+    old_settings_sum=$(md5sum < "$OLD_SETTINGS")
+    hand_over "unreadable old settings" dpkg -i "$DEB" "$OLD_NAME_DEB_FILE"
+    grep -q "could not split $OLD_SETTINGS" <<<"$HAND_OVER_OUT" \
+        || { echo "$HAND_OVER_OUT"; fail "an unreadable old settings file was not reported"; }
+    grep -q "Settings files" <<<"$HAND_OVER_OUT" || { echo "$HAND_OVER_OUT"; fail "the report does not say how to split the file by hand"; }
+    [ "$(md5sum < "$OLD_SETTINGS")" = "$old_settings_sum" ] || fail "the unreadable old settings.yaml was modified"
+    cmp -s /usr/share/johomu/example_settings.yaml "$SETTINGS" || fail "the example settings were not installed in place of the unreadable file"
+    [ -f "$COLLECTORS" ] || fail "the example collector settings were not installed"
+    [ "$(cat /var/lib/johomu/ci-state-marker 2>/dev/null)" = ci-state ] || fail "the state was not copied when the settings could not be split"
+    pass "an unreadable old settings file: reported, examples installed, the original untouched"
+    purge_both
 
-        # Purging the old name removes everything it left, and johomu keeps working.
-        dpkg -P send-to-influx >/dev/null 2>&1 || dpkg -P send-to-influx
-        [ ! -e /etc/send-to-influx ] || fail "/etc/send-to-influx survived purging send-to-influx"
-        [ ! -e "$OLD_STATE" ] || fail "$OLD_STATE survived purging send-to-influx"
-        [ ! -e /etc/systemd/system/send-to-influx.service.d ] || fail "the old drop-in survived purging send-to-influx"
-        [ ! -e /etc/rsyslog.d/49-send-to-influx.conf ] || fail "the old rsyslog rule survived purging send-to-influx"
-        [ ! -e /etc/logrotate.d/send-to-influx ] || fail "the old logrotate rule survived purging send-to-influx"
-        ls /var/log/send-to-influx.log* >/dev/null 2>&1 && fail "the old log survived purging send-to-influx"
-        [ ! -e /opt/send-to-influx ] || fail "/opt/send-to-influx survived purging send-to-influx"
-        getent passwd send-to-influx >/dev/null 2>&1 && fail "the old service user survived purging send-to-influx"
-        getent group send-to-influx >/dev/null 2>&1 && fail "the old service group survived purging send-to-influx"
-        grep -q . < <(debconf-show send-to-influx 2>/dev/null) && fail "the old debconf answers survived purging send-to-influx"
-        grep -q "install ok installed" < <(dpkg-query -W -f='${Status}' johomu 2>/dev/null) \
-            || fail "purging send-to-influx removed johomu"
-        [ -f "$SETTINGS" ] && [ -f "$COLLECTORS" ] && [ -f /var/lib/johomu/ci-state-marker ] \
-            || fail "purging send-to-influx removed johomu's copies"
-        creds_dir="$(credentials_directory_for_check)" || fail "could not decrypt johomu's credentials after purging send-to-influx"
-        check_status=0
-        CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY=/var/lib/johomu \
-            /opt/johomu/venv/bin/johomu --settings "$SETTINGS" --check-config >/dev/null 2>&1 || check_status=$?
-        rm -rf "$creds_dir"
-        [ "$check_status" -eq 0 ] || fail "johomu's configuration is no longer valid after purging send-to-influx"
-        pass "purging send-to-influx: everything under the old name removed, johomu untouched"
+    # --- Every setting and every credential 7.2 knows moves across intact ----------
+    # 7.2's full shipped example, with a different random value stored through 7.2's own
+    # credential command for every credential it knows.  Merging the two new files must give
+    # back the old settings, apart from paths that pointed into an old directory, and every
+    # credential must decrypt under its own name to the value stored.  The values are made up:
+    # what is checked is that they move, not that they work, so nothing here needs a real
+    # device or account.
+    if [ "$CREDS_WORK" = 1 ]; then
+        echo "=== scenario: every setting and credential 7.2 knows moves across intact ==="
+        install_old_release stopped-enabled
+        cp /usr/share/send-to-influx/example_settings.yaml "$OLD_SETTINGS"
+        VALUES="$WORK/credential-values"
+        mkdir -p "$VALUES"
+        chmod 700 "$VALUES"
+        for name in influx-token influx-user influx-password hue-user mqtt-password mcp-password myenergi-apikey octopus-api-key; do
+            od -An -N12 -tx1 /dev/urandom | tr -d ' \n' > "$VALUES/$name"
+            /usr/sbin/send-to-influx-set-credential "$name" < "$VALUES/$name" >/dev/null \
+                || fail "test setup: send-to-influx $OLD_NAME_RELEASE could not store $name"
+        done
+        cp "$OLD_SETTINGS" "$WORK/old-settings.yaml"
+        old_settings_sum=$(md5sum < "$OLD_SETTINGS")
+        old_creds_listing=$(cd "$OLD_CREDSTORE" && ls -1 *.cred | sort)
+        hand_over "full settings" dpkg -i "$DEB" "$OLD_NAME_DEB_FILE"
+        grep -q "could not split" <<<"$HAND_OVER_OUT" && { echo "$HAND_OVER_OUT"; fail "the full example could not be split"; }
+        [ "$(md5sum < "$OLD_SETTINGS")" = "$old_settings_sum" ] || fail "the full old settings.yaml was modified"
+        [ "$(cd "$CREDSTORE" && ls -1 *.cred | sort)" = "$old_creds_listing" ] || fail "not every credential was copied"
+        for cred in $old_creds_listing; do
+            name=${cred%.cred}
+            grep -qx "LoadCredentialEncrypted=$name:$CREDSTORE/$name.cred" /etc/systemd/system/johomu.service.d/50-credentials.conf \
+                || fail "the copied drop-in does not load $name from $CREDSTORE"
+            value=$(systemd-creds decrypt --name="$name" "$CREDSTORE/$name.cred" -) \
+                || fail "the copied $name credential does not decrypt under its own name"
+            [ "$value" = "$(cat "$VALUES/$name")" ] || fail "the copied $name credential decrypts to a different value"
+        done
+        /opt/johomu/venv/bin/python3 - "$WORK/old-settings.yaml" "$SETTINGS" "$COLLECTORS" <<'PYEOF' \
+            || fail "the split settings do not merge back to the old settings"
+import sys
+import yaml
+from johomu.credentials import SENTINEL_PREFIX
+from johomu.settings_split import merge
 
-        dpkg -P johomu >/dev/null 2>&1 || dpkg -P johomu
-        [ ! -e /etc/johomu ] && [ ! -e /var/lib/johomu ] || fail "purging johomu after a hand-over left its files behind"
-        pass "handed-over install purged cleanly"
+RENAMED = (("/etc/send-to-influx/", "/etc/johomu/"), ("/var/lib/send-to-influx/", "/var/lib/johomu/"),
+           ("/var/log/send-to-influx", "/var/log/johomu"))
+
+
+def normalise(value, rename):
+    if isinstance(value, dict):
+        return {k: normalise(v, rename) for k, v in value.items()}
+    if isinstance(value, list):
+        return [normalise(v, rename) for v in value]
+    if isinstance(value, str):
+        if value.startswith(SENTINEL_PREFIX):
+            return "<stored credential>"
+        if rename:
+            for old, new in RENAMED:
+                if value.startswith(old):
+                    return new + value[len(old):]
+    return value
+
+
+old = normalise(yaml.safe_load(open(sys.argv[1], encoding="utf8")), rename=True)
+fixed = yaml.safe_load(open(sys.argv[2], encoding="utf8"))
+collector = yaml.safe_load(open(sys.argv[3], encoding="utf8"))
+new = normalise(merge(fixed, collector), rename=False)
+if old != new:
+    for key in sorted(set(old) | set(new)):
+        if old.get(key) != new.get(key):
+            print(f"  {key}: old {old.get(key)!r}\n  {' ' * len(key)}  new {new.get(key)!r}")
+    sys.exit(1)
+PYEOF
+        pass "every setting in 7.2's example and every credential it knows moved across intact"
+        purge_both
+    else
+        echo "note: skipping the full-settings hand-over (systemd-creds encryption unavailable)"
     fi
 fi
 
@@ -539,7 +843,7 @@ EOF
         CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY=/var/lib/johomu \
             /opt/johomu/venv/bin/johomu --settings "$SETTINGS" --check-config >/dev/null \
             || check_status=$?
-        rm -rf "$creds_dir"
+        rm -rf "${creds_dir:?}"
         [ "$check_status" -eq 0 ] || fail "settings no longer valid after post-upgrade reconfigure"
         pass "post-upgrade reconfigure: sections back-filled, venv intact, config still valid"
 
@@ -601,7 +905,7 @@ printf 'sources: ["hue"]\n' >> "$BAD_SPLIT_DIR/settings.yaml"
 misplaced_err=$(/opt/johomu/venv/bin/johomu --check-config --settings "$BAD_SPLIT_DIR/settings.yaml" 2>&1 >/dev/null || true)
 grep -q "collectors.yaml" <<<"$misplaced_err" \
     || fail "a collector setting in settings.yaml was not refused naming collectors.yaml: $misplaced_err"
-rm -rf "$BAD_SPLIT_DIR"
+rm -rf "${BAD_SPLIT_DIR:?}"
 pass "installed package: a setting in the wrong file is refused"
 # Which stream carries diagnostics, asserted against the *installed* artefact rather than a
 # checkout. Deliberately not done via the journal: systemd captures stdout and stderr alike, so
@@ -620,7 +924,7 @@ grep -q "Configuration error" <<<"$stream_err" || fail "diagnostics did not reac
 good_out=$(/opt/johomu/venv/bin/johomu --check-config --settings "$CHECK_DIR/settings.yaml" 2>/dev/null) \
     || fail "--check-config failed on a valid config on the installed package"
 grep -q "Configuration OK" <<<"$good_out" || fail "the --check-config verdict is not on stdout on the installed package"
-rm -rf "$BAD_DIR" "$CHECK_DIR"
+rm -rf "${BAD_DIR:?}" "${CHECK_DIR:?}"
 pass "installed package: diagnostics on stderr, the --check-config verdict on stdout"
 [ -f "$SETTINGS" ] || fail "settings.yaml not created"
 [ -f "$COLLECTORS" ] || fail "collectors.yaml not created"

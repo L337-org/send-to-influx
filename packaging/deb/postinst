@@ -80,23 +80,53 @@ fi
 # The final send-to-influx release is an empty package that depends on this one, and its
 # preinst may stop the old service before this runs; it leaves markers saying whether the
 # old service was running and enabled, which count the same as finding it so here.
+#
+# A hand-over that fails part-way is finished by the retry (apt -f install, dpkg --configure).
+# The first attempt writes the settings file this one is gated on, so the gate alone would make
+# the retry skip everything after the step that failed, leaving johomu without credentials or
+# state and saying nothing.  So the hand-over keeps a record, /etc/johomu/.hand-over: written
+# before the first copy, it says the copy is in progress and keeps what was found about the old
+# service, which the first attempt consumed; rewritten as done at the end.  While it says in
+# progress every step is run again, and each is safe to repeat: johomu has not started yet, so
+# nothing it copies has been changed since.  Once it says done, a retry of the rest of this
+# script still knows the install was handed over, so it asks and applies no debconf answers.
+# The record is in /etc/johomu, which only root can write, so the service cannot forge it.
 OLD_ETC=/etc/send-to-influx
 OLD_STATE=/var/lib/send-to-influx
 OLD_UNIT=send-to-influx
+HAND_OVER=/etc/johomu/.hand-over
 MIGRATED=0
 OLD_WAS_ACTIVE=0
 OLD_WAS_ENABLED=0
-if [ -z "$2" ] && [ -f "$OLD_ETC/settings.yaml" ] && [ ! -e /etc/johomu/settings.yaml ]; then
+HAND_OVER_STATE=""
+if [ -z "$2" ] && [ -f "$HAND_OVER" ]; then
+    HAND_OVER_STATE="$(sed -n 's/^state=//p' "$HAND_OVER")"
+    OLD_WAS_ACTIVE="$(sed -n 's/^old_was_active=//p' "$HAND_OVER")"
+    OLD_WAS_ENABLED="$(sed -n 's/^old_was_enabled=//p' "$HAND_OVER")"
     MIGRATED=1
+elif [ -z "$2" ] && [ -f "$OLD_ETC/settings.yaml" ] && [ ! -e /etc/johomu/settings.yaml ]; then
+    HAND_OVER_STATE=start
+    MIGRATED=1
+fi
+if [ "$HAND_OVER_STATE" = start ]; then
     [ -e /run/johomu.old-service-was-active ] && OLD_WAS_ACTIVE=1
     [ -e /run/johomu.old-service-was-enabled ] && OLD_WAS_ENABLED=1
-    rm -f /run/johomu.old-service-was-active /run/johomu.old-service-was-enabled
     # Read from the enablement symlink rather than asking systemctl, which cannot answer once
     # dpkg has removed the old unit file but leaves the symlink dangling.
     [ -L "/etc/systemd/system/multi-user.target.wants/$OLD_UNIT.service" ] && OLD_WAS_ENABLED=1
+    if [ -d /run/systemd/system ] && systemctl is-active --quiet "$OLD_UNIT" 2>/dev/null; then
+        OLD_WAS_ACTIVE=1
+    fi
+    mkdir -p /etc/johomu
+    printf 'state=in-progress\nold_was_active=%s\nold_was_enabled=%s\n' \
+        "$OLD_WAS_ACTIVE" "$OLD_WAS_ENABLED" > "$HAND_OVER.new"
+    mv "$HAND_OVER.new" "$HAND_OVER"
+    rm -f /run/johomu.old-service-was-active /run/johomu.old-service-was-enabled
+    HAND_OVER_STATE=in-progress
+fi
+if [ "$HAND_OVER_STATE" = in-progress ]; then
     if [ -d /run/systemd/system ]; then
         if systemctl is-active --quiet "$OLD_UNIT" 2>/dev/null; then
-            OLD_WAS_ACTIVE=1
             systemctl stop "$OLD_UNIT" \
                 || echo "johomu: could not stop the $OLD_UNIT service before copying its state; continuing." >&2
         fi
@@ -127,7 +157,7 @@ if [ -z "$2" ] && [ -f "$OLD_ETC/settings.yaml" ] && [ ! -e /etc/johomu/settings
     else
         echo "johomu: could not split $OLD_ETC/settings.yaml - the shipped examples are installed instead. Split it by hand into /etc/johomu/settings.yaml and /var/lib/johomu/collectors.yaml; the README's \"Settings files\" section says which settings go where." >&2
     fi
-    rm -rf "$MIGRATION_TMP"
+    rm -rf "${MIGRATION_TMP:?}"
 
     # The credentials are encrypted under each credential's own name, not the unit's, so a
     # copy decrypts for this unit unchanged.  The drop-in that loads them is copied with its
@@ -136,15 +166,23 @@ if [ -z "$2" ] && [ -f "$OLD_ETC/settings.yaml" ] && [ ! -e /etc/johomu/settings
         mkdir -p /etc/johomu/credstore.encrypted
         chmod 700 /etc/johomu/credstore.encrypted
         chown root:root /etc/johomu/credstore.encrypted
+        # "+" rather than ";": find ignores the exit status of a command run with ";", so one
+        # credential failing to copy would go unnoticed and the hand-over be recorded as done.
         find "$OLD_ETC/credstore.encrypted" -maxdepth 1 -type f -name '*.cred' \
-            -exec cp -p {} /etc/johomu/credstore.encrypted/ \;
+            -exec cp -p -t /etc/johomu/credstore.encrypted/ {} +
     fi
     OLD_DROPIN="/etc/systemd/system/$OLD_UNIT.service.d/50-credentials.conf"
     if [ -f "$OLD_DROPIN" ]; then
         mkdir -p /etc/systemd/system/johomu.service.d
         sed "s#$OLD_ETC/credstore.encrypted/#/etc/johomu/credstore.encrypted/#g" "$OLD_DROPIN" \
-            > /etc/systemd/system/johomu.service.d/50-credentials.conf
+            > /etc/systemd/system/johomu.service.d/50-credentials.conf.new
+        mv /etc/systemd/system/johomu.service.d/50-credentials.conf.new \
+            /etc/systemd/system/johomu.service.d/50-credentials.conf
     fi
+
+    printf 'state=done\nold_was_active=%s\nold_was_enabled=%s\n' \
+        "$OLD_WAS_ACTIVE" "$OLD_WAS_ENABLED" > "$HAND_OVER.new"
+    mv "$HAND_OVER.new" "$HAND_OVER"
 fi
 
 # /opt/johomu (the code) deliberately stays root-owned, exactly as

@@ -350,8 +350,18 @@ so every build also makes an empty `send-to-influx` package (`Section: oldlibs`,
   copied to another unit decrypts there (checked on systemd 257).
 - No debconf question is asked: the copied configuration is the answer.  `config` and the
   `postinst` debconf block both recognise the hand-over the same way.
+- The hand-over is resumable, because a failure part-way leaves johomu half-configured and the
+  retry (`dpkg --configure -a`, `apt -f install`) runs `postinst` again with `/etc/johomu` already
+  partly written.  `/etc/johomu/.hand-over` records the state (`start`, `in-progress`, `done`)
+  and whether the old service was running and enabled, read before the old service is stopped.
+  Every copy step overwrites, so `in-progress` simply repeats the copy; `done` skips it but still
+  counts as a hand-over, so the retry applies no debconf answers and restores the service state.
+  `test-packaging.sh` fails each step once through a shim on `PATH` and checks the retry.  Every
+  step must report its own failure: `find -exec ... \;` does not, which hid a failed credential
+  copy until the test caught it.
 - The split loses the old file's comments, since it is written from the parsed settings; each new
-  file says so at the top and names the original, which is kept.
+  file says so at the top and names the original, which is kept.  Both new files get the old
+  file's permission bits, since it may hold a credential in plain text behind `chmod 600`.
 
 ## Rejected: environment-variable secrets
 
