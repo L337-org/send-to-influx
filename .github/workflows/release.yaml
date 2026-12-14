@@ -81,7 +81,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: johomu-deb
-          path: johomu_*.deb
+          # Both packages: johomu, and send-to-influx, the empty package that moves an install
+          # made under the old name onto johomu through an ordinary upgrade.
+          path: |
+            johomu_*.deb
+            send-to-influx_*.deb
 
       # By release id from the event, never a lookup by tag, after the 4.3 lookup outage; the
       # shared action takes the id from the event by default.  The artifact above stays, so a
@@ -89,7 +93,9 @@ jobs:
       - name: Attach .deb to the release
         uses: L337-org/github-workflows/actions/release-attach@v2
         with:
-          files: johomu_*.deb
+          files: |
+            johomu_*.deb
+            send-to-influx_*.deb
 
   # APT publishing note: the flat APT repo at https://apt.l337.org/ is no longer
   # published from this workflow. It's owned by https://github.com/L337-org/apt,

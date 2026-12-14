@@ -473,3 +473,36 @@ CONTROL
 OUT_FILE="${1:-${REPO_ROOT}/${PKG_NAME}_${VERSION}_all.deb}"
 dpkg-deb --build --root-owner-group "$PKG_ROOT" "$OUT_FILE"
 echo "Built $OUT_FILE"
+
+# The package's previous name, as an empty package that depends on this one.  An install made
+# under that name gets an ordinary upgrade to a newer send-to-influx, and depending on johomu
+# brings johomu in with it; johomu's postinst then carries the old install across.  Its own
+# scripts stop and disable the old service and, on purge, remove what the old name left behind.
+# Built with every release, not only the first, so the APT repository, which keeps the last few
+# releases, never stops offering the hand-over to a machine that has not upgraded for a while.
+OLD_PKG_NAME="send-to-influx"
+OLD_ROOT="$BUILD_DIR/transitional"
+# /etc/send-to-influx ships empty, as the old release shipped it: dpkg then keeps owning the
+# directory, which still holds the old configuration, instead of warning that it cannot delete
+# it.  Removed on purge by postrm with everything in it.
+mkdir -p "$OLD_ROOT/DEBIAN" "$OLD_ROOT/etc/send-to-influx"
+for script in preinst postinst postrm; do
+    cp "$REPO_ROOT/packaging/deb/transitional/$script" "$OLD_ROOT/DEBIAN/$script"
+    chmod 755 "$OLD_ROOT/DEBIAN/$script"
+done
+cat > "$OLD_ROOT/DEBIAN/control" <<CONTROL
+Package: ${OLD_PKG_NAME}
+Version: ${VERSION}
+Section: oldlibs
+Priority: optional
+Architecture: all
+Depends: ${PKG_NAME} (>= ${VERSION})
+Maintainer: Gavin Lucas
+Description: transitional package: send-to-influx is now johomu
+ This package moves an existing installation to johomu, which copies its
+ configuration, credentials and state.  It can be purged once johomu is
+ running; purging it removes what was installed under the old name.
+CONTROL
+OLD_OUT_FILE="$(dirname "$OUT_FILE")/${OLD_PKG_NAME}_${VERSION}_all.deb"
+dpkg-deb --build --root-owner-group "$OLD_ROOT" "$OLD_OUT_FILE"
+echo "Built $OLD_OUT_FILE"

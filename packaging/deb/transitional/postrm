@@ -1,0 +1,38 @@
+#!/bin/sh
+# postrm for send-to-influx.deb, the empty package that hands over to johomu.
+#
+# Purging it removes everything installed or created under the old name: the configuration
+# and encrypted credentials in /etc/send-to-influx, the state in /var/lib/send-to-influx, the
+# credentials drop-in, the log, the rsyslog and logrotate rules the last real release shipped,
+# its debconf answers and the old service user and group.  Nothing of johomu's is touched:
+# johomu copied what it needed when it was installed.
+set -e
+
+if [ "$1" = "purge" ]; then
+    if [ -e /usr/share/debconf/confmodule ]; then
+        . /usr/share/debconf/confmodule
+        db_purge || true
+        db_stop || true
+    fi
+    rm -rf /etc/send-to-influx
+    rm -rf /var/lib/send-to-influx
+    rm -rf /etc/systemd/system/send-to-influx.service.d
+    rm -f /etc/systemd/system/multi-user.target.wants/send-to-influx.service
+    # Conffiles of the last real release: dpkg keeps a conffile a newer version no longer
+    # ships, so they are still on disk until this purge.
+    rm -f /etc/rsyslog.d/49-send-to-influx.conf /etc/logrotate.d/send-to-influx
+    rm -f /var/log/send-to-influx.log /var/log/send-to-influx.log.* /var/log/send-to-influx.log-*
+    rm -rf /opt/send-to-influx
+    if getent passwd send-to-influx >/dev/null 2>&1; then
+        deluser --system send-to-influx || true
+    fi
+    if getent group send-to-influx >/dev/null 2>&1; then
+        delgroup --system send-to-influx || true
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        systemctl try-restart rsyslog 2>/dev/null || true
+    fi
+fi
+
+exit 0

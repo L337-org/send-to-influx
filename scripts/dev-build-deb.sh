@@ -143,7 +143,7 @@ if [ "$MODE" = container ]; then
             rm -rf build *.egg-info dist .venv .git
             python3 -c "$PATCH_VERSION" . "$PY_VERSION"
             bash packaging/deb/build-deb.sh "/out/$OUT_NAME"
-            chown "$HOST_UID:$HOST_GID" "/out/$OUT_NAME"
+            chown "$HOST_UID:$HOST_GID" "/out/$OUT_NAME" /out/send-to-influx_*_all.deb
         '
 else
     if ! command -v dpkg-deb >/dev/null 2>&1; then
