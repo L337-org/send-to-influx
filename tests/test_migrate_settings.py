@@ -1,7 +1,9 @@
 """Tests for johomu/migrate_settings.py: splitting an old single-file configuration on upgrade."""
 
 import os
+import stat
 
+import pytest
 import yaml
 
 from johomu.credentials import sentinel_for
@@ -77,6 +79,67 @@ class TestMigrate:
         migrate(old, settings, collectors)
         for path in (settings, collectors):
             assert f"split from {old}" in open(path, encoding="utf8").read()
+
+    @pytest.mark.parametrize("mode", [0o600, 0o640, 0o644])
+    def test_each_file_is_readable_by_no_one_the_old_file_was_not(self, tmp_path, mode):
+        # A checkout's settings.yaml may hold a credential in plain text behind chmod 600: a
+        # split written with the umask's 644 would publish it, and johomu then refuses to start.
+        old, settings, collectors = _paths(tmp_path)
+        os.chmod(old, mode)
+        migrate(old, settings, collectors)
+        for path in (settings, collectors):
+            assert stat.S_IMODE(os.stat(path).st_mode) == mode
+
+    def test_an_existing_wider_file_is_narrowed_to_the_old_files_mode(self, tmp_path):
+        old, settings, collectors = _paths(tmp_path)
+        os.chmod(old, 0o600)
+        with open(settings, "w", encoding="utf8") as handle:
+            handle.write("left over\n")
+        os.chmod(settings, 0o644)
+        migrate(old, settings, collectors)
+        assert stat.S_IMODE(os.stat(settings).st_mode) == 0o600
+
+
+class TestAnOlderFile:
+    """A file from an older release lacks sections later releases added.
+
+    Upgrades never added sections to an existing settings file, so an install made years ago
+    has only what its first release shipped.  Each missing section must simply be absent from
+    the split, not an error and not an empty section that changes what the service does.
+    """
+
+    def _migrate(self, tmp_path, document):
+        old = tmp_path / "old.yaml"
+        old.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf8")
+        settings, collectors = tmp_path / "settings.yaml", tmp_path / "collectors.yaml"
+        migrate(str(old), str(settings), str(collectors))
+        return _load(settings), _load(collectors)
+
+    def test_influx_alone_splits_into_a_fixed_file_and_an_empty_collector_file(self, tmp_path):
+        fixed, collector = self._migrate(tmp_path, {"influx": {"url": "http://i:8086", "db": "home"}})
+        assert fixed == {"influx": {"url": "http://i:8086", "db": "home"}}
+        assert not collector
+
+    def test_no_sources_controls_or_mcp_section_is_carried_as_absent(self, tmp_path):
+        document = {"influx": {"url": "http://i:8086"}, "hue": {"host": "h", "user": "u", "interval": 60}}
+        fixed, collector = self._migrate(tmp_path, document)
+        for section in ("sources", "controls", "mcp"):
+            assert section not in fixed
+            assert section not in (collector or {})
+        assert merge(fixed, collector) == document
+
+    def test_a_section_whose_keys_are_all_commented_out_is_carried_as_it_was(self, tmp_path):
+        document = {"influx": {"url": "http://i:8086"}, "sources": None, "controls": None}
+        fixed, collector = self._migrate(tmp_path, document)
+        assert merge(fixed, collector) == document
+
+    def test_an_empty_file_splits_into_two_empty_files(self, tmp_path):
+        old = tmp_path / "old.yaml"
+        old.write_text("# nothing configured yet\n", encoding="utf8")
+        settings, collectors = tmp_path / "settings.yaml", tmp_path / "collectors.yaml"
+        migrate(str(old), str(settings), str(collectors))
+        assert not _load(settings)
+        assert not _load(collectors)
 
 
 class TestMain:

@@ -15,6 +15,8 @@ __author__ = "Gavin Lucas"
 __copyright__ = "Copyright (C) 2026 Gavin Lucas"
 __license__ = "MIT"
 
+import os
+import stat
 import sys
 
 import yaml
@@ -36,10 +38,10 @@ _MOVED_PREFIXES = (
 _PATH_SETTINGS = (("mcp", "state_file"), (None, "logfile"))
 
 _HEADER = """\
-# {what} for johomu, split from {source} when the package was renamed.
+# {what} for johomu, split from {source} when send-to-influx became johomu.
 # Comments did not survive the split: the original still has them, untouched, and
-# /usr/share/johomu/{example} documents every setting.  See the README's
-# "Settings files" section for which settings live in which file.
+# {example} (in /usr/share/johomu on a packaged install) documents every
+# setting.  See the README's "Settings files" section for which settings live in which file.
 
 """
 
@@ -70,15 +72,19 @@ def migrate(old_path, settings_path, collectors_path):
     try:
         with open(old_path, encoding="utf8") as handle:
             document = yaml.safe_load(handle)
+            mode = stat.S_IMODE(os.fstat(handle.fileno()).st_mode)
     except (OSError, yaml.YAMLError) as exc:
         raise MigrationError(f"could not read {old_path}: {render_external(exc)}") from exc
+    if document is None:
+        # Empty, or comments only: nothing was configured, and nothing is carried across.
+        document = {}
     if not isinstance(document, dict):
         raise MigrationError(f"{old_path} does not hold a mapping of settings (got {type(document).__name__})")
     changes = _rename_paths(document)
     _refresh_sentinels(document)
     fixed, collector = split(document)
-    _write(settings_path, "Fixed settings", old_path, "example_settings.yaml", fixed)
-    _write(collectors_path, "Collector settings", old_path, "example_collectors.yaml", collector)
+    _write(settings_path, "Fixed settings", old_path, "example_settings.yaml", fixed, mode)
+    _write(collectors_path, "Collector settings", old_path, "example_collectors.yaml", collector, mode)
     return changes
 
 
@@ -124,8 +130,11 @@ def _refresh_sentinels(document) -> None:
                 block[field] = sentinel_for(name)
 
 
-def _write(path, what, source, example, document):
-    """Write one of the two new files.
+def _write(path, what, source, example, document, mode):
+    """Write one of the two new files, readable by no one the old file was not.
+
+    The old file may hold a credential in plain text, and its owner may have restricted it
+    for that reason, so each new file gets its permission bits rather than the umask's.
 
     Args:
         path (str): where to write it
@@ -133,13 +142,18 @@ def _write(path, what, source, example, document):
         source (str): the file it was split from, for its header
         example (str): the shipped example documenting its settings, for its header
         document (dict): its settings
+        mode (int): the permission bits to give it
 
     Raises:
         MigrationError: the file cannot be written
     """
     body = yaml.safe_dump(document, sort_keys=False, allow_unicode=True) if document else ""
     try:
-        with open(path, "w", encoding="utf8") as handle:
+        # Created with no access and then given the mode, so it is never readable more widely
+        # than intended, not even between the open and the chmod, and an existing file is
+        # narrowed too.
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf8") as handle:
+            os.fchmod(handle.fileno(), mode)
             handle.write(_HEADER.format(what=what, source=source, example=example) + body)
     except OSError as exc:
         raise MigrationError(f"could not write {path}: {render_external(exc)}") from exc
