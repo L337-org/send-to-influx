@@ -53,13 +53,14 @@ service_diagnostics() {
 }
 fail() { echo "FAIL: $*" >&2; service_diagnostics; exit 1; }
 
-# $1 = what to type, then the command. Runs it with debconf's teletype frontend, its stdin on a
-# terminal fed $1. From debconf 1.5.91 (Debian 13) teletype refuses a stdin that is not a
+# $1 = what to type, then the command.  Runs it with debconf's teletype frontend, its stdin on a
+# terminal fed $1.  debconf 1.5.91 (Debian 13) refuses teletype on a stdin that is not a
 # terminal ("This frontend requires a controlling tty") and falls back to noninteractive, which
 # shows no question at all: a piped answer is then never read, and a check that no question
-# appears passes having checked nothing. script(1) runs the command on a pty and copies its own
-# stdin there; an empty $1 gives the command end-of-file at its first prompt, as </dev/null does.
-# Prints the command's output without the pty's carriage returns, and returns its exit status.
+# appears passes having checked nothing.  1.5.82 (Debian 12) has no such check.  script(1) runs
+# the command on a pty and copies its own stdin there; an empty $1 gives the command end-of-file
+# at its first prompt, as </dev/null does.  Prints the command's output without the pty's
+# carriage returns, and returns its exit status.
 on_teletype() {
     local input=$1
     shift
@@ -68,7 +69,7 @@ on_teletype() {
         | tr -d '\r'
 }
 
-# $1 = output from on_teletype, $2 = description. Fails if debconf fell back from teletype
+# $1 = output from on_teletype, $2 = description.  Fails if debconf fell back from teletype
 # anyway, since nothing that output says about prompts could then be trusted.
 assert_teletype_used() {
     if grep -q "falling back to frontend" <<<"$1"; then

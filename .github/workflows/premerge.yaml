@@ -421,12 +421,12 @@ jobs:
     # behaviour differences: a real 4.1 regression (systemd-creds decrypt
     # refusing un-named credentials, because only >= 254 strips the ".cred"
     # suffix when deriving a name from the filename) passed CI and was only
-    # caught in the field on a bookworm Pi. Debian 13 carries the newest
-    # debconf, whose teletype frontend refuses a stdin that is not a terminal:
-    # the suite broke there unseen while CI ran only older releases. No
-    # systemd is *running* in a container, so the restart-on-upgrade scenario
-    # self-skips - arm64-verify covers that. The Debian 12 label is unchanged
-    # because the main branch ruleset requires that check by name.
+    # caught in the field on a bookworm Pi.  Debian 13 carries debconf 1.5.91,
+    # whose teletype frontend refuses a stdin that is not a terminal (1.5.82,
+    # in Debian 12, does not).  No systemd is *running* in a container, so
+    # the restart-on-upgrade scenario self-skips - arm64-verify covers that.
+    # A job's name: is the check name branch rulesets require, so renaming a
+    # label means updating the main ruleset in the same change.
     needs: deb-build
     runs-on: [ubuntu-latest]
     strategy:
