@@ -25,7 +25,7 @@ jobs:
     name: Report to Slack
     uses: L337-org/github-workflows/.github/workflows/slack-on-failure.yaml@v2
     with:
-      channel: '#send-to-influx'
+      channel: '#johomu'
       events: '["schedule", "push", "release", "pull_request"]'
     secrets:
       SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}

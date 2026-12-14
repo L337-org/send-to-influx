@@ -1,11 +1,11 @@
-# Contributing to send-to-influx
+# Contributing to johomu
 
 Contributions are welcome. By participating, you're expected to uphold the
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
 
-`send-to-influx` collects data from various smart home / energy monitoring devices and APIs and
+`johomu` collects data from various smart home / energy monitoring devices and APIs and
 writes it to InfluxDB using the [line protocol](https://docs.influxdata.com/influxdb/v1/write_protocols/line_protocol_tutorial/),
 for visualisation in Grafana. Each data source is a small, mostly-independent Python class; the
 practical mental model for finding your way around is a parent/child class hierarchy with one
@@ -394,6 +394,6 @@ implementation.
 ## Reporting issues
 
 Bug reports and feature requests have templates that you can choose when you
-[create an issue](https://github.com/L337-org/send-to-influx/issues/new/choose). Please select
+[create an issue](https://github.com/L337-org/johomu/issues/new/choose). Please select
 the correct issue type and follow the template. For security issues, see
 [SECURITY.md](SECURITY.md) instead of filing a public issue.

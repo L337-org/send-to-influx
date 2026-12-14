@@ -1,1 +1,1 @@
-# Tests for send-to-influx
+# Tests for johomu

@@ -1,4 +1,4 @@
-# Settings for the HueToInflux script
+# Settings for johomu
 
 # Refuse to start if settings.yaml is readable by group/other AND actually contains a
 # real credential (not just placeholder/systemd-creds-sentinel text). New installs
@@ -6,7 +6,7 @@
 # (warning-only) until you opt in - see SECURITY.md.
 enforce_permissions: true
 
-# The sources to collect. Nothing is enabled by default: send-to-influx logs that
+# The sources to collect. Nothing is enabled by default: johomu logs that
 # plainly and exits rather than silently collecting nothing useful. Uncomment the ones
 # you want - each also needs its own settings section below filled in with real values
 # rather than the placeholders this file ships with. A source left out of this list is
@@ -76,7 +76,7 @@ mqtt:
   broker_host: "mqtt.example.com"
   # The broker port (1883 is the MQTT standard; Nuki devices only ever connect to 1883)
   broker_port: 1883
-  # send-to-influx's OWN broker credential. If your broker requires authentication,
+  # johomu's OWN broker credential. If your broker requires authentication,
   # use a separate login from the one the device itself publishes with (e.g. the
   # account entered in the Nuki app), so either can be rotated or revoked
   # independently. Leave both blank for anonymous access, if your broker allows it.

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**send-to-influx** does not collect, store, or transmit any data back to the author, and has no
+**johomu** does not collect, store, or transmit any data back to the author, and has no
 telemetry or analytics of any kind.
 
 It runs entirely on your own machine (or wherever you choose to run it) as a local process. Its
@@ -27,4 +27,4 @@ be sensitive, keep `settings.yaml` and your InfluxDB instance appropriately secu
 ## Contact
 
 Questions about this policy: open an issue at
-<https://github.com/L337-org/send-to-influx/issues>.
+<https://github.com/L337-org/johomu/issues>.

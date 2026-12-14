@@ -28,7 +28,7 @@ configured" from "configured but unusable". Both exit 1, the code a fatal `Confi
 and `packaging/send-to-influx.service` marks it `RestartPreventExitStatus` so the packaged
 service is not respawned for any of them.
 
-Log the startup INFO line - `Starting send-to-influx vX (workers=...)` - *before* that check, so
+Log the startup INFO line - `Starting johomu vX (workers=...)` - *before* that check, so
 even an immediate exit is preceded by the banner, with `workers=none` when nothing was
 requested. It says `workers=`, not `sources=`, because with an instanced source the two differ.
 

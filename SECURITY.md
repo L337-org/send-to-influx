@@ -2,15 +2,15 @@
 
 ## Reporting a vulnerability
 
-If you believe you have found a security issue in `send-to-influx`, please open a
+If you believe you have found a security issue in `johomu`, please open a
 private vulnerability report via GitHub's
-[security advisory flow](https://github.com/L337-org/send-to-influx/security/advisories/new)
+[security advisory flow](https://github.com/L337-org/johomu/security/advisories/new)
 rather than filing a public issue. That keeps the discussion private until a
 fix is available.
 
 ## Operational security notes
 
-`send-to-influx` is a script that reads credentials for your devices/APIs and your InfluxDB
+`johomu` is a script that reads credentials for your devices/APIs and your InfluxDB
 instance from `settings.yaml`, and polls those APIs to write data to InfluxDB. There's no
 network listener and no handling of untrusted input from the network - the main things worth
 being deliberate about are credential storage and TLS verification:
@@ -45,7 +45,7 @@ being deliberate about are credential storage and TLS verification:
   re-asked, blank and contextless, on every subsequent package upgrade.)
 - **`enforce_permissions` (settings.yaml key)**: if `settings.yaml` is readable by group/other *and*
   actually contains a real credential (not just placeholder or systemd-creds-sentinel text),
-  `send-to-influx` always logs a warning. Setting `enforce_permissions: true` additionally refuses to
+  `johomu` always logs a warning. Setting `enforce_permissions: true` additionally refuses to
   start until the permissions are fixed. This key defaults to `false` when absent, so any
   `settings.yaml` from before this feature existed keeps working with just the warning; new installs
   (packaged or a fresh copy of `example_settings.yaml`) ship it as `true`. The packaged install's
