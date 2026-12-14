@@ -6,8 +6,8 @@ https://github.com/L337-org/johomu
 
 **johomu** is a blend of the Japanese 情報 (_jōhō_, information or intelligence) and ホーム
 (_hōmu_, home), which share the "hō": information, intelligence and control for the home.  It was
-called send-to-influx until 8.0.0, and an installed system still uses that name for its package,
-service, user and paths.
+called send-to-influx until 8.0.0; the names an installed system uses are in
+[Using the .deb package](#using-the-deb-package).
 
 Collect metrics from your smart-home and energy devices into InfluxDB, and then really take control!
 

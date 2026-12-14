@@ -1,4 +1,4 @@
-# Upgrading send-to-influx
+# Upgrading johomu
 
 Version-specific steps needed when moving between releases. Anything not listed here upgrades
 with no action: `settings.yaml` is never rewritten by an upgrade, and new configuration is
