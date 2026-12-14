@@ -1304,7 +1304,7 @@ class TestBuildDocumentation:
         handler.session = MagicMock()
         with patch("johomu.mcp_common.get_class", return_value=handler):
             doc = build_documentation({"sources": ["zappi"]}, None)
-        assert "# send-to-influx data reference" in doc
+        assert "# johomu data reference" in doc
         assert "## zappi" in doc
         assert "Zappi desc" in doc
         assert "`gen` - unit W" in doc

@@ -487,7 +487,7 @@ def resolve_handlers(source, settings, settings_file):
     if not units:
         raise ToolParamError(
             f"source {source!r} has no usable target configured - nothing to report on. "
-            f"Run 'send-to-influx --check-config' for the details"
+            f"Run 'johomu --check-config' for the details"
         )
     handlers = []
     try:
