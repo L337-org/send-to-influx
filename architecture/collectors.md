@@ -5,23 +5,23 @@
 
 Deep detail behind the class hierarchy in [../AGENTS.md](../AGENTS.md): writing to InfluxDB,
 Hue bridge slots, the Nuki device-tag migration, MQTT streaming, and MyEnergi device
-selection. Read this before changing anything under `toinflux/` other than the MCP modules.
+selection. Read this before changing anything under `johomu/` other than the MCP modules.
 
 ## Class hierarchy
 
 ```
-DataHandler      (toinflux/influx.py)          - base; owns send_data() -> InfluxDB HTTP POST
-├── CarbonIntensity(toinflux/carbonintensity.py)
-├── Hue            (toinflux/philipshue.py)
-├── OpenMeteo      (toinflux/openmeteo.py)
-├── Octopus        (toinflux/octopus.py)
-├── Speedtest      (toinflux/speedtest.py)
-├── MqttDataHandler(toinflux/mqtt.py)        - intermediate parent for MQTT transport
-│   └── Nuki       (toinflux/nuki.py)
-└── MyEnergi       (toinflux/myenergi.py)     - intermediate parent for MyEnergi API auth
-    ├── Zappi      (toinflux/myenergi.py)
-    ├── Eddi       (toinflux/myenergi.py)
-    └── Harvi      (toinflux/myenergi.py)
+DataHandler      (johomu/influx.py)          - base; owns send_data() -> InfluxDB HTTP POST
+├── CarbonIntensity(johomu/carbonintensity.py)
+├── Hue            (johomu/philipshue.py)
+├── OpenMeteo      (johomu/openmeteo.py)
+├── Octopus        (johomu/octopus.py)
+├── Speedtest      (johomu/speedtest.py)
+├── MqttDataHandler(johomu/mqtt.py)        - intermediate parent for MQTT transport
+│   └── Nuki       (johomu/nuki.py)
+└── MyEnergi       (johomu/myenergi.py)     - intermediate parent for MyEnergi API auth
+    ├── Zappi      (johomu/myenergi.py)
+    ├── Eddi       (johomu/myenergi.py)
+    └── Harvi      (johomu/myenergi.py)
 ```
 
 Implement `get_data()` in each subclass to populate `self.data` and `self.influx_header`;
@@ -50,7 +50,7 @@ account a misconfigured service gives of why it stopped.
 ## Writing to InfluxDB
 
 **Nothing that collects or controls waits on InfluxDB.** `DataHandler.send_data()` builds the
-line and hands it to the process's `InfluxWriter` (`toinflux/writer.py`), which appends it to a
+line and hands it to the process's `InfluxWriter` (`johomu/writer.py`), which appends it to a
 spool on disk, syncs, and returns. The point is committed at that moment. The writer's own thread
 posts it. The design record, with its rejected alternatives, is in the project wiki.
 
@@ -279,7 +279,7 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
 data a source writes beside its live measurement that is neither its reading nor a forecast of it,
 switched on by a boolean key of its own, validated strictly by `_validate_side_switches()`.
 `get_side_points()` fetches it after the reading and the forecast, `collect_side_points()` in
-`sendtoinflux.py` tolerates its failure as `collect_forecast()` does, and `send_side_points()` writes
+`johomu/cli.py` tolerates its failure as `collect_forecast()` does, and `send_side_points()` writes
 each point under the header it names, the heartbeat's idiom. Adding one to a source: declare it,
 return its points from `get_side_points()`, and document its fields in UNITS.md under a heading
 naming `<source>_<key>`; `tests/test_field_metadata.py` holds the fields to the same standard as a
@@ -378,7 +378,7 @@ for anyone already running an IPv6 bridge.
 
 ### Bridge slots
 
-`enumerate_bridges()` (`toinflux/philipshue.py`) is the single source of truth for which bridges
+`enumerate_bridges()` (`johomu/philipshue.py`) is the single source of truth for which bridges
 are configured, shared by `validate_settings()`, the worker spawner and the CLI modes.
 
 Slot 1 is the unnumbered `host`/`user` pair; further bridges are `hostN`/`userN`, uncapped. **Slot
@@ -476,7 +476,7 @@ written as though real.
 
 ## Nuki and MQTT
 
-`MqttDataHandler` (`toinflux/mqtt.py`) owns the transport: connect, subscribe from inside
+`MqttDataHandler` (`johomu/mqtt.py`) owns the transport: connect, subscribe from inside
 `on_connect` - a subscription issued before the CONNACK completes can be silently lost - collect
 for a fixed window, disconnect. Broker config comes from the shared top-level `mqtt:` block,
 mirroring `influx:`, because the broker and its `mqtt-password` credential are per-install
@@ -491,14 +491,14 @@ exception from `connect()`, and a broker that accepts TCP but never completes th
 `SourceConnectionError` rather than returning an empty result. Either would otherwise masquerade as
 "no data".
 
-`Nuki` (`toinflux/nuki.py`) holds vendor logic only: filtering to known state topics (command and
+`Nuki` (`johomu/nuki.py`) holds vendor logic only: filtering to known state topics (command and
 event topics are ignored), grouping by device ID, labelling each lock with its Nuki-app name, and
 renaming `state`/`doorsensorState` to `stateValue`/`doorsensorStateValue`. Grafana visualises
 numeric fields far better than text, so these are always written as their raw numeric code, and a
 code with no documented meaning is written through unchanged. See UNITS.md for what each means.
 
 `paho-mqtt` is a source-specific runtime dependency like `speedtest-cli`, pure Python so the
-`.deb`'s `Architecture: all` design holds, and is imported only in `toinflux/mqtt.py`.
+`.deb`'s `Architecture: all` design holds, and is imported only in `johomu/mqtt.py`.
 
 ### One point per lock (5.3)
 
@@ -639,7 +639,7 @@ per-message write and the periodic snapshot. A slow write must never stall paho'
 would drop the connection and lose exactly the transient events streaming exists to capture. On
 overflow the oldest queued message is dropped: freshest state wins, and the snapshot resyncs anyway.
 
-`general.streams()`, which `_should_stream()` in `sendtoinflux.py` calls, gates the stream path on
+`general.streams()`, which `_should_stream()` in `johomu/cli.py` calls, gates the stream path on
 `STREAMING` *and* a non-`None` `STREAM_TOPIC_FILTER`, so an MQTT transport with no concrete source wired
 yet keeps polling rather than subscribing to `None` forever. Validation asks the same predicate before
 refusing a polling-only setting such as `at`, so the two cannot disagree. When eligible, the worker runs a blocking
@@ -664,7 +664,7 @@ device's retained `name` as its **device label** - the `device` tag value, not a
 ## MyEnergi multiple devices
 
 Each of `zappi`/`eddi`/`harvi` collects one worker per configured device, registered through
-`_INSTANCE_ENUMERATORS` like Hue's bridges. `enumerate_devices()` (`toinflux/myenergi.py`) is the single
+`_INSTANCE_ENUMERATORS` like Hue's bridges. `enumerate_devices()` (`johomu/myenergi.py`) is the single
 source of which devices are configured, shared by validation, the worker spawner and the handler's own
 `device()` resolution, returning `(devices, errors, warnings)` so both instanced sources report problems
 alike.
@@ -700,7 +700,7 @@ alike.
   a second device of one type, since the test account has one zappi. The override exists so discovering
   otherwise needs no config change.
 
-## MyEnergi device selection (`toinflux/myenergi.py`)
+## MyEnergi device selection (`johomu/myenergi.py`)
 
 The status endpoints are per device **type** (`cgi-jstatus-Z`/`-E`/`-H`) and each returns every device of
 that type on the account, so the configured `serial` picks one out in `_select_device()`. It used to take
@@ -726,13 +726,13 @@ loop's broad handler caught and retried forever logging only "list index out of 
   is returned then. Long-standing behaviour, worth knowing before adding a `fields` list changes what a
   dashboard sees.
 
-## Reading back (`toinflux/influx.py`)
+## Reading back (`johomu/influx.py`)
 
 `influx.py` owns both directions: `DataHandler.send_data()` writes, and the second half answers what is in
 the database - `resolve_db`, `run_query`, the query builders, `discover_measurement_keys`,
 `discover_tag_values`, and the identifier validation and quoting they rest on.
 
-The read half lived in `toinflux/mcp_read.py` until the control work needed it. A control process reads
+The read half lived in `johomu/mcp_read.py` until the control work needed it. A control process reads
 its inputs from InfluxDB and is meant to run with the MCP server absent entirely, so importing that module
 would have pulled `mcp`, `anyio`, `pydantic`, `starlette` and `uvicorn` into every control process just to
 ask what the last temperature reading was.
@@ -749,5 +749,5 @@ The larger builders stayed in `mcp_read.py` and import those primitives from her
 `_select_and_group` and `build_panel_query` are still there, as `architecture/mcp-server.md` says. So
 is what a tool *accepts*, which describes the MCP surface rather than how InfluxDB is talked to:
 `parse_time_bound`, which re-emits a time as RFC3339, the aggregation map, and the schema objects that
-describe a source to a model. The dependency test the move was for still holds - `toinflux.influx`
+describe a source to a model. The dependency test the move was for still holds - `johomu.influx`
 imports no HTTP-server stack, so a control process reads InfluxDB without loading one.

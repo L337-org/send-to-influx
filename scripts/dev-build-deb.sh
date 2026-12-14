@@ -101,7 +101,7 @@ mkdir -p "$REPO_ROOT/dist"
 # build stops rather than going ahead with a version nobody asked for.
 PATCH_VERSION="import re,sys,pathlib
 d=pathlib.Path(sys.argv[1]);v=sys.argv[2]
-for name,pat in (('pyproject.toml',r'^version = \".*\"'),('uv.lock',r'(?<=^name = \"send-to-influx\"\n)version = \".*\"')):
+for name,pat in (('pyproject.toml',r'^version = \".*\"'),('uv.lock',r'(?<=^name = \"johomu\"\n)version = \".*\"')):
     f=d/name;s,n=re.subn(pat,'version = \"'+v+'\"',f.read_text(),count=1,flags=re.M)
     n==1 or sys.exit(f'error: could not find the project version to rewrite in {name}')
     f.write_text(s)"

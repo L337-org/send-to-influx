@@ -52,7 +52,7 @@ import requests
 
 # The field names a pre-5.3 Nuki collector could write, which is what makes splitting an old
 # key deterministic. Deliberately a superset of the current collector's own KNOWN_STATE_FIELDS
-# and *not* imported from toinflux.nuki: this script migrates data written by older releases,
+# and *not* imported from johomu.nuki: this script migrates data written by older releases,
 # so it must describe every field set those releases wrote, not the one the collector writes
 # today. A test asserts it stays a superset, so it cannot silently fall behind.
 #
@@ -165,7 +165,7 @@ def line_protocol_value(field, value):
 
     The collector's ``_format_field_value()`` says the same thing in its own docstring. This
     duplicates it rather than importing it, because the script has to run standalone under a
-    system Python that may not have ``toinflux`` importable at all - and a test asserts the
+    system Python that may not have ``johomu`` importable at all - and a test asserts the
     two agree for every value shape, so the duplication cannot drift silently.
 
     One deliberate divergence from the collector: a value that arrives numeric for a field the

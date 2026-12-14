@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.mcpserver (embedded MCP server: OAuth provider,
+"""Unit tests for johomu.mcpserver (embedded MCP server: OAuth provider,
 state persistence, login throttling, and the HTTP surface)."""
 
 import base64
@@ -18,16 +18,16 @@ from starlette.requests import Request
 import pytest
 from starlette.testclient import TestClient
 
-from toinflux.exceptions import ConfigError
-from toinflux import mcpserver
-from toinflux.mcpserver import (
+from johomu.exceptions import ConfigError
+from johomu import mcpserver
+from johomu.mcpserver import (
     ACCESS_TOKEN_TTL_SECONDS,
     LOGIN_FAILURE_LIMIT,
     LOGIN_TXN_TTL_SECONDS,
     MCP_HTTP_PATH,
     LoginThrottle,
     OAuthStateStore,
-    SendToInfluxOAuthProvider,
+    JohomuOAuthProvider,
     app_options,
     build_mcp_server,
     resolve_state_path,
@@ -258,7 +258,7 @@ class TestLoginThrottle:
         throttle = LoginThrottle(limit=1, lockout_seconds=100)
         throttle.record_failure("1.2.3.4")
         assert throttle.locked_out("1.2.3.4") > 0
-        with patch("toinflux.mcpserver.time.time", return_value=time.time() + 101):
+        with patch("johomu.mcpserver.time.time", return_value=time.time() + 101):
             assert throttle.locked_out("1.2.3.4") == 0
 
 
@@ -339,7 +339,7 @@ class TestResolveStatePath:
         does not quietly pass when run as root - which it would, since root ignores the mode.
         """
         store = OAuthStateStore(str(tmp_path / "mcp-oauth-state.json"))
-        with patch("toinflux.mcpserver.os.open", side_effect=PermissionError(13, "Permission denied")):
+        with patch("johomu.mcpserver.os.open", side_effect=PermissionError(13, "Permission denied")):
             with caplog.at_level(logging.ERROR):
                 store.save()  # must not raise
         messages = [r.getMessage() for r in caplog.records]
@@ -379,7 +379,7 @@ class TestServerThreadLifecycle:
     def test_config_error_stops_the_thread(self):
         # A ConfigError from build_mcp_server is fatal-not-retryable, so the worker
         # returns and the thread exits rather than looping forever.
-        with patch("toinflux.mcpserver.build_mcp_server", side_effect=ConfigError("bad")) as build:
+        with patch("johomu.mcpserver.build_mcp_server", side_effect=ConfigError("bad")) as build:
             thread = start_mcp_server_thread(self.THREAD_SETTINGS, None)
             thread.join(timeout=5)
         assert not thread.is_alive()
@@ -393,10 +393,10 @@ class TestServerThreadLifecycle:
         # real delay (and no flakiness).
         with (
             patch(
-                "toinflux.mcpserver.build_mcp_server",
+                "johomu.mcpserver.build_mcp_server",
                 side_effect=[RuntimeError("crash"), ConfigError("give up")],
             ) as build,
-            patch("toinflux.mcpserver.SERVER_RESTART_SECONDS", 0),
+            patch("johomu.mcpserver.SERVER_RESTART_SECONDS", 0),
         ):
             thread = start_mcp_server_thread(self.THREAD_SETTINGS, None)
             thread.join(timeout=5)
@@ -568,7 +568,7 @@ class TestProviderInternals:
 
     @pytest.fixture
     def provider(self, tmp_path):
-        return SendToInfluxOAuthProvider(
+        return JohomuOAuthProvider(
             public_url=MCP_PUBLIC_URL,
             expected_user=MCP_USER,
             expected_password=MCP_PASSWORD,
@@ -644,7 +644,7 @@ class TestProviderInternals:
         assert any("malformed MCP OAuth client entry" in record.message for record in caplog.records)
 
     def test_malformed_refresh_entry_is_dropped_not_raised(self, provider, caplog):
-        from toinflux.mcpserver import _hash_token
+        from johomu.mcpserver import _hash_token
 
         provider.state.refresh_tokens[_hash_token("tok1")] = {"scopes": []}  # no client_id
         provider.state.refresh_tokens[_hash_token("tok2")] = "not-a-dict"
@@ -823,7 +823,7 @@ class TestPreviousReleaseStateFile:
             json.dumps({"clients": {"abc-123": self.CLIENT_RECORD_1_28_1}, "refresh_tokens": {}}),
             encoding="utf8",
         )
-        provider = SendToInfluxOAuthProvider(
+        provider = JohomuOAuthProvider(
             public_url=MCP_PUBLIC_URL,
             expected_user=MCP_USER,
             expected_password=MCP_PASSWORD,
@@ -854,7 +854,7 @@ class TestTokensAreBoundToThisResource:
         """Return the SDK's bearer backend wired the way the server wires it.
 
         Args:
-            provider (SendToInfluxOAuthProvider): the provider under test
+            provider (JohomuOAuthProvider): the provider under test
 
         Returns:
             BearerAuthBackend: the backend, validating against this server's resource
@@ -873,7 +873,7 @@ class TestTokensAreBoundToThisResource:
         """Mint a token pair the way the token endpoint does.
 
         Args:
-            provider (SendToInfluxOAuthProvider): the provider under test
+            provider (JohomuOAuthProvider): the provider under test
 
         Returns:
             OAuthToken: the issued pair
@@ -890,9 +890,9 @@ class TestTokensAreBoundToThisResource:
         """Yield a provider bound to this server's own resource.
 
         Yields:
-            SendToInfluxOAuthProvider: the provider
+            JohomuOAuthProvider: the provider
         """
-        yield SendToInfluxOAuthProvider(
+        yield JohomuOAuthProvider(
             public_url=MCP_PUBLIC_URL,
             expected_user=MCP_USER,
             expected_password=MCP_PASSWORD,
@@ -958,7 +958,7 @@ class TestTokensAreBoundToThisResource:
         second one here and hoping it matches.
         """
         built = {}
-        real = mcpserver.SendToInfluxOAuthProvider
+        real = mcpserver.JohomuOAuthProvider
 
         def capture(**kwargs):
             """Build the provider and keep it.
@@ -967,12 +967,12 @@ class TestTokensAreBoundToThisResource:
                 **kwargs: passed straight through
 
             Returns:
-                SendToInfluxOAuthProvider: the provider the server will use
+                JohomuOAuthProvider: the provider the server will use
             """
             built["provider"] = real(**kwargs)
             return built["provider"]
 
-        monkeypatch.setattr(mcpserver, "SendToInfluxOAuthProvider", capture)
+        monkeypatch.setattr(mcpserver, "JohomuOAuthProvider", capture)
         server = build_mcp_server(mcp_settings)
         assert server.settings.auth is not None
         assert str(server.settings.auth.resource_server_url) == str(built["provider"].resource_server_url)

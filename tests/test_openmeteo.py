@@ -1,11 +1,11 @@
-"""Unit tests for toinflux.openmeteo (OpenMeteo)."""
+"""Unit tests for johomu.openmeteo (OpenMeteo)."""
 
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs
 import pytest
 import requests
-from toinflux.openmeteo import OpenMeteo
-from toinflux.exceptions import SourceConnectionError
+from johomu.openmeteo import OpenMeteo
+from johomu.exceptions import SourceConnectionError
 
 
 def _openmeteo_settings(base):
@@ -34,7 +34,7 @@ class TestOpenMeteo:
                 "precipitation": 0.0,
             }
         }
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = OpenMeteo(source="openmeteo")
             mock_resp = MagicMock()
@@ -52,7 +52,7 @@ class TestOpenMeteo:
         settings = _openmeteo_settings(sample_settings)
         settings["openmeteo"]["fields"] = ["temperature_2m", "nonexistent_field"]
         api_response = {"current": {"temperature_2m": 15.0}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = OpenMeteo(source="openmeteo")
             mock_resp = MagicMock()
@@ -66,7 +66,7 @@ class TestOpenMeteo:
         """get_data sends latitude, longitude, and joined fields to the API."""
         settings = _openmeteo_settings(sample_settings)
         api_response = {"current": {"temperature_2m": 10.0, "relative_humidity_2m": 80}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = OpenMeteo(source="openmeteo")
             mock_resp = MagicMock()
@@ -83,7 +83,7 @@ class TestOpenMeteo:
     def test_get_data_raises_source_connection_error_on_request_exception(self, sample_settings):
         """get_data raises SourceConnectionError when the HTTP request fails."""
         settings = _openmeteo_settings(sample_settings)
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = OpenMeteo(source="openmeteo")
             with patch.object(
@@ -120,7 +120,7 @@ def _forecasting_handler(sample_settings, leads=(3, 24)):
     """Build an OpenMeteo handler with forecasting switched on."""
     settings = _openmeteo_settings(sample_settings)
     settings["openmeteo"]["forecast_hours"] = list(leads)
-    with patch("toinflux.influx.load_settings", return_value=settings):
+    with patch("johomu.influx.load_settings", return_value=settings):
         return OpenMeteo(source="openmeteo")
 
 
@@ -142,7 +142,7 @@ class TestOpenMeteoForecast:
     def test_switched_off_it_asks_for_nothing(self, sample_settings):
         """No forecast_hours, no request: an install that predates forecasts is unchanged."""
         settings = _openmeteo_settings(sample_settings)
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = OpenMeteo(source="openmeteo")
         with patch.object(handler.session, "get") as get:
             assert handler.get_forecast() == []
@@ -151,7 +151,7 @@ class TestOpenMeteoForecast:
     def test_it_asks_for_the_configured_fields_hourly_in_epoch_seconds(self, sample_settings):
         handler = _forecasting_handler(sample_settings)
         with patch.object(handler.session, "get", return_value=_response({"hourly": _HOURLY})) as get:
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 handler.get_forecast()
         assert "hourly=temperature_2m,relative_humidity_2m&" in get.call_args[1]["params"]
         params = _forecast_query(get.call_args[1]["params"])
@@ -167,7 +167,7 @@ class TestOpenMeteoForecast:
         value a fetch made at least three hours ahead of 19:00 will leave there."""
         handler = _forecasting_handler(sample_settings)
         with patch.object(handler.session, "get", return_value=_response({"hourly": _HOURLY})):
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 points = handler.get_forecast()
         nineteen, sixteen_tomorrow = 1795532400 + 4 * _HOUR, 1795532400 + 25 * _HOUR
         assert [timestamp for timestamp, _ in points] == [nineteen, sixteen_tomorrow]
@@ -181,7 +181,7 @@ class TestOpenMeteoForecast:
         hourly = {**_HOURLY, "relative_humidity_2m": [None] * 28}
         handler = _forecasting_handler(sample_settings, leads=(3,))
         with patch.object(handler.session, "get", return_value=_response({"hourly": hourly})):
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 ((_, fields),) = handler.get_forecast()
         assert fields == {"temperature_2m_forecast_3h": pytest.approx(9.3)}
 
@@ -189,7 +189,7 @@ class TestOpenMeteoForecast:
         hourly = {key: values[:5] for key, values in _HOURLY.items()}
         handler = _forecasting_handler(sample_settings, leads=(3, 24))
         with patch.object(handler.session, "get", return_value=_response({"hourly": hourly})):
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 points = handler.get_forecast()
         assert [set(fields) for _, fields in points] == [
             {"temperature_2m_forecast_3h", "relative_humidity_2m_forecast_3h"}
@@ -278,7 +278,7 @@ class TestARefusedFieldCostsOnlyItself:
     def test_the_other_fields_are_still_forecast(self, sample_settings, caplog):
         handler = _refusing_handler(sample_settings, ["temperature_2m", "bogus_x", "relative_humidity_2m"])
         with patch.object(handler.session, "get", side_effect=_refusing("bogus_x")) as get:
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 ((_, fields),) = handler.get_forecast()
         assert set(fields) == {"temperature_2m_forecast_3h", "relative_humidity_2m_forecast_3h"}
         assert [_forecast_query(call[1]["params"])["hourly"] for call in get.call_args_list] == [
@@ -293,7 +293,7 @@ class TestARefusedFieldCostsOnlyItself:
     def test_several_refused_fields_cost_one_request_each(self, sample_settings, caplog):
         handler = _refusing_handler(sample_settings, ["bogus_x", "temperature_2m", "bogus_y"])
         with patch.object(handler.session, "get", side_effect=_refusing("bogus_x", "bogus_y")) as get:
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 ((_, fields),) = handler.get_forecast()
         assert set(fields) == {"temperature_2m_forecast_3h"}
         assert get.call_count == 3
@@ -305,11 +305,11 @@ class TestARefusedFieldCostsOnlyItself:
     def test_a_refused_field_is_not_asked_for_again_within_a_day(self, sample_settings, caplog):
         handler = _refusing_handler(sample_settings, ["temperature_2m", "bogus_x"])
         with patch.object(handler.session, "get", side_effect=_refusing("bogus_x")) as get:
-            with patch("toinflux.openmeteo.time.monotonic", return_value=1000.0):
+            with patch("johomu.openmeteo.time.monotonic", return_value=1000.0):
                 handler.get_forecast()
             get.reset_mock()
             caplog.clear()
-            with patch("toinflux.openmeteo.time.monotonic", return_value=1000.0 + 24 * 3600 - 1):
+            with patch("johomu.openmeteo.time.monotonic", return_value=1000.0 + 24 * 3600 - 1):
                 handler.get_forecast()
         assert [_forecast_query(call[1]["params"])["hourly"] for call in get.call_args_list] == ["temperature_2m"]
         assert not [r for r in caplog.records if r.levelname == "WARNING"]
@@ -318,11 +318,11 @@ class TestARefusedFieldCostsOnlyItself:
         """Nothing says why it was refused, so it is not assumed to be refused for good."""
         handler = _refusing_handler(sample_settings, ["temperature_2m", "bogus_x"])
         with patch.object(handler.session, "get", side_effect=_refusing("bogus_x")):
-            with patch("toinflux.openmeteo.time.monotonic", return_value=1000.0):
+            with patch("johomu.openmeteo.time.monotonic", return_value=1000.0):
                 handler.get_forecast()
         with patch.object(handler.session, "get", side_effect=_refusing()) as get:
-            with patch("toinflux.openmeteo.time.monotonic", return_value=1000.0 + 24 * 3600):
-                with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.monotonic", return_value=1000.0 + 24 * 3600):
+                with patch("johomu.openmeteo.time.time", return_value=_NOW):
                     ((_, fields),) = handler.get_forecast()
         assert _forecast_query(get.call_args[1]["params"])["hourly"] == "temperature_2m,bogus_x"
         assert "bogus_x_forecast_3h" in fields
@@ -369,7 +369,7 @@ class TestARefusedFieldCostsOnlyItself:
     def test_a_field_whose_name_ends_another_is_not_blamed_for_it(self, sample_settings):
         handler = _refusing_handler(sample_settings, ["x", "bogus_x"])
         with patch.object(handler.session, "get", side_effect=_refusing("bogus_x")) as get:
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 handler.get_forecast()
         assert _forecast_query(get.call_args[1]["params"])["hourly"] == "x"
 
@@ -388,7 +388,7 @@ class TestARefusedFieldCostsOnlyItself:
             _response({"hourly": {key: _HOURLY[key] for key in ["time", "temperature_2m"]}}),
         ]
         with patch.object(handler.session, "get", side_effect=responses) as get:
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 ((_, fields),) = handler.get_forecast()
         assert _forecast_query(get.call_args[1]["params"])["hourly"] == "temperature_2m"
         assert set(fields) == {"temperature_2m_forecast_3h"}
@@ -397,7 +397,7 @@ class TestARefusedFieldCostsOnlyItself:
         """Both are real Open-Meteo variables; refusing the longer must keep the shorter."""
         handler = _refusing_handler(sample_settings, ["precipitation", "precipitation_probability"])
         with patch.object(handler.session, "get", side_effect=_refusing("precipitation_probability")) as get:
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 handler.get_forecast()
         assert _forecast_query(get.call_args[1]["params"])["hourly"] == "precipitation"
 
@@ -408,7 +408,7 @@ class TestARefusedFieldCostsOnlyItself:
             _response({"hourly": {key: _HOURLY[key] for key in ["time", "temperature_2m"]}}),
         ]
         with patch.object(handler.session, "get", side_effect=responses) as get:
-            with patch("toinflux.openmeteo.time.time", return_value=_NOW):
+            with patch("johomu.openmeteo.time.time", return_value=_NOW):
                 handler.get_forecast()
         assert get.call_count == 2
         assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 2
@@ -472,9 +472,9 @@ class TestAForecastAnswerThatIsNotAForecast:
 
     @pytest.mark.parametrize("body", [b"<html>proxy</html>", b"[]"])
     def test_neither_becomes_the_collector_s_failure(self, sample_settings, body):
-        import sendtoinflux
+        import johomu.cli
         from types import SimpleNamespace
 
         handler = _forecasting_handler(sample_settings)
         with patch.object(handler.session, "get", return_value=_real_response(body)):
-            sendtoinflux.collect_forecast(SimpleNamespace(print=False), handler)
+            johomu.cli.collect_forecast(SimpleNamespace(print=False), handler)

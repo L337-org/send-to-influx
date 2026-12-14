@@ -1,11 +1,11 @@
-"""Unit tests for toinflux.myenergi (MyEnergi, Zappi, Eddi, Harvi)."""
+"""Unit tests for johomu.myenergi (MyEnergi, Zappi, Eddi, Harvi)."""
 
 import datetime
 from unittest.mock import MagicMock, patch
 import pytest
 import requests
-from toinflux.myenergi import PLUG_STATE_CODES, MyEnergi, Zappi, Eddi, Harvi, enumerate_devices, plug_state
-from toinflux.exceptions import ConfigError, SourceConnectionError
+from johomu.myenergi import PLUG_STATE_CODES, MyEnergi, Zappi, Eddi, Harvi, enumerate_devices, plug_state
+from johomu.exceptions import ConfigError, SourceConnectionError
 
 
 def _eddi_settings(base):
@@ -45,7 +45,7 @@ class TestMyEnergi:
 
     def test_get_data_from_myenergi_returns_json_on_200(self, sample_settings):
         """get_data_from_myenergi returns response JSON when status is 200."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             mock_resp = MagicMock()
@@ -57,7 +57,7 @@ class TestMyEnergi:
 
     def test_get_data_from_myenergi_raises_on_401(self, sample_settings):
         """get_data_from_myenergi raises SourceConnectionError on 401."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             mock_resp = MagicMock()
@@ -68,7 +68,7 @@ class TestMyEnergi:
 
     def test_get_data_from_myenergi_raises_on_other_error_code(self, sample_settings):
         """get_data_from_myenergi raises SourceConnectionError on non-200, non-401 status."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             mock_resp = MagicMock()
@@ -79,7 +79,7 @@ class TestMyEnergi:
 
     def test_get_data_from_myenergi_raises_on_request_exception(self, sample_settings):
         """get_data_from_myenergi raises SourceConnectionError when the request itself fails."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             with patch.object(handler.session, "get") as mock_get:
@@ -89,7 +89,7 @@ class TestMyEnergi:
 
     def test_get_data_from_myenergi_raises_on_invalid_json(self, sample_settings):
         """get_data_from_myenergi raises SourceConnectionError when the response body isn't valid JSON."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             mock_resp = MagicMock()
@@ -101,7 +101,7 @@ class TestMyEnergi:
 
     def test_dayhour_results_aggregates_day(self, sample_settings):
         """dayhour_results sums all hours for the day when hour is None."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             serial = handler.source_settings["serial"]
@@ -120,7 +120,7 @@ class TestMyEnergi:
 
     def test_dayhour_results_single_hour_when_hour_specified(self, sample_settings):
         """dayhour_results returns single hour when hour is specified."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             serial = handler.source_settings["serial"]
@@ -139,7 +139,7 @@ class TestMyEnergi:
 
     def test_dayhour_results_hour_zero_returns_single_hour_not_whole_day(self, sample_settings):
         """dayhour_results treats hour=0 (midnight) as a specific hour, not 'whole day'."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             serial = handler.source_settings["serial"]
@@ -162,7 +162,7 @@ class TestMyEnergi:
         through to the day's total under a field that means "this hour". On a day
         importing 1 kWh per hour, asking for hour 13 returned 13 kWh.
         """
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             serial = handler.source_settings["serial"]
@@ -183,7 +183,7 @@ class TestMyEnergi:
         at hour 0 the day so far *is* hour 0. It stops being right the moment the fallback
         is removed, so the two changes belong together.
         """
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             serial = handler.source_settings["serial"]
@@ -203,7 +203,7 @@ class TestMyEnergi:
 
     def test_dayhour_results_reports_one_hour_not_the_hours_before_it(self, sample_settings):
         """The selected hour's own value, with earlier hours neither added nor leaked."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             serial = handler.source_settings["serial"]
@@ -214,7 +214,7 @@ class TestMyEnergi:
 
     def test_dayhour_results_empty_when_no_serial_key(self, sample_settings):
         """dayhour_results returns zeroed data when response has no U+serial key."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             handler = MyEnergi(source="zappi")
             with patch.object(handler, "get_data_from_myenergi", return_value={}):
@@ -230,7 +230,7 @@ class TestZappi:
 
     def test_get_data_sets_influx_header_and_returns_parsed_data(self, sample_settings):
         """get_data sets influx_header and returns parse_zappi_data result."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             with patch.object(Zappi, "parse_zappi_data", return_value={"frq": 50, "Charge": 1.5}) as mock_parse:
                 zappi = Zappi(source="zappi")
@@ -242,7 +242,7 @@ class TestZappi:
 
     def test_parse_zappi_data_merges_zappi_and_day_data(self, sample_settings):
         """parse_zappi_data merges API zappi fields with dayhour data."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             zappi = Zappi(source="zappi")
             myenergi_data = {"zappi": [{"sno": "12345", "frq": 50, "vol": 240, "gen": 100, "other": "ignored"}]}
@@ -262,7 +262,7 @@ class TestZappi:
         settings = {**sample_settings}
         zappi_cfg = {k: v for k, v in settings["zappi"].items() if k != "fields"}
         settings["zappi"] = zappi_cfg
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             zappi = Zappi(source="zappi")
             myenergi_data = {"zappi": [{"sno": "12345", "frq": 50, "vol": 240, "custom": "yes"}]}
@@ -281,14 +281,14 @@ class TestZappi:
         timezone - a different day and hour. Using local time here would look up the
         wrong day/hour bucket from the MyEnergi API, which is UTC-keyed.
         """
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             zappi = Zappi(source="zappi")
             myenergi_data = {"zappi": [{"sno": "12345", "frq": 50}]}
             fixed_utc_now = datetime.datetime(2025, 6, 30, 23, 30, tzinfo=datetime.UTC)
             day_data = {"Charge": 0, "Import": 0, "Export": 0, "Genera": 0}
             with patch.object(Zappi, "get_data_from_myenergi", return_value=myenergi_data):
-                with patch("toinflux.myenergi.datetime") as mock_datetime_module:
+                with patch("johomu.myenergi.datetime") as mock_datetime_module:
                     mock_datetime_module.datetime.now.return_value = fixed_utc_now
                     mock_datetime_module.UTC = datetime.UTC
                     with patch.object(Zappi, "dayhour_results", return_value=day_data) as mock_dayhour:
@@ -303,7 +303,7 @@ class TestEddi:
     def test_get_data_sets_influx_header_and_returns_parsed_data(self, sample_settings):
         """get_data sets influx_header and returns parse_eddi_data result."""
         settings = _eddi_settings(sample_settings)
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             with patch.object(Eddi, "parse_eddi_data", return_value={"frq": 50, "div": 100}) as mock_parse:
                 eddi = Eddi(source="eddi")
@@ -316,7 +316,7 @@ class TestEddi:
     def test_parse_eddi_data_filters_to_configured_fields(self, sample_settings):
         """parse_eddi_data returns only configured fields that exist in API response."""
         settings = _eddi_settings(sample_settings)
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             eddi = Eddi(source="eddi")
             myenergi_data = {
@@ -332,7 +332,7 @@ class TestEddi:
         """parse_eddi_data returns full eddi[0] when eddi.fields not configured."""
         settings = _eddi_settings(sample_settings)
         settings["eddi"] = {k: v for k, v in settings["eddi"].items() if k != "fields"}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             eddi = Eddi(source="eddi")
             myenergi_data = {"eddi": [{"sno": "67890", "frq": 50, "div": 100, "custom": "yes"}]}
@@ -347,7 +347,7 @@ class TestHarvi:
     def test_get_data_sets_influx_header_and_returns_parsed_data(self, sample_settings):
         """get_data sets influx_header and returns parse_harvi_data result."""
         settings = _harvi_settings(sample_settings)
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             with patch.object(Harvi, "parse_harvi_data", return_value={"ectp1": 500, "ectp2": 0}) as mock_parse:
                 harvi = Harvi(source="harvi")
@@ -360,7 +360,7 @@ class TestHarvi:
     def test_parse_harvi_data_filters_to_configured_fields(self, sample_settings):
         """parse_harvi_data returns only configured fields that exist in API response."""
         settings = _harvi_settings(sample_settings)
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             harvi = Harvi(source="harvi")
             myenergi_data = {"harvi": [{"sno": "99999", "ectp1": 500, "ectp2": 0, "ectp3": 200, "ectt1": "Grid"}]}
@@ -374,7 +374,7 @@ class TestHarvi:
         """parse_harvi_data returns full harvi[0] when harvi.fields not configured."""
         settings = _harvi_settings(sample_settings)
         settings["harvi"] = {k: v for k, v in settings["harvi"].items() if k != "fields"}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             harvi = Harvi(source="harvi")
             myenergi_data = {"harvi": [{"sno": "99999", "ectp1": 500, "ectp2": 100, "ectt1": "Grid"}]}
@@ -394,7 +394,7 @@ class TestDeviceSelection:
         settings = {**settings}
         settings["zappi"] = {**settings["zappi"], "serial": serial}
         settings["zappi"].pop("fields", None)
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Zappi("zappi")
         handler.session = MagicMock()
         return handler
@@ -475,7 +475,7 @@ class TestDeviceSelection:
         for name, factory in (("eddi", _eddi_settings), ("harvi", _harvi_settings)):
             settings = factory(sample_settings)
             cls = Eddi if name == "eddi" else Harvi
-            with patch("toinflux.influx.load_settings", return_value=settings):
+            with patch("johomu.influx.load_settings", return_value=settings):
                 handler = cls(name)
             handler.session = MagicMock()
             with patch.object(cls, "get_data_from_myenergi", return_value={name: []}):
@@ -499,7 +499,7 @@ class TestMultiDevice:
         return {**self.BASE, "sources": ["zappi"], "zappi": zappi}
 
     def _handler(self, zappi, instance=None):
-        with patch("toinflux.influx.load_settings", return_value=self._settings(zappi)):
+        with patch("johomu.influx.load_settings", return_value=self._settings(zappi)):
             handler = Zappi("zappi", instance=instance)
         handler.session = MagicMock()
         return handler
@@ -507,7 +507,7 @@ class TestMultiDevice:
     # --- Acceptance question 1: its own worker and its own series ---
 
     def test_each_device_gets_its_own_work_unit(self):
-        from toinflux.general import expand_sources
+        from johomu.general import expand_sources
 
         settings = self._settings(
             {
@@ -626,8 +626,8 @@ class TestMultiDevice:
 
     def test_a_legacy_block_logs_under_the_bare_source_name(self):
         """Without this a legacy install's every log line would read zappi@zappi."""
-        from toinflux.general import expand_sources
-        from toinflux.influx import worker_label
+        from johomu.general import expand_sources
+        from johomu.influx import worker_label
 
         settings = self._settings({"db": "z", "interval": 300, "serial": "12345"})
         units = expand_sources(["zappi"], settings)
@@ -647,14 +647,14 @@ class TestMultiDevice:
         settings = self._settings(
             {"db": "z", "interval": 300, "serial": "1", "devices": [{"serial": "2", "label": "Driveway"}]}
         )
-        from toinflux.general import expand_sources
+        from johomu.general import expand_sources
 
         assert sorted(expand_sources(["zappi"], settings)) == [("zappi", "Driveway"), ("zappi", "zappi")]
 
     # --- Acceptance question 5: duplicate labels refused ---
 
     def test_duplicate_labels_across_blocks_are_refused(self):
-        from toinflux.general import validate_settings
+        from johomu.general import validate_settings
 
         settings = {
             **self.BASE,
@@ -666,7 +666,7 @@ class TestMultiDevice:
             validate_settings(settings)
 
     def test_duplicate_labels_within_one_block_are_refused(self):
-        from toinflux.general import validate_settings
+        from johomu.general import validate_settings
 
         settings = self._settings(
             {
@@ -681,7 +681,7 @@ class TestMultiDevice:
     def test_duplicate_serials_within_one_block_are_refused(self):
         """Two workers collecting the same device would overwrite each other at second
         precision."""
-        from toinflux.general import validate_settings
+        from johomu.general import validate_settings
 
         settings = self._settings(
             {
@@ -694,7 +694,7 @@ class TestMultiDevice:
             validate_settings(settings)
 
     def test_a_devices_entry_without_a_label_is_refused(self):
-        from toinflux.general import validate_settings
+        from johomu.general import validate_settings
 
         settings = self._settings({"db": "z", "interval": 300, "devices": [{"serial": "1"}]})
         with pytest.raises(ConfigError, match="must name one"):
@@ -709,7 +709,7 @@ class TestMultiDevice:
 
         Applied to the block-level list before devices existed, so this closes a latent bug
         as well as guarding the new path."""
-        from toinflux.general import validate_settings
+        from johomu.general import validate_settings
 
         settings = self._settings({"db": "z", "interval": 300, "serial": "1", "fields": "frq"})
         with pytest.raises(ConfigError, match="must be a list of field names"):
@@ -720,7 +720,7 @@ class TestMultiDevice:
         assert 'e.g. ["frq"]' in errors[0]
 
     def test_per_device_fields_as_a_bare_string_is_refused(self):
-        from toinflux.general import validate_settings
+        from johomu.general import validate_settings
 
         settings = self._settings(
             {"db": "z", "interval": 300, "devices": [{"serial": "1", "label": "G", "fields": "frq"}]}
@@ -736,7 +736,7 @@ class TestMultiDevice:
         """Previously only `is None` was tested, so a blank serial reached device selection
         and was reported as "no device has serial ''" - blaming the account for a
         configuration mistake."""
-        from toinflux.general import validate_settings
+        from johomu.general import validate_settings
 
         for block in (
             {"db": "z", "interval": 300, "serial": "   "},
@@ -823,7 +823,7 @@ class TestMultiDevice:
     def test_the_escaper_refuses_a_newline_as_a_backstop(self):
         """Config validation is the useful error; this is what makes the injection
         unreachable by any route, including one added later."""
-        from toinflux.influx import escape_key_or_tag_value, InfluxWriteError
+        from johomu.influx import escape_key_or_tag_value, InfluxWriteError
 
         with pytest.raises(InfluxWriteError, match="split the point in two"):
             escape_key_or_tag_value("Garage" + chr(10) + "injected")
@@ -854,7 +854,7 @@ class TestMultiDevice:
         account-scoping is evidenced but not proven for a second device of one type."""
         settings = self._settings({"db": "z", "interval": 300, "devices": [{"serial": "77", "label": "Garage"}]})
         settings["myenergi"]["auth_serial"] = "hub-99"
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Zappi("zappi", instance="Garage")
         assert handler.auth_serial() == "hub-99"
 
@@ -883,14 +883,14 @@ class TestMultiDevice:
         fallback for this *is* the normal behaviour rather than a different answer."""
         settings = self._settings({"db": "z", "interval": 300, "serial": "77"})
         settings["myenergi"]["auth_serial"] = "   "
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Zappi("zappi")
         assert handler.auth_serial() == "77"
 
     def test_a_padded_auth_serial_override_is_stripped(self):
         settings = self._settings({"db": "z", "interval": 300, "serial": "77"})
         settings["myenergi"]["auth_serial"] = "  hub-99  "
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Zappi("zappi")
         assert handler.auth_serial() == "hub-99"
 
@@ -955,21 +955,21 @@ class TestThePlugState:
         assert int(expected) in PLUG_STATE_CODES
 
     def test_a_rule_reads_a_car_plugged_in_and_treats_fault_and_unknown_as_none(self):
-        from toinflux.rules import parse_rule
+        from johomu.rules import parse_rule
 
         rule = parse_rule("plugged > 0", {"plugged"})
         said = {pst: rule.evaluate({"plugged": plug_state(pst)}) for pst in ("A", "B1", "B2", "C1", "C2", "F", "X1")}
         assert said == {"A": False, "B1": True, "B2": True, "C1": True, "C2": True, "F": False, "X1": False}
 
     def test_a_rule_reads_charging_only_while_the_charger_offers_power(self):
-        from toinflux.rules import parse_rule
+        from johomu.rules import parse_rule
 
         rule = parse_rule("plugged == 2", {"plugged"})
         said = {pst: rule.evaluate({"plugged": plug_state(pst)}) for pst in ("B2", "C1", "C2", "D2")}
         assert said == {"B2": False, "C1": False, "C2": True, "D2": True}
 
     def _parsed(self, settings, device):
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             zappi = Zappi(source="zappi")
             with (
                 patch.object(Zappi, "get_data_from_myenergi", return_value={"zappi": [device]}),

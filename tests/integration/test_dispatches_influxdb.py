@@ -26,10 +26,10 @@ from mcp.types import CallToolResult, TextContent
 
 from tests.harness.installation import Installation
 from tests.test_octopus import DEVICE, MPAN, _completed, _dispatch, _kraken, _planned
-from toinflux.general import load_settings
-from toinflux.inputs import history_points, read_input
-from toinflux.mcpserver import build_mcp_server
-from toinflux.octopus import Octopus
+from johomu.general import load_settings
+from johomu.inputs import history_points, read_input
+from johomu.mcpserver import build_mcp_server
+from johomu.octopus import Octopus
 
 pytestmark = pytest.mark.integration
 
@@ -80,7 +80,7 @@ def _collect(settings_file, planned, completed, now=None):
             if now is None:
                 handler.send_side_points(handler.get_side_points())
             else:
-                with patch("toinflux.octopus.time.time", return_value=now):
+                with patch("johomu.octopus.time.time", return_value=now):
                     handler.send_side_points(handler.get_side_points())
     finally:
         handler.session.close()
@@ -134,9 +134,9 @@ def test_revisions_of_the_same_half_hour_are_kept_side_by_side(dispatching):
     post, _ = _kraken([first, second], [_completed()] * 2)
     try:
         with patch.object(handler.session, "post", post):
-            with patch("toinflux.octopus.time.time", return_value=now):
+            with patch("johomu.octopus.time.time", return_value=now):
                 handler.send_side_points(handler.get_side_points())
-            with patch("toinflux.octopus.time.time", return_value=now + 300):
+            with patch("johomu.octopus.time.time", return_value=now + 300):
                 handler.send_side_points(handler.get_side_points())
     finally:
         handler.session.close()

@@ -48,6 +48,9 @@ if [ -e "$REPO_ROOT/build" ] && [ "${ALLOW_STALE_BUILD_DIR:-0}" != "1" ]; then
     exit 1
 fi
 PKG_NAME="send-to-influx"
+# The Python distribution the venv installs, which is not the Debian package name: the project
+# was renamed before its package was, so the two differ until the package moves too.
+DIST_NAME="johomu"
 BUILD_DIR="$(mktemp -d)"
 PKG_ROOT="$BUILD_DIR/pkg"
 
@@ -177,7 +180,7 @@ VENV_LIB_DIR="$PKG_ROOT/opt/send-to-influx/venv/lib"
 # silently consulting the wrong thing) and is the same failure class as building
 # from a stale build/ directory.
 VERSION="$(cd / && "$PKG_ROOT/opt/send-to-influx/venv/bin/python" -c \
-    "from importlib.metadata import version; print(version('${PKG_NAME}'))")"
+    "from importlib.metadata import version; print(version('${DIST_NAME}'))")"
 
 # Give the real site-packages directory a version-INDEPENDENT name and point every
 # supported minor at it as a symlink, rather than leaving the real directory named

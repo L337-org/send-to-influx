@@ -70,7 +70,7 @@ jobs:
         run: ruff format --check .
 
       - name: Run pydoclint
-        run: pydoclint toinflux sendtoinflux.py scripts packaging
+        run: pydoclint johomu scripts packaging
 
       - name: Run pyright
         run: pyright

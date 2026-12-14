@@ -1,4 +1,4 @@
-"""Tests for toinflux/plant_model.py: the plant model, its fit, and reading the history for it.
+"""Tests for johomu/plant_model.py: the plant model, its fit, and reading the history for it.
 
 The recovery tests generate histories from known coefficients and check the fit finds them,
 for a plant whose device raises the reading and one whose device lowers it, each with a field
@@ -21,11 +21,11 @@ import sys
 import pytest
 
 from tests.harness.installation import conservatory
-from toinflux.controls import CONTROL_EXAMPLE, model_parameters
-from toinflux import plant_model
-from toinflux.exceptions import ToolParamError
-from toinflux.influx import QuerySeries
-from toinflux.plant_model import (
+from johomu.controls import CONTROL_EXAMPLE, model_parameters
+from johomu import plant_model
+from johomu.exceptions import ToolParamError
+from johomu.influx import QuerySeries
+from johomu.plant_model import (
     CONSTANT,
     MAX_HISTORY_POINTS,
     SELF,
@@ -418,7 +418,7 @@ class TestRefusingWhatTheHistoryCannotSupport:
     @pytest.mark.parametrize("width", [2, 3, 4, 6, 10])
     def test_the_minimum_quoted_is_the_minimum_accepted(self, width):
         """The number a refusal quotes, and one fewer, either side of the line."""
-        from toinflux.plant_model import minimum_samples
+        from johomu.plant_model import minimum_samples
 
         _, samples = heater_history(steps=minimum_samples(width))
         devices = ["heater"] if width >= 3 else []
@@ -642,7 +642,7 @@ def run_fit(state_directory, fields=("outside",), extra_inputs=None, start=1_000
     Returns:
         dict: the fit
     """
-    from toinflux.general import load_settings
+    from johomu.general import load_settings
 
     settings = load_settings(state_directory.settings_file)
     return fit_control_model(
@@ -756,8 +756,8 @@ class TestFittingFromTheRecord:
         record.cycles, record.devices, outside = recorded(TWO_HEATERS, 400)
         clocked = document()
         clocked["inputs"]["minute"] = {"source": "clock", "field": "minute_of_day"}
-        from toinflux.general import load_settings
-        from toinflux.plant_model import gather_samples
+        from johomu.general import load_settings
+        from johomu.plant_model import gather_samples
 
         settings = load_settings(state_directory.settings_file)
         samples, _ = gather_samples(
@@ -867,7 +867,7 @@ class TestRefusingAHistoryThatIsNotOne:
     def test_a_device_name_that_cannot_be_a_parameter_is_refused(self, record, state_directory):
         document = conservatory()
         document["devices"]["far heater"] = document["devices"].pop("far")
-        from toinflux.general import load_settings
+        from johomu.general import load_settings
 
         with pytest.raises(ToolParamError, match=r"'far heater' cannot be part of a parameter name"):
             fit_control_model(
@@ -882,8 +882,8 @@ class TestTheModuleStandsAlone:
         import subprocess
 
         script = (
-            "import sys, toinflux.plant_model\n"
-            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'toinflux.mcp'))))"
+            "import sys, johomu.plant_model\n"
+            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'johomu.mcp'))))"
         )
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr

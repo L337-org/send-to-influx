@@ -43,13 +43,13 @@ from mcp.server.mcpserver import MCPServer
 import anyio
 import pytest
 
-from toinflux.mcp_common import TRANSLATES_FAILURES
-from toinflux.mcp_controls import register_control_tools
-from toinflux.mcp_dashboards import register_dashboard_tools
-from toinflux.mcp_prompts import register_prompts
-from toinflux.mcp_read import register_read_tools
-from toinflux.mcp_resources import register_resources
-from toinflux.mcp_write import register_write_tools
+from johomu.mcp_common import TRANSLATES_FAILURES
+from johomu.mcp_controls import register_control_tools
+from johomu.mcp_dashboards import register_dashboard_tools
+from johomu.mcp_prompts import register_prompts
+from johomu.mcp_read import register_read_tools
+from johomu.mcp_resources import register_resources
+from johomu.mcp_write import register_write_tools
 
 # Which siblings each tool must name, so a caller can tell why to pick it rather than
 # them. Nearest neighbour, not every tool: naming every tool in every description would
@@ -462,7 +462,7 @@ class TestTheSurfaceIsVersionIndependent:
         import pathlib
 
         root = pathlib.Path(__file__).resolve().parent.parent
-        modules = sorted((root / "toinflux").glob("mcp*.py"))
+        modules = sorted((root / "johomu").glob("mcp*.py"))
         assert modules, "no MCP modules were found to check, so this guard is not guarding"
         for module in modules:
             text = module.read_text(encoding="utf-8")
@@ -572,7 +572,7 @@ class TestEveryAdvertisedThingExplainsItsFailures:
         entries += [(t.uri_template, getattr(t, "fn", None)) for t in registry.list_templates()]
         unwrapped = sorted(uri for uri, fn in entries if not getattr(fn, TRANSLATES_FAILURES, False))
         assert not unwrapped, (
-            f"resources {unwrapped} do not translate ToInfluxError - register through "
+            f"resources {unwrapped} do not translate JohomuError - register through "
             f"_register_resource() so a failed read says why instead of a bare "
             f"'Error reading resource <uri>'"
         )

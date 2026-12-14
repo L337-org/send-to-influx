@@ -78,7 +78,7 @@ jobs:
         # `-n auto` is one worker per core. pytest-cov combines the workers' data, so the
         # report is the same one a serial run produces. The closed-loop nights run in the next
         # step instead: coverage's tracer slows the planner's tight loops many times over.
-        run: pytest -v -n auto --cov=toinflux --cov=sendtoinflux --cov-report=term-missing --ignore=tests/test_closed_loop.py
+        run: pytest -v -n auto --cov=johomu --cov-report=term-missing --ignore=tests/test_closed_loop.py
 
       - name: Run the planned controls' closed-loop nights
         # On one version, untraced: they test what the planner decides, which does not vary by
@@ -261,7 +261,7 @@ jobs:
         # Paths, not `.` with an --exclude regex: tests/ is exempt, and an unanchored regex can
         # silently match a module's name. tests/test_repo_hygiene.py fails if a tracked .py
         # outside tests/ falls outside these paths.
-        run: pydoclint toinflux sendtoinflux.py scripts packaging
+        run: pydoclint johomu scripts packaging
 
   pyright-run:
     # Static type check, configured in pyproject.toml's [tool.pyright]. It infers types for

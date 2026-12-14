@@ -9,8 +9,8 @@ import anyio
 import pytest
 import requests
 
-from toinflux.exceptions import SourceConnectionError, ToolParamError
-from toinflux.mcp_write import (
+from johomu.exceptions import SourceConnectionError, ToolParamError
+from johomu.mcp_write import (
     register_write_tools,
     writable_enabled_sources,
     _hue_list_devices_result,
@@ -20,7 +20,7 @@ from toinflux.mcp_write import (
 
 
 def make_hue(mcp_read_write: object = True, insecure=True):
-    from toinflux.philipshue import Hue
+    from johomu.philipshue import Hue
 
     settings = {
         "hue": {
@@ -33,17 +33,17 @@ def make_hue(mcp_read_write: object = True, insecure=True):
             "mcp_read_write": mcp_read_write,
         }
     }
-    with patch("toinflux.influx.load_settings", return_value=settings):
+    with patch("johomu.influx.load_settings", return_value=settings):
         handler = Hue("hue")
     handler.session = MagicMock()
     return handler
 
 
 def make_speedtest(mcp_read_write=True):
-    from toinflux.speedtest import Speedtest
+    from johomu.speedtest import Speedtest
 
     settings = {"speedtest": {"db": "speedtest_db", "mcp_read_write": mcp_read_write}}
-    with patch("toinflux.influx.load_settings", return_value=settings):
+    with patch("johomu.influx.load_settings", return_value=settings):
         handler = Speedtest("speedtest")
     handler.session = MagicMock()
     return handler
@@ -425,14 +425,14 @@ class TestWriteToolRegistration:
 
     def test_no_write_tools_when_nothing_enabled(self):
         handler = make_hue(mcp_read_write=False)
-        with patch("toinflux.mcp_write.resolve_handler", return_value=handler):
+        with patch("johomu.mcp_write.resolve_handler", return_value=handler):
             server = self._server()
             register_write_tools(server, self._hue_settings(), None)
         assert not anyio.run(server.list_tools)
 
     def test_hue_write_tools_registered_when_enabled(self):
         handler = make_hue(mcp_read_write=True)
-        with patch("toinflux.mcp_write.resolve_handler", return_value=handler):
+        with patch("johomu.mcp_write.resolve_handler", return_value=handler):
             server = self._server()
             register_write_tools(server, self._hue_settings(), None)
         names = {t.name for t in anyio.run(server.list_tools)}
@@ -445,7 +445,7 @@ class TestWriteToolRegistration:
         # on every tool; a non-read-only tool must also carry an explicit
         # destructive_hint, since that's the one an auto-permission gate acts on.
         hue_handler = make_hue(mcp_read_write=True)
-        with patch("toinflux.mcp_write.resolve_handler", return_value=hue_handler):
+        with patch("johomu.mcp_write.resolve_handler", return_value=hue_handler):
             server = self._server()
             register_write_tools(server, self._hue_settings(), None)
             register_write_tools(server, self._speedtest_settings(), None)
@@ -460,28 +460,28 @@ class TestWriteToolRegistration:
                 assert tool.annotations.destructive_hint is not None, f"{tool.name} has no destructive_hint"
 
     def test_speedtest_write_tool_registered_when_enabled(self):
-        with patch("toinflux.mcp_write.resolve_handler", return_value=make_speedtest(True)):
+        with patch("johomu.mcp_write.resolve_handler", return_value=make_speedtest(True)):
             server = self._server()
             register_write_tools(server, self._speedtest_settings(), None)
         names = {t.name for t in anyio.run(server.list_tools)}
         assert names == {"speedtest_run"}
 
     def test_writable_enabled_sources(self):
-        with patch("toinflux.mcp_write.resolve_handler", return_value=make_hue(mcp_read_write=True)):
+        with patch("johomu.mcp_write.resolve_handler", return_value=make_hue(mcp_read_write=True)):
             assert writable_enabled_sources({"sources": ["hue"]}, None) == ["hue"]
-        with patch("toinflux.mcp_write.resolve_handler", return_value=make_hue(mcp_read_write=False)):
+        with patch("johomu.mcp_write.resolve_handler", return_value=make_hue(mcp_read_write=False)):
             assert writable_enabled_sources({"sources": ["hue"]}, None) == []
 
     def test_precomputed_enabled_sources_skips_recompute(self):
         server = self._server()
-        with patch("toinflux.mcp_write.writable_enabled_sources", side_effect=AssertionError("recomputed")):
+        with patch("johomu.mcp_write.writable_enabled_sources", side_effect=AssertionError("recomputed")):
             register_write_tools(server, self._hue_settings(), None, enabled_sources=["hue"])
         names = {t.name for t in anyio.run(server.list_tools)}
         assert names == {"hue_list_devices", "hue_set_light"}
 
     def test_precomputed_empty_registers_nothing(self):
         server = self._server()
-        with patch("toinflux.mcp_write.writable_enabled_sources", side_effect=AssertionError("recomputed")):
+        with patch("johomu.mcp_write.writable_enabled_sources", side_effect=AssertionError("recomputed")):
             register_write_tools(server, self._hue_settings(), None, enabled_sources=[])
         assert not anyio.run(server.list_tools)
 
@@ -489,13 +489,13 @@ class TestWriteToolRegistration:
         # A source that's write-enabled but has no registrar is logged and skipped,
         # not a crash - defends the _WRITE_TOOL_REGISTRARS invariant.
         server = self._server()
-        with patch("toinflux.mcp_write.writable_enabled_sources", side_effect=AssertionError("recomputed")):
+        with patch("johomu.mcp_write.writable_enabled_sources", side_effect=AssertionError("recomputed")):
             register_write_tools(server, self._hue_settings(), None, enabled_sources=["nosuch"])
         assert not anyio.run(server.list_tools)
 
     def test_hue_set_light_on_disabled_source_is_rejected(self):
         handler = make_hue(mcp_read_write=False)
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=[(None, handler)]):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=[(None, handler)]):
             with pytest.raises(ToolParamError, match="not enabled for device writes"):
                 _hue_set_light_result(
                     self._hue_settings(),
@@ -510,7 +510,7 @@ class TestWriteToolRegistration:
     def test_hue_set_light_dispatches_and_closes_session(self):
         handler = make_hue(mcp_read_write=True)
         _wire_bridge(handler)
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=[("hue.local", handler)]):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=[("hue.local", handler)]):
             result = _hue_set_light_result(
                 self._hue_settings(),
                 None,
@@ -527,7 +527,7 @@ class TestWriteToolRegistration:
         handler = make_hue(mcp_read_write=True)
         _wire_bridge(handler)
         _session(handler).put.side_effect = requests.exceptions.ConnectionError("down")
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=[("hue.local", handler)]):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=[("hue.local", handler)]):
             with pytest.raises(SourceConnectionError):
                 _hue_set_light_result(
                     self._hue_settings(),
@@ -543,7 +543,7 @@ class TestWriteToolRegistration:
     def test_hue_list_devices_dispatches_and_closes_session(self):
         handler = make_hue(mcp_read_write=True)
         _wire_bridge(handler)
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=[("hue.local", handler)]):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=[("hue.local", handler)]):
             result = _hue_list_devices_result(self._hue_settings(), None)
         assert result["source"] == "hue" and any(d["name"] == "Kitchen" for d in result["devices"])
         _session(handler).close.assert_called_once()
@@ -551,7 +551,7 @@ class TestWriteToolRegistration:
     def test_speedtest_run_result_dispatches_and_closes_session(self):
         handler = make_speedtest(True)
         handler.mcp_trigger_run = MagicMock(return_value={"source": "speedtest", "result": {}})
-        with patch("toinflux.mcp_write.resolve_handler", return_value=handler):
+        with patch("johomu.mcp_write.resolve_handler", return_value=handler):
             result = _speedtest_run_result(self._speedtest_settings(), None)
         assert result["source"] == "speedtest"
         _session(handler).close.assert_called_once()
@@ -579,7 +579,7 @@ class TestHueMultiBridgeWrites:
     def test_list_covers_every_bridge_and_labels_each_device(self):
         """Without the bridge on each entry, two lights sharing an id are indistinguishable."""
         handlers = self._two_bridges()
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             result = _hue_list_devices_result(self._settings(), None)
         assert [(d["bridge"], d["id"], d["name"]) for d in result["devices"]] == [
             ("downstairs.example.com", "1", "Kitchen"),
@@ -590,7 +590,7 @@ class TestHueMultiBridgeWrites:
     def test_list_reports_an_unreachable_bridge_rather_than_omitting_it_silently(self):
         """A short list must not read as "no such light" when it means "could not ask"."""
         handlers = self._two_bridges(second_fails=True)
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             result = _hue_list_devices_result(self._settings(), None)
         assert [d["bridge"] for d in result["devices"]] == ["downstairs.example.com"]
         assert result["unreachable"] == [{"bridge": "upstairs.example.com", "error": "upstairs down"}]
@@ -609,7 +609,7 @@ class TestHueMultiBridgeWrites:
         proceeds without it, which is something the caller can actually do.
         """
         handlers = self._two_bridges(second_fails=True)
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             with pytest.raises(ToolParamError) as excinfo:
                 _hue_set_light_result(
                     self._settings(),
@@ -630,7 +630,7 @@ class TestHueMultiBridgeWrites:
     def test_naming_a_healthy_bridge_writes_while_another_is_down(self):
         """The escape hatch the refusal above points at has to actually work."""
         handlers = self._two_bridges(second_fails=True)
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             result = _hue_set_light_result(
                 self._settings(),
                 None,
@@ -648,7 +648,7 @@ class TestHueMultiBridgeWrites:
         """Then the failure is against the target itself, and a retry is the right response -
         so it must not be flattened into a caller-mistake error."""
         handlers = self._two_bridges(second_fails=True)
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             with pytest.raises(SourceConnectionError):
                 _hue_set_light_result(
                     self._settings(),
@@ -665,7 +665,7 @@ class TestHueMultiBridgeWrites:
         """With one bridge configured there is nothing to arbitrate, so an unreachable bridge
         is simply down - not an ambiguity the caller can resolve by naming it."""
         handlers = self._two_bridges(second_fails=True)[1:]
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             with pytest.raises(SourceConnectionError):
                 _hue_set_light_result(
                     self._settings(),
@@ -680,7 +680,7 @@ class TestHueMultiBridgeWrites:
     def test_a_unique_name_needs_no_bridge(self):
         """The common case stays simple: one match across the estate, act on it."""
         handlers = self._two_bridges()
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             result = _hue_set_light_result(
                 self._settings(),
                 None,
@@ -697,7 +697,7 @@ class TestHueMultiBridgeWrites:
         """Acceptance criterion 15. Actuating the wrong light is not recoverable, so an
         ambiguous name must be refused - with the bridges named, so it can be resolved."""
         handlers = self._two_bridges(same_name=True)
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             with pytest.raises(ToolParamError) as excinfo:
                 _hue_set_light_result(
                     self._settings(),
@@ -734,7 +734,7 @@ class TestHueMultiBridgeWrites:
                 "2": {"name": "Kitchen", "state": {"on": False, "bri": 10}},
             },
         )
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=[("only.example.com", handler)]):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=[("only.example.com", handler)]):
             with pytest.raises(ToolParamError) as excinfo:
                 _hue_set_light_result(
                     self._settings(),
@@ -755,7 +755,7 @@ class TestHueMultiBridgeWrites:
     def test_an_id_alone_is_ambiguous_across_bridges(self):
         """Every bridge has a light "1", so a bare id is ambiguous by nature."""
         handlers = self._two_bridges()
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             with pytest.raises(ToolParamError, match="ambiguous"):
                 _hue_set_light_result(
                     self._settings(),
@@ -770,7 +770,7 @@ class TestHueMultiBridgeWrites:
     def test_bridge_disambiguates_a_repeated_name(self):
         """Passing bridge resolves what would otherwise be refused."""
         handlers = self._two_bridges(same_name=True)
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             result = _hue_set_light_result(
                 self._settings(),
                 None,
@@ -787,7 +787,7 @@ class TestHueMultiBridgeWrites:
 
     def test_unknown_bridge_is_refused_with_the_configured_ones_listed(self):
         handlers = self._two_bridges()
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             with pytest.raises(ToolParamError) as excinfo:
                 _hue_set_light_result(
                     self._settings(),
@@ -806,7 +806,7 @@ class TestHueMultiBridgeWrites:
 
     def test_unknown_device_names_the_discovery_tool(self):
         handlers = self._two_bridges()
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             with pytest.raises(ToolParamError, match="hue_list_devices"):
                 _hue_set_light_result(
                     self._settings(),
@@ -821,7 +821,7 @@ class TestHueMultiBridgeWrites:
     def test_every_session_is_closed(self):
         """A partial failure part-way through must not leak earlier bridges' sessions."""
         handlers = self._two_bridges()
-        with patch("toinflux.mcp_write.resolve_handlers", return_value=handlers):
+        with patch("johomu.mcp_write.resolve_handlers", return_value=handlers):
             with pytest.raises(ToolParamError):
                 _hue_set_light_result(
                     self._settings(),

@@ -1,5 +1,5 @@
-"""Unit tests for toinflux.credentials (systemd-creds substitution) and the
-load_settings()-integrated permission check / sentinel clearing in toinflux.general.
+"""Unit tests for johomu.credentials (systemd-creds substitution) and the
+load_settings()-integrated permission check / sentinel clearing in johomu.general.
 """
 
 import copy
@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 import pytest
 import yaml
-from toinflux.credentials import (
+from johomu.credentials import (
     CREDENTIAL_FIELDS,
     apply_credential_substitution,
     credential_field,
@@ -23,9 +23,9 @@ from toinflux.credentials import (
     sentinel_for,
     slot_credential_names,
 )
-from toinflux.exceptions import InternalError
-from toinflux.general import load_settings
-from toinflux.exceptions import ConfigError
+from johomu.exceptions import InternalError
+from johomu.general import load_settings
+from johomu.exceptions import ConfigError
 
 
 class TestApplyCredentialSubstitution:
@@ -494,12 +494,12 @@ class TestASlotSuffixIsWholeString:
 
     @pytest.mark.parametrize("suffix", ["2\n", "2\nrm -rf", "2 "])
     def test_a_suffix_with_trailing_text_is_not_canonical(self, suffix):
-        from toinflux.credentials import _slot_suffix
+        from johomu.credentials import _slot_suffix
 
         assert _slot_suffix(f"hue_host{suffix}", "hue_host") is None
 
     @pytest.mark.parametrize("suffix", ["2", "3", "17"])
     def test_a_plain_suffix_still_is(self, suffix):
-        from toinflux.credentials import _slot_suffix
+        from johomu.credentials import _slot_suffix
 
         assert _slot_suffix(f"hue_host{suffix}", "hue_host") == suffix

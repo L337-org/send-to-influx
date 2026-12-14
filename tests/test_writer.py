@@ -26,8 +26,8 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from toinflux import writer as writer_module
-from toinflux.writer import InfluxWriter, buffer_mb_problem
+from johomu import writer as writer_module
+from johomu.writer import InfluxWriter, buffer_mb_problem
 
 DESTINATION = ("http://influx/write?db=hue_db&precision=s", {"timeout": 5})
 
@@ -822,7 +822,7 @@ class TestTheBound:
         assert buffer_mb_problem({}) is None
 
     def test_validation_reports_it(self):
-        from toinflux.general import _validate_influx_block
+        from johomu.general import _validate_influx_block
 
         assert any(
             "influx.buffer_mb" in error

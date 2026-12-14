@@ -1,12 +1,12 @@
-"""Unit tests for toinflux.speedtest (Speedtest)."""
+"""Unit tests for johomu.speedtest (Speedtest)."""
 
 from socket import gethostname
 from unittest.mock import MagicMock, patch
 import pytest
 import requests
-from toinflux.speedtest import Speedtest
-from toinflux.exceptions import ConfigError, SourceConnectionError, ToolParamError
-from toinflux.influx import InfluxWriteError
+from johomu.speedtest import Speedtest
+from johomu.exceptions import ConfigError, SourceConnectionError, ToolParamError
+from johomu.influx import InfluxWriteError
 
 
 class TestSpeedtest:
@@ -15,16 +15,16 @@ class TestSpeedtest:
     def test_init_raises_config_error_when_speedtest_source_missing_in_settings(self, sample_settings):
         """Speedtest init raises ConfigError when speedtest source is not in settings."""
         settings = {k: v for k, v in sample_settings.items() if k != "speedtest"}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
-            with patch("toinflux.speedtest.speedtest.Speedtest"):
+            with patch("johomu.speedtest.speedtest.Speedtest"):
                 with pytest.raises(ConfigError):
                     Speedtest(source="speedtest")
 
     def test_get_data_runs_speedtest_and_returns_all_fields_without_filter(self, sample_settings):
         """get_data runs download/upload and returns full result when no fields are set."""
         settings = {**sample_settings, "speedtest": {"db": "speedtest_db", "interval": 300}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Speedtest(source="speedtest")
 
@@ -32,7 +32,7 @@ class TestSpeedtest:
             mock_st = MagicMock()
             mock_st.results.dict.return_value = st_payload
 
-            with patch("toinflux.speedtest.speedtest.Speedtest", return_value=mock_st):
+            with patch("johomu.speedtest.speedtest.Speedtest", return_value=mock_st):
                 result = handler.get_data()
 
                 mock_st.download.assert_called_once()
@@ -48,7 +48,7 @@ class TestSpeedtest:
             **sample_settings,
             "speedtest": {"db": "speedtest_db", "interval": 300, "fields": ["download", "ping", "missing"]},
         }
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Speedtest(source="speedtest")
 
@@ -56,7 +56,7 @@ class TestSpeedtest:
             mock_st = MagicMock()
             mock_st.results.dict.return_value = st_payload
 
-            with patch("toinflux.speedtest.speedtest.Speedtest", return_value=mock_st):
+            with patch("johomu.speedtest.speedtest.Speedtest", return_value=mock_st):
                 result = handler.get_data()
                 assert result == {"download": 200.0, "ping": 12.3}
                 assert "missing" not in result
@@ -67,7 +67,7 @@ class TestSpeedtest:
         produces by averaging failed-probe penalties into the result - rather than writing it
         to InfluxDB as a real measurement."""
         settings = {**sample_settings, "speedtest": {"db": "speedtest_db", "interval": 300}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Speedtest(source="speedtest")
 
@@ -75,14 +75,14 @@ class TestSpeedtest:
             mock_st = MagicMock()
             mock_st.results.dict.return_value = st_payload
 
-            with patch("toinflux.speedtest.speedtest.Speedtest", return_value=mock_st):
+            with patch("johomu.speedtest.speedtest.Speedtest", return_value=mock_st):
                 with pytest.raises(SourceConnectionError):
                     handler.get_data()
 
     def test_get_data_accepts_ping_just_below_threshold(self, sample_settings):
         """A ping just under the implausibility threshold is treated as a real measurement."""
         settings = {**sample_settings, "speedtest": {"db": "speedtest_db", "interval": 300}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Speedtest(source="speedtest")
 
@@ -90,7 +90,7 @@ class TestSpeedtest:
             mock_st = MagicMock()
             mock_st.results.dict.return_value = st_payload
 
-            with patch("toinflux.speedtest.speedtest.Speedtest", return_value=mock_st):
+            with patch("johomu.speedtest.speedtest.Speedtest", return_value=mock_st):
                 result = handler.get_data()
                 assert result == st_payload
 
@@ -100,7 +100,7 @@ class TestSpeedtest:
             **sample_settings,
             "speedtest": {"db": "speedtest_db", "interval": 300, "fields": ["foo", "bar"]},
         }
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Speedtest(source="speedtest")
 
@@ -108,7 +108,7 @@ class TestSpeedtest:
             mock_st = MagicMock()
             mock_st.results.dict.return_value = st_payload
 
-            with patch("toinflux.speedtest.speedtest.Speedtest", return_value=mock_st):
+            with patch("johomu.speedtest.speedtest.Speedtest", return_value=mock_st):
                 result = handler.get_data()
                 assert result == {}
                 assert handler.data == {}
@@ -122,13 +122,13 @@ class TestSpeedtestTriggerAndLock:
             **sample_settings,
             "speedtest": {"db": "speedtest_db", "interval": 300, "mcp_read_write": mcp_read_write},
         }
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             return Speedtest(source="speedtest")
 
     def _mock_run(self, payload):
         mock_st = MagicMock()
         mock_st.results.dict.return_value = payload
-        return patch("toinflux.speedtest.speedtest.Speedtest", return_value=mock_st)
+        return patch("johomu.speedtest.speedtest.Speedtest", return_value=mock_st)
 
     def test_get_data_rejects_when_a_run_is_in_progress(self, sample_settings):
         # A second run while one holds the lock must not start (it would saturate
@@ -152,7 +152,7 @@ class TestSpeedtestTriggerAndLock:
         import speedtest as st_mod
 
         handler = self._handler(sample_settings)
-        with patch("toinflux.speedtest.speedtest.Speedtest", side_effect=st_mod.SpeedtestException("boom")):
+        with patch("johomu.speedtest.speedtest.Speedtest", side_effect=st_mod.SpeedtestException("boom")):
             with pytest.raises(SourceConnectionError):
                 handler.get_data()
         assert Speedtest._run_lock.acquire(blocking=False)  # released despite the failure
@@ -194,7 +194,7 @@ class TestTriggerRunHostGuard:
     @staticmethod
     def _handler():
         settings = {"influx": {"url": "http://x"}, "speedtest": {"db": "s", "interval": 60}}
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Speedtest("speedtest")
         handler.session = MagicMock()
         return handler
@@ -202,7 +202,7 @@ class TestTriggerRunHostGuard:
     def test_result_names_the_host_that_ran_it(self):
         handler = self._handler()
         with (
-            patch("toinflux.speedtest.gethostname", return_value="pi4.lan"),
+            patch("johomu.speedtest.gethostname", return_value="pi4.lan"),
             patch.object(Speedtest, "get_data", return_value={"ping": 12.5}),
             patch.object(Speedtest, "send_data"),
         ):
@@ -213,7 +213,7 @@ class TestTriggerRunHostGuard:
     def test_naming_this_host_is_accepted(self):
         handler = self._handler()
         with (
-            patch("toinflux.speedtest.gethostname", return_value="pi4.lan"),
+            patch("johomu.speedtest.gethostname", return_value="pi4.lan"),
             patch.object(Speedtest, "get_data", return_value={"ping": 1.0}),
             patch.object(Speedtest, "send_data"),
         ):
@@ -224,7 +224,7 @@ class TestTriggerRunHostGuard:
         number would look entirely plausible and be the answer to a different question."""
         handler = self._handler()
         with (
-            patch("toinflux.speedtest.gethostname", return_value="pi4.lan"),
+            patch("johomu.speedtest.gethostname", return_value="pi4.lan"),
             patch.object(Speedtest, "get_data") as get_data,
         ):
             with pytest.raises(ToolParamError, match="can only measure its own"):
@@ -233,7 +233,7 @@ class TestTriggerRunHostGuard:
 
     def test_refusal_says_where_to_look_instead(self):
         handler = self._handler()
-        with patch("toinflux.speedtest.gethostname", return_value="pi4.lan"):
+        with patch("johomu.speedtest.gethostname", return_value="pi4.lan"):
             with pytest.raises(ToolParamError) as excinfo:
                 handler.mcp_trigger_run(host="nas")
         assert "recorded history" in str(excinfo.value)
@@ -260,7 +260,7 @@ class TestHostTagEscaping:
             "influx": {"url": "http://influx.example.com:8086", "user": "u", "password": "p"},
             "speedtest": {"db": "sdb", "interval": 3600},
         }
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Speedtest("speedtest")
         handler.session = MagicMock()
         return handler
@@ -300,8 +300,8 @@ class TestHostTagEscaping:
         of every existing install."""
         handler = self._handler(sample_settings)
         with (
-            patch("toinflux.speedtest.speedtest.Speedtest", self._fake_speedtest()),
-            patch("toinflux.speedtest.gethostname", return_value=hostname),
+            patch("johomu.speedtest.speedtest.Speedtest", self._fake_speedtest()),
+            patch("johomu.speedtest.gethostname", return_value=hostname),
         ):
             handler.get_data()
         assert handler.influx_header == expected
@@ -312,21 +312,21 @@ class TestHostTagEscaping:
         handler = self._handler(sample_settings)
         forged = "evil\nspeedtest,host=forged ping=0.1"
         with (
-            patch("toinflux.speedtest.speedtest.Speedtest", self._fake_speedtest()),
-            patch("toinflux.speedtest.gethostname", return_value=forged),
+            patch("johomu.speedtest.speedtest.Speedtest", self._fake_speedtest()),
+            patch("johomu.speedtest.gethostname", return_value=forged),
         ):
             with pytest.raises(InfluxWriteError, match="cannot contain a newline"):
                 handler.get_data()
 
     def test_the_data_and_heartbeat_paths_agree(self, sample_settings):
         """The bug was one value treated two ways. Assert they cannot diverge again."""
-        from toinflux.influx import escape_key_or_tag_value
+        from johomu.influx import escape_key_or_tag_value
 
         handler = self._handler(sample_settings)
         hostname = "host with spaces"
         with (
-            patch("toinflux.speedtest.speedtest.Speedtest", self._fake_speedtest()),
-            patch("toinflux.speedtest.gethostname", return_value=hostname),
+            patch("johomu.speedtest.speedtest.Speedtest", self._fake_speedtest()),
+            patch("johomu.speedtest.gethostname", return_value=hostname),
         ):
             handler.get_data()
             heartbeat_value = handler.heartbeat_tags()["host"]

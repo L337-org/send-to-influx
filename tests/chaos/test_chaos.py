@@ -26,8 +26,8 @@ from tests.harness import census, invariants
 from tests.harness.bridge import plug
 from tests.harness.chaos import SEEDS_THAT_FAILED, ChaosDriver
 from tests.harness.installation import conservatory
-from toinflux.general import enabled_sources
-from toinflux.supervision import Supervisor
+from johomu.general import enabled_sources
+from johomu.supervision import Supervisor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -99,7 +99,8 @@ def _supervisor(installation, names):
         """
         return [
             sys.executable,
-            os.path.join(ROOT, "sendtoinflux.py"),
+            "-m",
+            "johomu",
             "--control",
             name,
             "--settings",

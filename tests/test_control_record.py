@@ -15,7 +15,7 @@ import logging
 import pytest
 import requests
 
-from toinflux.control_record import (
+from johomu.control_record import (
     ACTIVE,
     FAIL_SAFE,
     RECORD_SOURCE,
@@ -24,10 +24,10 @@ from toinflux.control_record import (
     record_destination,
     record_settings_errors,
 )
-from toinflux.controller import StepTerms
-from toinflux.exceptions import ConfigError
-from toinflux.staging import DeviceWindow
-from toinflux.general import _validate_controls_block, known_sources, source_class
+from johomu.controller import StepTerms
+from johomu.exceptions import ConfigError
+from johomu.staging import DeviceWindow
+from johomu.general import _validate_controls_block, known_sources, source_class
 
 V1 = {"url": "http://influx", "user": "u", "password": "p"}
 V2 = {"url": "http://influx", "token": "t", "org": "o"}
@@ -178,7 +178,7 @@ class TestAFailedWrite:
     def test_it_does_not_raise_and_the_point_waits(self, record, influx, monkeypatch):
         """An unreachable InfluxDB is the writer's: the cycle that recorded the point carries
         on, and the point is sent once InfluxDB is back."""
-        from toinflux import writer
+        from johomu import writer
 
         current = writer.current()
         assert current is not None
@@ -211,7 +211,7 @@ class TestThePlanSource:
     """The read-only source the MCP tools read the plans through."""
 
     def test_it_reads_the_plan_measurement_by_control(self):
-        from toinflux.control_record import PLAN_MEASUREMENT, PlanRecord, RECORD_TAG
+        from johomu.control_record import PLAN_MEASUREMENT, PlanRecord, RECORD_TAG
 
         assert (PlanRecord.MCP_MEASUREMENT, PlanRecord.MCP_INSTANCE_TAG) == (PLAN_MEASUREMENT, RECORD_TAG)
         assert PlanRecord.MCP_FORECAST is True and PlanRecord.MCP_LIVE_STATE is False
@@ -221,8 +221,8 @@ class TestThePlanSource:
         """Return the plan source's metadata where InfluxDB holds these field keys, or fails."""
         from types import SimpleNamespace
 
-        from toinflux import mcp_read
-        from toinflux.control_record import PlanRecord
+        from johomu import mcp_read
+        from johomu.control_record import PlanRecord
 
         def query(session, influx_settings, db, text):
             if failure is not None:
@@ -239,7 +239,7 @@ class TestThePlanSource:
     def test_each_input_field_is_described_by_its_own_key(self, monkeypatch):
         """Resolved as the read tools resolve a field: an exact key first, then the longest
         `_` suffix. An input named `price` must not read as the step's price."""
-        from toinflux.mcp_read import metadata_for
+        from johomu.mcp_read import metadata_for
 
         keys = ["reading", "price", "input_outside", "from_outside", "input_price", "from_price"]
         described = self._described(monkeypatch, keys)
@@ -254,7 +254,7 @@ class TestThePlanSource:
         assert described["from_x"]["kind"] == "state" and "'x'" in described["from_x"]["description"]
 
     def test_a_failed_read_leaves_the_fixed_fields_and_raises_nothing(self, monkeypatch):
-        from toinflux.control_record import PlanRecord
+        from johomu.control_record import PlanRecord
 
         described = self._described(monkeypatch, failure=OSError("connection refused"))
         assert described == PlanRecord.MCP_FIELD_METADATA
@@ -262,8 +262,8 @@ class TestThePlanSource:
     def test_the_price_without_a_cost_is_described_as_the_planner_sets_it(self):
         """The description states the value rather than importing the planner for one number,
         so this is what keeps the two in step."""
-        from toinflux.control_record import PlanRecord
-        from toinflux.lookahead import NO_COST_PRICE
+        from johomu.control_record import PlanRecord
+        from johomu.lookahead import NO_COST_PRICE
 
         assert f"{NO_COST_PRICE:g} where the plan has no cost" in PlanRecord.MCP_FIELD_METADATA["price"]["description"]
 
@@ -289,9 +289,9 @@ def _plan_fields(influx):
 class TestThePlanAsWritten:
     @staticmethod
     def _outlook(names):
-        from toinflux.lookahead import Outlook
-        from toinflux.plant_model import PlantModel
-        from toinflux.planner import Option, Step, make_plan
+        from johomu.lookahead import Outlook
+        from johomu.plant_model import PlantModel
+        from johomu.planner import Option, Step, make_plan
 
         model = PlantModel(constant=0.0, self_rate=-1.0, devices={"heater": 10.0}, inputs={})
         options = (Option(0, {"heater": 0.0}, 0.0), Option(1, {"heater": 1.0}, 2.0))
@@ -309,7 +309,7 @@ class TestThePlanAsWritten:
         assert readings == pytest.approx([planned.reading for planned in outlook.plan.steps[:-1]])
 
     def test_a_step_that_holds_is_not_acting_and_shows_the_rung_left_in_place(self, record, influx):
-        from toinflux.planner import Step
+        from johomu.planner import Step
 
         outlook = self._outlook([])
         held = outlook.plan.steps[2]
@@ -322,7 +322,7 @@ class TestThePlanAsWritten:
         assert float(last["rung"]) == float(held.option.rung)
 
     def test_a_mix_is_written_as_its_fractional_rung(self, record, influx):
-        from toinflux.planner import Option
+        from johomu.planner import Option
 
         outlook = self._outlook([])
         steps = list(outlook.plan.steps)
@@ -336,7 +336,7 @@ class TestThePlanAsWritten:
     def test_a_cost_on_the_reading_is_recorded_at_the_reading_the_step_starts_from(self, record, influx):
         """Such a step's `price` is a placeholder and its `pricing` the real cost, so recording
         `price` would write 0 for every step."""
-        from toinflux.planner import Step
+        from johomu.planner import Step
 
         outlook = self._outlook([])
         steps = tuple(
@@ -352,7 +352,7 @@ class TestThePlanAsWritten:
     def test_each_point_carries_the_limits_its_reading_was_held_to(self, record, influx):
         """A step's limits bind on its end reading, which is the next point's reading, so each point
         carries the limits of the step before it: reading and limit for the same moment."""
-        from toinflux.planner import Step
+        from johomu.planner import Step
 
         outlook = self._outlook([])
         steps = tuple(
@@ -366,7 +366,7 @@ class TestThePlanAsWritten:
     def test_the_limits_are_written_as_the_rules_gave_them_not_as_backed_off(self, record, influx):
         """A floor of 5 planned to with a back-off of 0.4 is still recorded as 5: a panel set
         against the reading shows the limit the user wrote, and `backoff` is on the control point."""
-        from toinflux.planner import Step
+        from johomu.planner import Step
 
         outlook = self._outlook([])
         steps = tuple(

@@ -25,10 +25,10 @@ import yaml
 from tests.harness import census, faults, invariants
 from tests.harness.bridge import plug
 from tests.harness.installation import conservatory
-from toinflux.exceptions import ConfigError
-from toinflux.general import enabled_sources
-from toinflux.transitions import transition_path
-from toinflux.supervision import (
+from johomu.exceptions import ConfigError
+from johomu.general import enabled_sources
+from johomu.transitions import transition_path
+from johomu.supervision import (
     KILL_GRACE_SECONDS,
     SAFE_STATE_GRACE_SECONDS,
     Supervisor,
@@ -138,7 +138,8 @@ def supervisor(state_directory):
         """
         return [
             sys.executable,
-            os.path.join(ROOT, "sendtoinflux.py"),
+            "-m",
+            "johomu",
             "--control",
             name,
             "--settings",
@@ -305,7 +306,7 @@ class TestWhenOneDies:
         # Kept here because `stop_all` releases the child, which clears its process.
         process = supervisor.children["conservatory"].process
         bridge.lights[bridge.id_of("far")]["state"]["on"] = True
-        monkeypatch.setattr("toinflux.supervision.KILL_GRACE_SECONDS", 0.5)
+        monkeypatch.setattr("johomu.supervision.KILL_GRACE_SECONDS", 0.5)
         with faults.stopped(process):
             supervisor.stop_all()
         assert process.returncode == -signal.SIGKILL, "it was not killed, so this proves nothing"
@@ -657,7 +658,7 @@ class TestNothingOneControlDoesUnsupervisesTheRest:
             """
             raise AttributeError("'Speedtest' object has no attribute 'mcp_set_device_state'")
 
-        monkeypatch.setattr("toinflux.supervision.command_devices", explode)
+        monkeypatch.setattr("johomu.supervision.command_devices", explode)
         with caplog.at_level(logging.ERROR):
             supervisor.children["conservatory"].process.kill()
             _wait_for(supervisor, "died", "conservatory")
@@ -768,7 +769,7 @@ class TestTheBackoffItself:
     def test_it_grows_and_never_collapses(self):
         """Measured against the real backoff rather than the fast one the scenarios inject,
         because the property being claimed is about the real one."""
-        from toinflux.supervision import _default_backoff
+        from johomu.supervision import _default_backoff
 
         starts, moment = [], 0.0
         for failures in range(1, 6):
@@ -913,8 +914,8 @@ class TestTheRestartDecisionItself:
             handed_out.append(pair)
             return pair
 
-        monkeypatch.setattr("toinflux.supervision.os.pipe", watched_pipe)
-        monkeypatch.setattr("toinflux.supervision.spawn", _refuse_to_spawn)
+        monkeypatch.setattr("johomu.supervision.os.pipe", watched_pipe)
+        monkeypatch.setattr("johomu.supervision.spawn", _refuse_to_spawn)
         with pytest.raises(ConfigError):
             supervisor.start("conservatory")
         assert handed_out, "the test did not observe a pipe being made"
@@ -936,7 +937,7 @@ class TestTheRestartDecisionItself:
             """
             raise OSError(24, "Too many open files")
 
-        monkeypatch.setattr("toinflux.supervision.os.pipe", refuse)
+        monkeypatch.setattr("johomu.supervision.os.pipe", refuse)
         with pytest.raises(ConfigError, match="heartbeat pipe"):
             supervisor.start("conservatory")
 
@@ -1053,9 +1054,9 @@ class TestFindingTheConsoleScript:
         interpreter = tmp_path / "bin" / "python3"
         interpreter.parent.mkdir(parents=True)
         interpreter.touch()
-        script = tmp_path / "bin" / "send-to-influx"
+        script = tmp_path / "bin" / "johomu"
         script.touch()
-        monkeypatch.setattr("toinflux.supervision.sys.executable", str(interpreter))
+        monkeypatch.setattr("johomu.supervision.sys.executable", str(interpreter))
         _two_controls(state_directory)
         supervisor = Supervisor(
             ["conservatory"], settings_file=state_directory.settings_file, enabled=_enabled(state_directory)
@@ -1068,12 +1069,12 @@ class TestFindingTheConsoleScript:
         interpreter = tmp_path / "elsewhere" / "python3"
         interpreter.parent.mkdir(parents=True)
         interpreter.touch()
-        monkeypatch.setattr("toinflux.supervision.sys.executable", str(interpreter))
+        monkeypatch.setattr("johomu.supervision.sys.executable", str(interpreter))
         _two_controls(state_directory)
         supervisor = Supervisor(
             ["conservatory"], settings_file=state_directory.settings_file, enabled=_enabled(state_directory)
         )
-        assert supervisor._default_argv("conservatory")[0] == "send-to-influx"
+        assert supervisor._default_argv("conservatory")[0] == "johomu"
 
 
 class TestStoppingTwice:
@@ -1251,7 +1252,8 @@ class TestAnInstallationWithNoControlsYet:
             """
             return [
                 sys.executable,
-                os.path.join(ROOT, "sendtoinflux.py"),
+                "-m",
+                "johomu",
                 "--control",
                 name,
                 "--settings",

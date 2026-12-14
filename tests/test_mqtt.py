@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.mqtt (MqttDataHandler, the shared MQTT transport)."""
+"""Unit tests for johomu.mqtt (MqttDataHandler, the shared MQTT transport)."""
 
 import logging
 import queue
@@ -9,8 +9,8 @@ import pytest
 
 from paho.mqtt import client as mqtt_client
 from paho.mqtt.enums import CallbackAPIVersion
-from toinflux.mqtt import MqttDataHandler
-from toinflux.exceptions import ConfigError, SourceConnectionError
+from johomu.mqtt import MqttDataHandler
+from johomu.exceptions import ConfigError, SourceConnectionError
 
 # Short collection window so the fixed-window loop doesn't slow the test run down.
 WINDOW = 0.05
@@ -23,7 +23,7 @@ def _mqtt_settings(base, **overrides):
     settings["mqtt"] = {
         "broker_host": "mqtt.example.com",
         "broker_port": 1883,
-        "username": "sendtoinflux",
+        "username": "johomu.cli",
         "password": "test_password",
         **overrides,
     }
@@ -35,7 +35,7 @@ def _handler(settings):
     """Instantiate MqttDataHandler directly - it's an intermediate parent, never
     registered in get_class(), so tests construct it with any source block present in
     the settings."""
-    with patch("toinflux.influx.load_settings") as mock_load_settings:
+    with patch("johomu.influx.load_settings") as mock_load_settings:
         mock_load_settings.return_value = settings
         return MqttDataHandler(source="mqttsource")
 
@@ -76,7 +76,7 @@ class TestMqttDataHandler:
     def test_collect_returns_messages_received_during_window(self, sample_settings):
         """Messages delivered while the window is open come back as (topic, str) pairs."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_callbacks(mock_client, [("nuki/2BB28570/state", b"1"), ("nuki/2BB28570/batteryCritical", b"false")])
             result = handler.collect_mqtt_messages("nuki/+/+", WINDOW)
@@ -87,7 +87,7 @@ class TestMqttDataHandler:
     def test_uses_v2_callback_api(self, sample_settings):
         """The client is constructed against paho's v2 callback API, not the removed v1 default."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             _drive_callbacks(mock_client_cls.return_value, [])
             handler.collect_mqtt_messages("nuki/+/+", WINDOW)
             assert mock_client_cls.call_args.kwargs["callback_api_version"] is CallbackAPIVersion.VERSION2
@@ -95,7 +95,7 @@ class TestMqttDataHandler:
     def test_connect_failure_raises_source_connection_error(self, sample_settings):
         """A network-level connect failure (OSError family) maps to SourceConnectionError."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             mock_client.connect.side_effect = ConnectionRefusedError("connection refused")
             with pytest.raises(SourceConnectionError):
@@ -106,7 +106,7 @@ class TestMqttDataHandler:
         """Bad credentials arrive asynchronously as a failed CONNACK, not an exception -
         the transport must still surface them as SourceConnectionError."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_callbacks(mock_client, [], connack_failure=True)
             with pytest.raises(SourceConnectionError, match="rejected the connection"):
@@ -118,7 +118,7 @@ class TestMqttDataHandler:
         """A failed subscribe would otherwise leave the client looping out the window
         and returning an empty list - a transport failure disguised as "no data"."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_callbacks(mock_client, [], subscribe_result=1)
             with pytest.raises(SourceConnectionError, match="could not subscribe"):
@@ -129,18 +129,18 @@ class TestMqttDataHandler:
         """A successful connection with nothing published is no data, not an error -
         the caller decides what an empty result means for its source."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             _drive_callbacks(mock_client_cls.return_value, [])
             assert handler.collect_mqtt_messages("nuki/+/+", WINDOW) == []
 
     def test_credentials_passed_to_client_when_configured(self, sample_settings):
         """mqtt.username/password are applied via username_pw_set before connecting."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_callbacks(mock_client, [])
             handler.collect_mqtt_messages("nuki/+/+", WINDOW)
-            mock_client.username_pw_set.assert_called_once_with("sendtoinflux", "test_password")
+            mock_client.username_pw_set.assert_called_once_with("johomu.cli", "test_password")
 
     def test_anonymous_when_no_username_configured(self, sample_settings):
         """Without mqtt.username the connection is anonymous - username_pw_set untouched."""
@@ -148,7 +148,7 @@ class TestMqttDataHandler:
         settings["mqtt"]["username"] = ""  # the shipped example's anonymous shape
         settings["mqtt"]["password"] = ""
         handler = _handler(settings)
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_callbacks(mock_client, [])
             handler.collect_mqtt_messages("nuki/+/+", WINDOW)
@@ -159,7 +159,7 @@ class TestMqttDataHandler:
         settings = _mqtt_settings(sample_settings)
         del settings["mqtt"]["broker_port"]
         handler = _handler(settings)
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_callbacks(mock_client, [])
             handler.collect_mqtt_messages("nuki/+/+", WINDOW)
@@ -170,7 +170,7 @@ class TestMqttDataHandler:
         network, hung broker) must raise, not return an empty list that masquerades as
         a healthy broker with nothing retained."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             mock_client.loop.return_value = 0  # network loop runs, but no CONNACK ever arrives
             with pytest.raises(SourceConnectionError, match="handshake"):
@@ -182,7 +182,7 @@ class TestMqttDataHandler:
         busy-spin through the rest of the window) and returns what already arrived -
         retained state that was delivered is still valid last-known data."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             mock_client.subscribe.return_value = (0, 1)
             state = {"calls": 0}
@@ -209,7 +209,7 @@ class TestMqttDataHandler:
         and retry with backoff forever, instead of failing fast on what is a
         permanent configuration mistake."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client"):
+        with patch("johomu.mqtt.mqtt_client.Client"):
             for bad in ("3", None, True, 0, -1):
                 with pytest.raises(ConfigError, match="positive number of seconds"):
                     handler.collect_mqtt_messages("nuki/+/+", bad)
@@ -220,7 +220,7 @@ class TestMqttDataHandler:
         settings = _mqtt_settings(sample_settings)
         del settings["mqtt"]
         handler = _handler(settings)
-        with patch("toinflux.mqtt.mqtt_client.Client"):
+        with patch("johomu.mqtt.mqtt_client.Client"):
             with pytest.raises(ConfigError, match="mqtt"):
                 handler.collect_mqtt_messages("nuki/+/+", WINDOW)
 
@@ -232,7 +232,7 @@ class TestMqttDataHandler:
         settings = _mqtt_settings(sample_settings)
         settings["mqtt"] = "just-a-hostname-string"
         handler = _handler(settings)
-        with patch("toinflux.mqtt.mqtt_client.Client"):
+        with patch("johomu.mqtt.mqtt_client.Client"):
             with pytest.raises(ConfigError, match="mqtt must be a mapping"):
                 handler.collect_mqtt_messages("nuki/+/+", WINDOW)
 
@@ -241,7 +241,7 @@ class TestMqttDataHandler:
         a TypeError from deep inside the client."""
         settings = _mqtt_settings(sample_settings, broker_port="1883")
         handler = _handler(settings)
-        with patch("toinflux.mqtt.mqtt_client.Client"):
+        with patch("johomu.mqtt.mqtt_client.Client"):
             with pytest.raises(ConfigError, match="broker_port"):
                 handler.collect_mqtt_messages("nuki/+/+", WINDOW)
 
@@ -250,7 +250,7 @@ class TestMqttDataHandler:
         settings = _mqtt_settings(sample_settings)
         del settings["mqtt"]["broker_host"]
         handler = _handler(settings)
-        with patch("toinflux.mqtt.mqtt_client.Client"):
+        with patch("johomu.mqtt.mqtt_client.Client"):
             with pytest.raises(ConfigError, match="broker_host"):
                 handler.collect_mqtt_messages("nuki/+/+", WINDOW)
 
@@ -258,7 +258,7 @@ class TestMqttDataHandler:
         """A payload that isn't valid UTF-8 is decoded with replacement characters
         rather than raising - one odd message must not kill the whole collection."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             _drive_callbacks(mock_client_cls.return_value, [("nuki/2BB28570/name", b"\xff\xfe")])
             result = handler.collect_mqtt_messages("nuki/+/+", WINDOW)
             assert result[0][0] == "nuki/2BB28570/name"
@@ -301,7 +301,7 @@ class TestStreamMqttMessages:
         on_message callback with its payload UTF-8 decoded - the interrupt path."""
         handler = _handler(_mqtt_settings(sample_settings))
         received = []
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_stream(mock_client, [("nuki/A/doorsensorState", b"3"), ("nuki/A/state", b"1")])
             handler.stream_mqtt_messages(
@@ -322,7 +322,7 @@ class TestStreamMqttMessages:
         client callback delivers nothing to the caller until the drain loop runs."""
         handler = _handler(_mqtt_settings(sample_settings))
         received = []
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             mock_client.subscribe.return_value = (0, 1)
 
@@ -347,7 +347,7 @@ class TestStreamMqttMessages:
         reconnect, and re-subscribing is what makes a dropped connection self-heal (and,
         for retained topics, redeliver current state)."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_stream(mock_client, [], connects=3)
             handler.stream_mqtt_messages(
@@ -389,7 +389,7 @@ class TestStreamMqttMessages:
         """on_disconnect logs an unexpected mid-stream drop, but stays silent during our own
         shutdown disconnect (state['stopping'] set), so a clean stop isn't logged as a fault."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client"):
+        with patch("johomu.mqtt.mqtt_client.Client"):
             client, state = handler._build_stream_client(
                 handler.settings["mqtt"], "broker.example", 1883, "nuki/+/+", queue.Queue()
             )
@@ -405,7 +405,7 @@ class TestStreamMqttMessages:
     def test_enables_automatic_reconnect(self, sample_settings):
         """Automatic reconnect backoff is configured so a mid-stream drop self-heals."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_stream(mock_client, [])
             handler.stream_mqtt_messages(
@@ -421,7 +421,7 @@ class TestStreamMqttMessages:
         """A network-level connect failure maps to SourceConnectionError before the
         background loop is ever started."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             mock_client.connect.side_effect = ConnectionRefusedError("connection refused")
             with pytest.raises(SourceConnectionError):
@@ -439,7 +439,7 @@ class TestStreamMqttMessages:
         SourceConnectionError, so the worker retries it with backoff, and the background
         loop is torn down cleanly."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_stream(mock_client, [], connack_failure=True)
             with pytest.raises(SourceConnectionError, match="rejected the connection"):
@@ -457,7 +457,7 @@ class TestStreamMqttMessages:
     def test_subscribe_failure_raises_source_connection_error(self, sample_settings):
         """A failed subscribe at startup raises rather than silently streaming nothing."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             _drive_stream(mock_client_cls.return_value, [], subscribe_result=1)
             with pytest.raises(SourceConnectionError, match="could not subscribe"):
                 handler.stream_mqtt_messages(
@@ -473,8 +473,8 @@ class TestStreamMqttMessages:
         timeout, rather than blocking startup forever."""
         handler = _handler(_mqtt_settings(sample_settings))
         with (
-            patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls,
-            patch("toinflux.mqtt.STREAM_CONNECT_TIMEOUT", 0.05),
+            patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls,
+            patch("johomu.mqtt.STREAM_CONNECT_TIMEOUT", 0.05),
         ):
             mock_client = mock_client_cls.return_value
             mock_client.loop_start.side_effect = lambda: None  # loop runs, no CONNACK ever
@@ -493,7 +493,7 @@ class TestStreamMqttMessages:
         """If loop_start() fails (e.g. thread creation under resource pressure) the socket
         connect() opened is still disconnected rather than leaked, and the error propagates."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             mock_client.loop_start.side_effect = RuntimeError("can't start new thread")
             with pytest.raises(RuntimeError, match="can't start new thread"):
@@ -512,7 +512,7 @@ class TestStreamMqttMessages:
         network thread) before stopping the loop."""
         handler = _handler(_mqtt_settings(sample_settings))
         order = []
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             mock_client = mock_client_cls.return_value
             _drive_stream(mock_client, [])
             mock_client.disconnect.side_effect = lambda: order.append("disconnect")
@@ -530,7 +530,7 @@ class TestStreamMqttMessages:
         """A non-positive/non-numeric snapshot interval is a fatal config-shape problem,
         not a retryable failure."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client"):
+        with patch("johomu.mqtt.mqtt_client.Client"):
             for bad in ("300", None, True, 0, -1):
                 with pytest.raises(ConfigError, match="positive number of seconds"):
                     handler.stream_mqtt_messages(
@@ -546,7 +546,7 @@ class TestStreamMqttMessages:
         settings = _mqtt_settings(sample_settings)
         del settings["mqtt"]
         handler = _handler(settings)
-        with patch("toinflux.mqtt.mqtt_client.Client"):
+        with patch("johomu.mqtt.mqtt_client.Client"):
             with pytest.raises(ConfigError, match="mqtt"):
                 handler.stream_mqtt_messages(
                     "nuki/+/+",
@@ -559,7 +559,7 @@ class TestStreamMqttMessages:
     def test_uses_v2_callback_api(self, sample_settings):
         """The streaming client is constructed against paho's v2 callback API."""
         handler = _handler(_mqtt_settings(sample_settings))
-        with patch("toinflux.mqtt.mqtt_client.Client") as mock_client_cls:
+        with patch("johomu.mqtt.mqtt_client.Client") as mock_client_cls:
             _drive_stream(mock_client_cls.return_value, [])
             handler.stream_mqtt_messages(
                 "nuki/+/+",

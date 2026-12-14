@@ -25,16 +25,16 @@ background.
 
 | Before changing | Read |
 |---|---|
-| `toinflux/mcp*.py`, `toinflux/mcpserver.py` | [architecture/mcp-server.md](architecture/mcp-server.md) |
-| any collector under `toinflux/` (not the MCP modules) | [architecture/collectors.md](architecture/collectors.md) |
-| writing to InfluxDB: `toinflux/writer.py`, or `DataHandler.send_data()` | [architecture/collectors.md](architecture/collectors.md), "Writing to InfluxDB" |
-| reading from InfluxDB, or any query construction | `toinflux/influx.py`'s read half, and [architecture/collectors.md](architecture/collectors.md) |
-| `sendtoinflux.py`, `toinflux/general.py`, `toinflux/process.py`, `toinflux/controls.py`, `toinflux/rules.py`, `toinflux/logs.py` | [architecture/runtime.md](architecture/runtime.md) |
-| the control loop: `toinflux/supervision.py`, `control_process.py`, `controller.py`, `gating.py`, `schedule.py`, `staging.py`, `transitions.py`, `inputs.py`, `control_record.py`, `plant_model.py`, `planner.py`, `lookahead.py`, `lookup.py` | [CONTROLS.md](CONTROLS.md) for the document format, [architecture/runtime.md](architecture/runtime.md) for how it runs |
-| running an external command from anywhere | `toinflux.process.run_command`, and [architecture/runtime.md](architecture/runtime.md) |
-| `packaging/`, `toinflux/credentials.py`, `toinflux/credential_cli.py`, or adding a settings section | [architecture/packaging.md](architecture/packaging.md) |
+| `johomu/mcp*.py`, `johomu/mcpserver.py` | [architecture/mcp-server.md](architecture/mcp-server.md) |
+| any collector under `johomu/` (not the MCP modules) | [architecture/collectors.md](architecture/collectors.md) |
+| writing to InfluxDB: `johomu/writer.py`, or `DataHandler.send_data()` | [architecture/collectors.md](architecture/collectors.md), "Writing to InfluxDB" |
+| reading from InfluxDB, or any query construction | `johomu/influx.py`'s read half, and [architecture/collectors.md](architecture/collectors.md) |
+| `johomu/cli.py`, `johomu/general.py`, `johomu/process.py`, `johomu/controls.py`, `johomu/rules.py`, `johomu/logs.py` | [architecture/runtime.md](architecture/runtime.md) |
+| the control loop: `johomu/supervision.py`, `control_process.py`, `controller.py`, `gating.py`, `schedule.py`, `staging.py`, `transitions.py`, `inputs.py`, `control_record.py`, `plant_model.py`, `planner.py`, `lookahead.py`, `lookup.py` | [CONTROLS.md](CONTROLS.md) for the document format, [architecture/runtime.md](architecture/runtime.md) for how it runs |
+| running an external command from anywhere | `johomu.process.run_command`, and [architecture/runtime.md](architecture/runtime.md) |
+| `packaging/`, `johomu/credentials.py`, `johomu/credential_cli.py`, or adding a settings section | [architecture/packaging.md](architecture/packaging.md) |
 | adding a data source | the checklist in [CONTRIBUTING.md](CONTRIBUTING.md) |
-| adding a module under `toinflux/` | the checklist in [CONTRIBUTING.md](CONTRIBUTING.md) |
+| adding a module under `johomu/` | the checklist in [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## Commands
 
@@ -53,7 +53,7 @@ uv lock                              # after changing a dependency or the versio
 # Lint / format / type-check
 .venv/bin/ruff check .
 .venv/bin/ruff format .              # auto-format; CI runs `ruff format --check .`
-.venv/bin/pydoclint toinflux sendtoinflux.py scripts packaging
+.venv/bin/pydoclint johomu scripts packaging
 .venv/bin/pyright                    # type-check, as [tool.pyright] configures it
 ```
 
@@ -70,18 +70,18 @@ Both InfluxDB v1 (user/password) and v2 (token/org/bucket) are supported.
 ### Class hierarchy
 
 ```
-DataHandler      (toinflux/influx.py)          - base; owns send_data() -> the process's writer
-├── CarbonIntensity(toinflux/carbonintensity.py)
-├── Hue            (toinflux/philipshue.py)
-├── OpenMeteo      (toinflux/openmeteo.py)
-├── Octopus        (toinflux/octopus.py)
-├── Speedtest      (toinflux/speedtest.py)
-├── MqttDataHandler(toinflux/mqtt.py)        - intermediate parent for MQTT transport
-│   └── Nuki       (toinflux/nuki.py)
-└── MyEnergi       (toinflux/myenergi.py)     - intermediate parent for MyEnergi API auth
-    ├── Zappi      (toinflux/myenergi.py)
-    ├── Eddi       (toinflux/myenergi.py)
-    └── Harvi      (toinflux/myenergi.py)
+DataHandler      (johomu/influx.py)        - base; owns send_data() -> the process's writer
+├── CarbonIntensity(johomu/carbonintensity.py)
+├── Hue            (johomu/philipshue.py)
+├── OpenMeteo      (johomu/openmeteo.py)
+├── Octopus        (johomu/octopus.py)
+├── Speedtest      (johomu/speedtest.py)
+├── MqttDataHandler(johomu/mqtt.py)      - intermediate parent for MQTT transport
+│   └── Nuki       (johomu/nuki.py)
+└── MyEnergi       (johomu/myenergi.py)   - intermediate parent for MyEnergi API auth
+    ├── Zappi      (johomu/myenergi.py)
+    ├── Eddi       (johomu/myenergi.py)
+    └── Harvi      (johomu/myenergi.py)
 ```
 
 Each subclass implements `get_data()`, which populates `self.data` (dict) and `self.influx_header`
@@ -97,7 +97,7 @@ Break one of these and the failure is silent or data-destroying.
 - **A tag value is never normalised**, only escaped - rewriting one changes the series identity of an
   existing install.
 - **Nothing that collects or controls posts to InfluxDB itself.** `send_data()` hands the point to
-  the process's `InfluxWriter` (`toinflux/writer.py`), which spools it to disk, syncs, and returns;
+  the process's `InfluxWriter` (`johomu/writer.py`), which spools it to disk, syncs, and returns;
   the writer's own thread posts it. A write path that posts from the caller brings back the outage
   behaviour the writer removed: a collector backing off from its `interval`, a control's next cycle
   starting late. `send_data()` raises only for a point that cannot be written at all.
@@ -165,7 +165,7 @@ keeps these names honest, and each guard's docstring carries the reasoning.
   - a collection interpolated into an error goes through `general.render_values()`. Joining
   *prose fragments* we wrote is a different thing and is left alone; see the guard's docstring
 - `tests/test_repo_hygiene.py::test_only_the_process_helper_starts_a_process` - every external
-  command goes through `toinflux.process.run_command`
+  command goes through `johomu.process.run_command`
 - `tests/test_repo_hygiene.py::test_no_module_binds_a_top_level_name_twice` - a second definition
   silently replaces the first, and both read correctly in isolation, so review cannot see it
 - `tests/test_controls.py::TestControlNames::test_refuses_anything_that_could_choose_a_different_file`
@@ -206,9 +206,9 @@ disabled capability is not registered at all rather than registered-and-refusing
   `hue_devices` measurement and the hook reads it back. An override must be best-effort and never
   raise - metadata is an annotation, and a field with none is a smaller failure than a schema call
   that errors. Read [architecture/mcp-server.md](architecture/mcp-server.md) before changing it.
-- **Register every tool through `register_tool()`** (`toinflux/mcp_common.py`) and every resource
-  through `_register_resource()` (`toinflux/mcp_resources.py`), never `@server.tool()`/
-  `@server.resource()` directly. Both re-raise a `ToInfluxError` as the SDK's
+- **Register every tool through `register_tool()`** (`johomu/mcp_common.py`) and every resource
+  through `_register_resource()` (`johomu/mcp_resources.py`), never `@server.tool()`/
+  `@server.resource()` directly. Both re-raise a `JohomuError` as the SDK's
   `ToolError`/`ResourceError`; without that the SDK treats it as a crash and the caller is told only
   `Error executing tool <name>` or `Error reading resource <uri>`. `register_tool()` additionally
   dedents the docstring - 3.13+ strips indentation at compile time and 3.11-3.12 do not, so a direct
@@ -217,11 +217,11 @@ disabled capability is not registered at all rather than registered-and-refusing
   a resource that ever relies on its docstring instead needs the same `cleandoc` treatment.
 - **Never widen the catch to `Exception`** - a real bug must stay a crash, logged with its traceback
   and its text withheld. A bug the code catches itself, such as a value it relies on being None,
-  raises `InternalError` (`toinflux/exceptions.py`), which is deliberately not a `ToInfluxError`.
-  The translation catches `ToInfluxError` rather than a list of subclasses precisely so that
+  raises `InternalError` (`johomu/exceptions.py`), which is deliberately not a `JohomuError`.
+  The translation catches `JohomuError` rather than a list of subclasses precisely so that
   inheriting is enough: when it was a list, `ConfigError` was missing from it and every
   unconfigured-device failure reached the model saying nothing. Inheritance is swept for by
-  `tests/test_mcp_common.py::TestEveryDeliberateFailureIsTranslated::test_every_project_exception_is_a_toinflux_error`;
+  `tests/test_mcp_common.py::TestEveryDeliberateFailureIsTranslated::test_every_project_exception_is_a_johomu_error`;
   the widening is not, so that half is yours to check.
 - **A new tool or resource needs a test for what it says when it fails**, not only for what it
   returns when it works. `tests/test_mcp_surface.py` fails any registration that bypasses the
@@ -240,10 +240,10 @@ disabled capability is not registered at all rather than registered-and-refusing
   journal or the packaged rsyslog file. It keeps this project's own records only, never a
   library's, because urllib3 logs Hue's token in a request path at DEBUG. Every line it returns
   goes through `render_external()`.
-- **Grafana vocabulary stays in `toinflux/mcp_dashboards.py`.** `mcp_read` does not import it, so the
+- **Grafana vocabulary stays in `johomu/mcp_dashboards.py`.** `mcp_read` does not import it, so the
   leak is structurally impossible rather than merely avoided.
 - **The injection defence is split, and the split is the thing to get right.** Query construction
-  is in `toinflux/influx.py`: measurement and tags come from the static schema, a field must match
+  is in `johomu/influx.py`: measurement and tags come from the static schema, a field must match
   a live-discovered key, and every identifier is charset-validated and quoted. What a tool
   *accepts* stays here: `parse_time_bound` re-emits times as RFC3339, aggregations come from a
   fixed map, and `group_by` is `fullmatch`ed against a duration pattern. That last one is the
@@ -259,7 +259,7 @@ Full detail: [architecture/mcp-server.md](architecture/mcp-server.md).
 
 ### Entry point and settings
 
-`sendtoinflux.py` expands requested sources into `(source, instance)` work units via
+`johomu/cli.py` expands requested sources into `(source, instance)` work units via
 `expand_sources()` and runs one worker per unit - single-source mode on the main thread, otherwise one
 daemon thread each with a startup stagger. `SourceConnectionError` is retried with exponential backoff
 (5 s base, 300 s max); `ConfigError` is never retried.
@@ -271,7 +271,7 @@ daemon thread each with a startup stagger. `SourceConnectionError` is retried wi
 - **`--check-config` prints OK only if validation passes *and* something is actually requested.** "OK"
   must not mean "nothing will happen".
 - **Diagnostics go to stderr; stdout carries the program's data**, so `--dump | jq` stays reliable
-  when a dump partially fails. Guarded end to end by `tests/test_sendtoinflux.py::TestOutputStreams`:
+  when a dump partially fails. Guarded end to end by `tests/test_cli.py::TestOutputStreams`:
   `test_every_level_goes_to_stderr`, `test_check_config_verdict_on_stdout_failure_on_stderr` and
   `test_a_partially_failing_dump_leaves_stdout_parseable`.
 
@@ -307,7 +307,7 @@ move into `systemd-creds`.
 Full detail, including the debconf flow and the credential CLI:
 [architecture/packaging.md](architecture/packaging.md).
 
-### Exceptions (`toinflux/exceptions.py`)
+### Exceptions (`johomu/exceptions.py`)
 
 - `ConfigError`: fatal, non-retryable (missing/invalid settings, unknown source). Exits the process.
 - `SourceConnectionError`: transient problem talking to a source's API. Retried with backoff.
