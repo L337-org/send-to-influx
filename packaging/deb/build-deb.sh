@@ -80,7 +80,7 @@ trap cleanup EXIT
 # ship a file inside it, instead of warning "unable to delete old directory:
 # Directory not empty" on the first upgrade past that change.
 mkdir -p "$PKG_ROOT/DEBIAN" "$PKG_ROOT/opt/johomu" "$PKG_ROOT/usr/share/johomu" \
-    "$PKG_ROOT/etc/johomu" "$PKG_ROOT/lib/systemd/system" "$PKG_ROOT/usr/sbin"
+    "$PKG_ROOT/etc/johomu" "$PKG_ROOT/usr/lib/systemd/system" "$PKG_ROOT/usr/sbin"
 
 if ! command -v uv >/dev/null 2>&1; then
     echo "error: uv is required to build the package: the dependencies are installed from" >&2
@@ -401,8 +401,12 @@ chmod 755 "$PKG_ROOT/usr/share/johomu/migrate-nuki-device-tag.py"
 # and the instructions are most useful next to the thing they are instructions for.
 cp "$REPO_ROOT/UPGRADING.md" "$PKG_ROOT/usr/share/johomu/UPGRADING.md"
 
-# systemd unit (format-agnostic, stays at the top of packaging/) and .deb-specific maintainer scripts
-cp "$REPO_ROOT/packaging/johomu.service" "$PKG_ROOT/lib/systemd/system/johomu.service"
+# systemd unit (format-agnostic, stays at the top of packaging/) and .deb-specific maintainer scripts.
+# Under /usr/lib, not /lib: /lib is a link to it on every supported release, and from Debian 13 no
+# other package ships under /lib/systemd/system, so dpkg warned on removal that the directory,
+# owned by this package alone, was not empty.  Moving a file between the two names in a later
+# upgrade can lose it on a merged-/usr system, which is why this was settled before any release.
+cp "$REPO_ROOT/packaging/johomu.service" "$PKG_ROOT/usr/lib/systemd/system/johomu.service"
 cp "$REPO_ROOT/packaging/deb/preinst" "$PKG_ROOT/DEBIAN/preinst"
 cp "$REPO_ROOT/packaging/deb/postinst" "$PKG_ROOT/DEBIAN/postinst"
 # postinst creates the venv's python3.X -> python3 symlinks (see above), and needs
@@ -484,8 +488,13 @@ OLD_PKG_NAME="send-to-influx"
 OLD_ROOT="$BUILD_DIR/transitional"
 # /etc/send-to-influx ships empty, as the old release shipped it: dpkg then keeps owning the
 # directory, which still holds the old configuration, instead of warning that it cannot delete
-# it.  Removed on purge by postrm with everything in it.
-mkdir -p "$OLD_ROOT/DEBIAN" "$OLD_ROOT/etc/send-to-influx"
+# it.  Removed on purge by postrm with everything in it.  /lib/systemd/system ships empty for
+# the same reason: the old release shipped its unit there, and from Debian 13, where nothing
+# else does, dpkg warned during the hand-over that it could not delete it (it is /usr/lib's,
+# through the /lib link, and holds every unit).  The one warning left is when this package is
+# purged, as the old release's own purge always gave; it cannot be avoided while dpkg records
+# the directory under a name that is a link.
+mkdir -p "$OLD_ROOT/DEBIAN" "$OLD_ROOT/etc/send-to-influx" "$OLD_ROOT/lib/systemd/system"
 for script in preinst postinst postrm; do
     cp "$REPO_ROOT/packaging/deb/transitional/$script" "$OLD_ROOT/DEBIAN/$script"
     chmod 755 "$OLD_ROOT/DEBIAN/$script"

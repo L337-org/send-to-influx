@@ -476,6 +476,35 @@ class TestRegenerateDropin:
         assert "LoadCredentialEncrypted=influx-token:" in content
         assert "hue-user" not in content
 
+    def test_includes_every_stored_slot_credential(self, tmp_path):
+        # A second and a tenth bridge: left out, the service never sees their keys.
+        credstore = tmp_path / "credstore"
+        credstore.mkdir()
+        for name in ("hue-user", "hue-user2", "hue-user10"):
+            (credstore / f"{name}.cred").write_text("ciphertext")
+        dropin = tmp_path / "dropin.conf"
+        _regenerate_dropin(credstore_dir=str(credstore), dropin_path=str(dropin))
+        loaded = [line.split("=", 1)[1].split(":", 1)[0] for line in dropin.read_text().splitlines()[1:]]
+        assert sorted(loaded) == ["hue-user", "hue-user10", "hue-user2"]
+
+    def test_ignores_files_that_are_not_credentials_it_manages(self, tmp_path):
+        credstore = tmp_path / "credstore"
+        credstore.mkdir()
+        for entry in ("influx-token.cred", "someone-else.cred", "hue-user1.cred", "hue-user02.cred", "notes.txt"):
+            (credstore / entry).write_text("ciphertext")
+        dropin = tmp_path / "dropin.conf"
+        _regenerate_dropin(credstore_dir=str(credstore), dropin_path=str(dropin))
+        assert dropin.read_text() == f"[Service]\nLoadCredentialEncrypted=influx-token:{credstore}/influx-token.cred\n"
+
+    def test_an_unreadable_store_raises_rather_than_removing_the_dropin(self, tmp_path):
+        credstore = tmp_path / "credstore"
+        credstore.write_text("a file, not a directory")  # listdir raises NotADirectoryError
+        dropin = tmp_path / "dropin.conf"
+        dropin.write_text("[Service]\nLoadCredentialEncrypted=influx-token:/x\n")
+        with pytest.raises(CredentialCliError, match="could not list the credentials"):
+            _regenerate_dropin(credstore_dir=str(credstore), dropin_path=str(dropin))
+        assert dropin.exists()
+
     def test_excludes_name_even_if_file_still_present(self, tmp_path):
         """Simulates the _cmd_remove ordering: the drop-in must exclude a name even
         while its .cred file still exists on disk, since it's about to be deleted."""

@@ -250,12 +250,9 @@ def _regenerate_dropin(credstore_dir=None, dropin_path=None, exclude=None) -> No
         dropin_path = DROPIN_PATH
 
     lines = ["[Service]"]
-    for name in sorted(CREDENTIAL_FIELDS):
-        if name == exclude:
-            continue
-        cred_path = _cred_path(name, credstore_dir)
-        if os.path.isfile(cred_path):
-            lines.append(f"LoadCredentialEncrypted={name}:{cred_path}")
+    for name in _credentials_to_load(credstore_dir):
+        if name != exclude:
+            lines.append(f"LoadCredentialEncrypted={name}:{_cred_path(name, credstore_dir)}")
 
     try:
         if len(lines) == 1:
@@ -266,6 +263,32 @@ def _regenerate_dropin(credstore_dir=None, dropin_path=None, exclude=None) -> No
         _atomic_write(dropin_path, "\n".join(lines) + "\n")
     except OSError as exc:
         raise CredentialCliError(f"could not update {dropin_path}: {render_external(exc)}") from exc
+
+
+def _credentials_to_load(credstore_dir):
+    """Return the name of every credential stored in credstore_dir that this tool manages.
+
+    Every one, numbered slots (``hue-user2``, ...) included: listing only the fixed names left a
+    second bridge's credential out of the drop-in, so the service never saw it.
+
+    Args:
+        credstore_dir (str): the systemd credential store directory
+
+    Returns:
+        list: the names, in name order; empty when the store does not exist
+
+    Raises:
+        CredentialCliError: the store exists but cannot be listed.  An empty answer instead
+            would remove the drop-in and every credential with it.
+    """
+    try:
+        entries = sorted(os.listdir(credstore_dir))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise CredentialCliError(f"could not list the credentials in {credstore_dir}: {render_external(exc)}") from exc
+    names = [entry.removesuffix(".cred") for entry in entries if entry.endswith(".cred")]
+    return [name for name in names if is_credential_name(name) and os.path.isfile(_cred_path(name, credstore_dir))]
 
 
 def _reload_systemd():

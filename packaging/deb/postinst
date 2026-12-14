@@ -172,17 +172,52 @@ if [ "$HAND_OVER_STATE" = in-progress ]; then
             -exec cp -p -t /etc/johomu/credstore.encrypted/ {} +
     fi
     OLD_DROPIN="/etc/systemd/system/$OLD_UNIT.service.d/50-credentials.conf"
+    NEW_DROPIN=/etc/systemd/system/johomu.service.d/50-credentials.conf
+    mkdir -p /etc/systemd/system/johomu.service.d
+    rm -f "$NEW_DROPIN.new"
     if [ -f "$OLD_DROPIN" ]; then
-        mkdir -p /etc/systemd/system/johomu.service.d
         sed "s#$OLD_ETC/credstore.encrypted/#/etc/johomu/credstore.encrypted/#g" "$OLD_DROPIN" \
-            > /etc/systemd/system/johomu.service.d/50-credentials.conf.new
-        mv /etc/systemd/system/johomu.service.d/50-credentials.conf.new \
-            /etc/systemd/system/johomu.service.d/50-credentials.conf
+            > "$NEW_DROPIN.new"
+    fi
+    # The old release never listed a second or later bridge's key (hue-user2, ...) in the
+    # drop-in, so the old service never saw it: add each one stored that the copy lacks.
+    for cred in /etc/johomu/credstore.encrypted/hue-user*.cred; do
+        [ -f "$cred" ] || continue
+        name=$(basename "$cred" .cred)
+        printf '%s\n' "$name" | grep -qE '^hue-user([2-9]|[1-9][0-9]+)$' || continue
+        grep -qs "^LoadCredentialEncrypted=$name:" "$NEW_DROPIN.new" && continue
+        [ -s "$NEW_DROPIN.new" ] || echo "[Service]" > "$NEW_DROPIN.new"
+        echo "LoadCredentialEncrypted=$name:$cred" >> "$NEW_DROPIN.new"
+    done
+    if [ -f "$NEW_DROPIN.new" ]; then
+        mv "$NEW_DROPIN.new" "$NEW_DROPIN"
     fi
 
     printf 'state=done\nold_was_active=%s\nold_was_enabled=%s\n' \
         "$OLD_WAS_ACTIVE" "$OLD_WAS_ENABLED" > "$HAND_OVER.new"
     mv "$HAND_OVER.new" "$HAND_OVER"
+fi
+
+# The old install's install-time answers are carried across too, so a later dpkg-reconfigure
+# offers them as the old package would have: left blank instead, the InfluxDB URL reads as "use
+# localhost" when new credentials are typed.  Only the answers debconf keeps, with their seen
+# flags (the Hue temperature units are guessed afresh while unseen); the secrets and the
+# identities stored as credentials were cleared after use under the old name as they are here.
+# Done here rather than in config, which a plain dpkg -i never runs on a hand-over.  Sourcing
+# confmodule runs this script again under the debconf frontend; the record above makes that
+# second run skip the copy.  Repeated on a retry, which only sets the same answers again.
+if [ -z "$2" ] && [ "$MIGRATED" = 1 ]; then
+    . /usr/share/debconf/confmodule
+    for question in sources-to-configure influx-url mqtt-broker-host mcp-enable mcp-public-url \
+        mcp-user hue-host hue-temperature-units zappi-serial harvi-serial eddi-serial octopus-mpan \
+        octopus-meter-serial openmeteo-latitude openmeteo-longitude; do
+        # Absent when the old package was purged first, or never registered this question.
+        db_get "send-to-influx/$question" || continue
+        db_set "johomu/$question" "$RET" || continue
+        if db_fget "send-to-influx/$question" seen; then
+            db_fset "johomu/$question" seen "$RET" || true
+        fi
+    done
 fi
 
 # /opt/johomu (the code) deliberately stays root-owned, exactly as

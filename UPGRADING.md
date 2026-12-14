@@ -38,7 +38,13 @@ already, so it reports `send-to-influx` as "kept back" and leaves the old releas
 
 The old service is stopped and disabled.  The new one is enabled if the old one was, and started if
 it was running, so nothing buffered is lost and a connected MCP client does not sign in again.  The
-encrypted credentials are copied as they are, without being decrypted.
+encrypted credentials are copied as they are, without being decrypted.  The answers given when the
+old package was installed are copied too, so `dpkg-reconfigure johomu` offers them as
+`dpkg-reconfigure send-to-influx` did; secrets were never kept, and are still left blank.
+
+If you have more than one Hue bridge and stored the second bridge's key (`hue-user2`, and so on)
+with the credential command, 7.2 never passed it to the service, so that bridge was not
+collected.  johomu passes every stored key, so the bridge is collected from the first start.
 
 The settings file is split in two as it is copied: see the next section.  The copies are written
 from the settings as read, so **they do not keep the old file's comments**; the original keeps

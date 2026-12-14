@@ -280,7 +280,7 @@ OLD_STATE=/var/lib/send-to-influx
 assert_nothing_left() {
     local name=$1 left="" p
     for p in "/etc/$name" "/var/lib/$name" "/etc/systemd/system/$name.service.d" "/opt/$name" \
-        "/etc/rsyslog.d/49-$name.conf" "/etc/logrotate.d/$name" "/lib/systemd/system/$name.service" \
+        "/etc/rsyslog.d/49-$name.conf" "/etc/logrotate.d/$name" "/usr/lib/systemd/system/$name.service" \
         "/usr/sbin/$name-set-credential" "/usr/share/$name" \
         "/etc/systemd/system/multi-user.target.wants/$name.service"; do
         if [ -e "$p" ] || [ -L "$p" ]; then left="$left $p"; fi
@@ -492,6 +492,15 @@ if [ -n "$OLD_RELEASE_DEB" ]; then
     # johomu's postinst runs.
     hand_over "hand-over" dpkg -i "$DEB" "$OLD_NAME_DEB_FILE"
     assert_handed_over "hand-over"
+    # The old answers are carried across, so a later dpkg-reconfigure offers them as 7.2 would
+    # have, seen flags included; the secrets, cleared after use under the old name, are not.
+    answers=$(debconf-show johomu 2>/dev/null)
+    for expected in "* johomu/influx-url: http://127.0.0.1:${FAKE_INFLUX_PORT}" \
+        "* johomu/sources-to-configure: hue" "* johomu/hue-host: ci-test-bridge.example.com" \
+        "* johomu/hue-temperature-units: C"; do
+        grep -qxF "$expected" <<<"$answers" || { echo "$answers"; fail "hand-over did not carry the answer '$expected' across"; }
+    done
+    grep -q "$HUE_TEST_SECRET" <<<"$answers" && fail "hand-over carried a secret into johomu's debconf answers"
     # The venv's per-minor links are made by postinst, not shipped: the floor, read from the
     # package's own Depends: so raising it needs no edit here, a minor in between, and the ceiling.
     floor=$(dpkg-deb -f "$DEB" Depends | sed -n 's/.*python3 (>= 3\.\([0-9]*\)).*/\1/p')
@@ -689,10 +698,14 @@ SHIMEOF
         echo "=== scenario: every setting and credential 7.2 knows moves across intact ==="
         install_old_release stopped-enabled
         cp /usr/share/send-to-influx/example_settings.yaml "$OLD_SETTINGS"
+        # A second bridge, as the example's comment describes adding one.
+        sed -i -e 's/^  # host2: /  host2: /' -e 's/^  # user2: /  user2: /' "$OLD_SETTINGS"
+        grep -q '^  user2: ' "$OLD_SETTINGS" || fail "test setup: could not add a second bridge to 7.2's example"
         VALUES="$WORK/credential-values"
         mkdir -p "$VALUES"
         chmod 700 "$VALUES"
-        for name in influx-token influx-user influx-password hue-user mqtt-password mcp-password myenergi-apikey octopus-api-key; do
+        # hue-user2 too: 7.2 stored a second bridge's key but never listed it in the drop-in.
+        for name in influx-token influx-user influx-password hue-user hue-user2 mqtt-password mcp-password myenergi-apikey octopus-api-key; do
             od -An -N12 -tx1 /dev/urandom | tr -d ' \n' > "$VALUES/$name"
             /usr/sbin/send-to-influx-set-credential "$name" < "$VALUES/$name" >/dev/null \
                 || fail "test setup: send-to-influx $OLD_NAME_RELEASE could not store $name"
@@ -1462,7 +1475,12 @@ pass "incoherent MQTT auth warns instead of auto-enabling"
 
 # --- Scenario: purge -----------------------------------------------------------
 echo "=== scenario: purge ==="
-dpkg -P johomu >/dev/null 2>&1 || dpkg -P johomu
+purge_out=$(dpkg -P johomu 2>&1) || { echo "$purge_out"; fail "dpkg -P johomu failed"; }
+# A directory the package alone owns but cannot empty is reported by dpkg as "not empty so not
+# removed".  Every such warning is listed rather than only the one that prompted this check,
+# the unit's directory under /lib on Debian 13, so a new one is seen too.
+grep -q "not empty so not removed" <<<"$purge_out" \
+    && { grep "not empty so not removed" <<<"$purge_out"; fail "purge left directories it owns behind"; }
 [ ! -e /etc/johomu ] || fail "/etc/johomu survived purge"
 # systemd removes a StateDirectory only on `systemctl clean`, never on package removal, so
 # postrm has to take it - it holds OAuth client registrations and hashed refresh tokens, which

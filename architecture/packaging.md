@@ -350,6 +350,17 @@ so every build also makes an empty `send-to-influx` package (`Section: oldlibs`,
   copied to another unit decrypts there (checked on systemd 257).
 - No debconf question is asked: the copied configuration is the answer.  `config` and the
   `postinst` debconf block both recognise the hand-over the same way.
+- The old package's non-secret debconf answers, with their seen flags, are copied to johomu's,
+  so a later `dpkg-reconfigure` offers them; left blank, the InfluxDB URL reads as localhost.
+  `postinst` does it, not `config`, because a plain `dpkg -i` runs no `config` on a hand-over.
+- 7.2 never listed a numbered Hue slot credential (`hue-user2`, ...) in the drop-in, so the copy
+  adds any stored slot the old drop-in lacks.  `johomu-set-credential` lists every stored one.
+- The unit ships in `/usr/lib/systemd/system`.  `/lib` links to `/usr/lib`, and from Debian 13
+  nothing else ships under `/lib/systemd/system`, so the package sole owner of that name warns
+  when it is removed.  The transitional package ships that directory empty, as 7.2 did, so the
+  hand-over is silent; purging it gives the one warning 7.2's own purge gave.  Moving a file
+  between the two names in an upgrade can lose it, which is why this was settled before johomu's
+  first release.
 - The hand-over is resumable, because a failure part-way leaves johomu half-configured and the
   retry (`dpkg --configure -a`, `apt -f install`) runs `postinst` again with `/etc/johomu` already
   partly written.  `/etc/johomu/.hand-over` records the state (`start`, `in-progress`, `done`)
