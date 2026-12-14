@@ -1099,7 +1099,9 @@ def main() -> None:
 
     # parse the command line arguments first so --version/--help/--check-config work without a
     # settings.yaml present
-    arg_parse = argparse.ArgumentParser(description="Send Hue Data to InfluxDB")
+    arg_parse = argparse.ArgumentParser(
+        description="Collect from smart-home and energy devices into InfluxDB, run control loops and serve MCP"
+    )
     arg_parse.add_argument(
         "--version",
         action="version",

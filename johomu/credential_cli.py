@@ -1385,7 +1385,9 @@ def _credential_name_arg(value):
 
 
 def _build_parser():
-    parser = argparse.ArgumentParser(prog="send-to-influx-set-credential")
+    # No prog: usage names the command as it was invoked, which is send-to-influx-set-credential
+    # through the /usr/sbin symlink and johomu-set-credential from a venv.
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "--settings", default=DEFAULT_SETTINGS_PATH, help="settings.yaml to update (default: %(default)s)"
     )

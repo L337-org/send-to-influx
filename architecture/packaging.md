@@ -141,7 +141,7 @@ the source-checkout/screen-session path, where `systemd-creds` doesn't apply at 
   token, which in this comment-dense file is past the blank line *and* the following section's leading comment,
   so inserting there would put the field under the wrong section. Values are written double-quoted like every
   other value this tool writes - unquoted would parse for a hostname and then break on one containing `#`.
-- `johomu/credential_cli.py` (`send-to-influx-set-credential`, a second `pyproject.toml` entry point):
+- `johomu/credential_cli.py` (`johomu-set-credential`, also installed as `send-to-influx-set-credential`; both are `[project.scripts]` entries):
   `<name>` encrypts a secret (read from stdin if piped, else an interactive masked prompt) via
   `systemd-creds encrypt`, writes it to `/etc/send-to-influx/credstore.encrypted/<name>.cred`,
   regenerates a systemd drop-in (`/etc/systemd/system/send-to-influx.service.d/50-credentials.conf`,
