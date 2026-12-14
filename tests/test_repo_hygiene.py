@@ -471,7 +471,10 @@ def _help_options(lines):
     Returns:
         set: the option strings
     """
-    return {re.split(r"\s{2,}", line.strip(), maxsplit=1)[0] for line in lines if line.strip().startswith("-")}
+    options = {re.split(r"\s{2,}", line.strip(), maxsplit=1)[0] for line in lines if line.strip().startswith("-")}
+    # Before Python 3.13 argparse repeats the metavar on every flag, "-s SOURCE, --source SOURCE";
+    # from 3.13 it gives it once, "-s, --source SOURCE". The README has the later form.
+    return {re.sub(r"^(-\w) (\S+), (--\S+) \2$", r"\1, \3 \2", option) for option in options}
 
 
 def test_the_readme_s_copy_of_help_matches_the_program():
