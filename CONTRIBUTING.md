@@ -45,7 +45,7 @@ isn't covered here, look in `architecture/`.
 │   ├── lookahead.py        # the steps a planner plans over: stored forecasts, the clock, fallbacks, the gate
 │   ├── lookup.py           # a field's value at a moment: a fresh reading, else the freshest forecast covering it
 │   ├── credentials.py      # systemd-creds substitution into loaded settings
-│   ├── credential_cli.py   # johomu-set-credential (also installed as send-to-influx-set-credential)
+│   ├── credential_cli.py   # johomu-set-credential
 │   ├── influx.py           # DataHandler base class - owns send_data() (line protocol, handed to the writer)
 │   ├── writer.py           # the disk spool and the thread that posts it - the only thing that writes to InfluxDB
 │   ├── logs.py             # each process's recent log in the state directory, and reading it back for MCP

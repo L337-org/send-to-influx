@@ -31,7 +31,7 @@ def _nuki_settings(base, **overrides):
     settings = {**base}
     settings["mqtt"] = {
         "broker_host": "mqtt.example.com",
-        "username": "johomu.cli",
+        "username": "sendtoinflux",
         "password": "test_password",
     }
     settings["nuki"] = {"db": "nuki_db", "interval": 300, "timeout": 3, **overrides}

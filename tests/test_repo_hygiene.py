@@ -461,6 +461,35 @@ def test_the_declared_licence_agrees_across_the_project():
     )
 
 
+def test_every_command_the_installed_system_runs_is_declared():
+    """The unit's ExecStart and the /usr/sbin symlinks name console scripts pyproject.toml declares.
+
+    An installed system runs commands by name: the service through the unit's ExecStart, a
+    person through the symlinks build-deb.sh puts in /usr/sbin. Dropping or renaming an entry in
+    ``[project.scripts]`` builds cleanly and passes every unit test, and the service then fails to
+    start; the packaging suite would catch it only in the .deb jobs.
+    """
+    declared = set(_pyproject().get("project", {}).get("scripts", {}))
+    assert declared, "could not find [project.scripts] in pyproject.toml"
+
+    run = {}
+    unit = (REPO_ROOT / "packaging" / "send-to-influx.service").read_text(encoding="utf-8")
+    starts = re.findall(r"^ExecStart=(\S+)", unit, re.M)
+    assert starts, "found no ExecStart= in packaging/send-to-influx.service"
+    for command in starts:
+        run[Path(command).name] = "the unit's ExecStart"
+    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    links = re.findall(r"^ln -s /opt/[^ ]*/venv/bin/(\S+) ", build, re.M)
+    assert links, "found no venv/bin symlink in packaging/deb/build-deb.sh; this test reads them"
+    for command in links:
+        run[command] = "a /usr/sbin symlink build-deb.sh makes"
+
+    missing = {command: where for command, where in run.items() if command not in declared}
+    assert not missing, "commands an installed system runs that pyproject.toml does not declare:\n  " + "\n  ".join(
+        f"{command!r}, from {where}" for command, where in sorted(missing.items())
+    )
+
+
 def test_releases_are_numbered_major_minor_patch_and_tagged_with_a_v():
     """The version is MAJOR.MINOR.PATCH and a release is tagged with a v before it.
 

@@ -23,7 +23,7 @@ def _mqtt_settings(base, **overrides):
     settings["mqtt"] = {
         "broker_host": "mqtt.example.com",
         "broker_port": 1883,
-        "username": "johomu.cli",
+        "username": "sendtoinflux",
         "password": "test_password",
         **overrides,
     }
@@ -140,7 +140,7 @@ class TestMqttDataHandler:
             mock_client = mock_client_cls.return_value
             _drive_callbacks(mock_client, [])
             handler.collect_mqtt_messages("nuki/+/+", WINDOW)
-            mock_client.username_pw_set.assert_called_once_with("johomu.cli", "test_password")
+            mock_client.username_pw_set.assert_called_once_with("sendtoinflux", "test_password")
 
     def test_anonymous_when_no_username_configured(self, sample_settings):
         """Without mqtt.username the connection is anonymous - username_pw_set untouched."""

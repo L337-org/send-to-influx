@@ -35,8 +35,9 @@ Homepage = "https://github.com/L337-org/send-to-influx"
 [project.scripts]
 johomu = "johomu.cli:main"
 johomu-set-credential = "johomu.credential_cli:main"
-# The names before the rename, kept so an installed system keeps working: the packaged unit's
-# ExecStart and the /usr/sbin symlink still name them until the package itself is renamed.
+# The names before the rename, kept because an installed system runs them: the packaged unit's
+# ExecStart and the /usr/sbin symlink build-deb.sh makes.  test_repo_hygiene.py fails if either
+# names a command not declared here.
 send-to-influx = "johomu.cli:main"
 send-to-influx-set-credential = "johomu.credential_cli:main"
 

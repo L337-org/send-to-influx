@@ -375,8 +375,8 @@ echo "=== scenario: fresh seeded install ==="
 seed_answers_nuki
 dpkg -i "$DEB" >/dev/null 2>&1 || dpkg -i "$DEB"
 /opt/send-to-influx/venv/bin/send-to-influx --version >/dev/null || fail "--version smoke test failed"
-# The commands are named johomu since the project was renamed, and the old names stay so the
-# unit's ExecStart and the /usr/sbin symlink keep working; both must report the package's version.
+# Each entry point is installed under its johomu name and its earlier name, and the command
+# line reports the package's version under both.
 # A dev build spells its suffix differently on each side (8.0.0~dev... for dpkg, 8.0.0.dev... for
 # Python), so the release both start with is what is compared.
 deb_version=$(dpkg-query -W -f='${Version}' send-to-influx)

@@ -48,8 +48,8 @@ if [ -e "$REPO_ROOT/build" ] && [ "${ALLOW_STALE_BUILD_DIR:-0}" != "1" ]; then
     exit 1
 fi
 PKG_NAME="send-to-influx"
-# The Python distribution the venv installs, which is not the Debian package name: the project
-# was renamed before its package was, so the two differ until the package moves too.
+# The Python distribution the venv installs, `[project].name` in pyproject.toml, which is not the
+# Debian package name above.
 DIST_NAME="johomu"
 BUILD_DIR="$(mktemp -d)"
 PKG_ROOT="$BUILD_DIR/pkg"
