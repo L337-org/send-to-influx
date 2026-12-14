@@ -122,7 +122,7 @@ class TestReadingTheRecentLog:
             directory,
             "main.log.1",
             [
-                "2026-12-01T10:00:00.000Z INFO Starting send-to-influx",
+                "2026-12-01T10:00:00.000Z INFO Starting johomu",
                 "2026-12-01T11:00:00.000Z DEBUG polled zappi",
             ],
         )

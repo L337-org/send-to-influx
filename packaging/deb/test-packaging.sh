@@ -692,7 +692,7 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
     journal_ok=0
     for _ in $(seq 1 10); do
         service_journal="$(journalctl -u send-to-influx --no-pager 2>/dev/null || true)"
-        if grep -q "Starting send-to-influx" <<< "$service_journal"; then
+        if grep -q "Starting johomu" <<< "$service_journal"; then
             journal_ok=1; break
         fi
         sleep 1
@@ -731,7 +731,7 @@ if [ "$HAVE_SYSTEMD" = 1 ]; then
         systemctl restart send-to-influx >/dev/null 2>&1 || true
         log_ok=0
         for _ in $(seq 1 15); do
-            if grep -q "Starting send-to-influx" /var/log/send-to-influx.log 2>/dev/null; then
+            if grep -q "Starting johomu" /var/log/send-to-influx.log 2>/dev/null; then
                 log_ok=1; break
             fi
             sleep 1

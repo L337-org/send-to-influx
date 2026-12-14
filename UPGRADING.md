@@ -1,4 +1,4 @@
-# Upgrading send-to-influx
+# Upgrading johomu
 
 Version-specific steps needed when moving between releases. Anything not listed here upgrades
 with no action: `settings.yaml` is never rewritten by an upgrade, and new configuration is
@@ -24,6 +24,12 @@ A source checkout does need a step.  `sendtoinflux.py` no longer exists, and a v
 environment not re-synced since the update still holds a `send-to-influx` command that imports
 it, so whatever starts the checkout fails at once.  After updating, run `uv sync`, then start it
 as `.venv/bin/johomu` (or `.venv/bin/python -m johomu`) with the same options as before.
+
+### The startup log line names `johomu`
+
+The line logged when the service starts reads `Starting johomu v8.0.0 (workers=...)` where it
+read `Starting send-to-influx v7.2 (workers=...)`.  If your own monitoring matches that line, match the
+new text.  The service, its journal identifier and its log file keep their names.
 
 ### The MCP server gives its name as `johomu`
 

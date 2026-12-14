@@ -1,8 +1,13 @@
-send-to-influx
-===========
+johomu
+======
 
-https://github.com/L337-org/send-to-influx
------------------------------------------
+https://github.com/L337-org/johomu
+----------------------------------
+
+**johomu** is a blend of the Japanese 情報 (_jōhō_, information or intelligence) and ホーム
+(_hōmu_, home), which share the "hō": information, intelligence and control for the home.  It was
+called send-to-influx until 8.0.0; the names an installed system uses are in
+[Using the .deb package](#using-the-deb-package).
 
 Collect metrics from your smart-home and energy devices into InfluxDB, and then really take control!
 
@@ -248,7 +253,7 @@ Nuki Smart Lock (MQTT)
 
 Collects lock state and door-sensor state (plus battery and connectivity fields) from WiFi-connected
 Nuki smart locks via Nuki's local MQTT API (supported by the Smart Lock 3.0 Pro on firmware 3.5.12+
-and all newer WiFi models). send-to-influx holds a persistent subscription open and writes a point
+and all newer WiFi models). johomu holds a persistent subscription open and writes a point
 the **instant** a lock or door-sensor state changes, so a door opening and closing between polls is
 no longer missed. It also takes a full-state snapshot every `interval` seconds as a safety net (and
 to keep an idle lock's status heartbeat ticking); because Nuki publishes every state topic with the
@@ -288,7 +293,7 @@ Setting up Mosquitto on Debian/Ubuntu:
        password_file /etc/mosquitto/passwd
 
 3. Create two separate broker credentials - one for the lock (publisher) and one for
-   send-to-influx (subscriber). Don't reuse one login for both; separate credentials mean either
+   johomu (subscriber). Don't reuse one login for both; separate credentials mean either
    can be rotated or revoked independently:
 
        sudo mosquitto_passwd -c /etc/mosquitto/passwd nuki-lock
@@ -403,7 +408,7 @@ neither does the packaged service - the journal captures both streams.
 On startup, an INFO line logs the version and which source(s) will run, so restarts are visible in
 the logs:
 
-    2026-06-29 14:23:00 INFO     Starting send-to-influx v1.0 (workers=hue@hue.example.com, zappi, speedtest)
+    2026-06-29 14:23:00 INFO     Starting johomu v8.0.0 (workers=hue@hue.example.com, zappi, speedtest)
 
 To also write logs to a file, add an optional `logfile` key to `settings.yaml`. The file is rotated
 automatically once it reaches `log_max_bytes` (default 10 MiB), keeping `log_backup_count` old
@@ -549,7 +554,7 @@ Configuration options for multi-source mode:
 
 Using the .deb package
 ----------------------
-Instead of a screen session, you can install send-to-influx as a systemd-managed service via a
+Instead of a screen session, you can install johomu as a systemd-managed service via a
 `.deb` package.
 
 ### Installing from the APT repo
@@ -560,7 +565,7 @@ Instead of a screen session, you can install send-to-influx as a systemd-managed
     sudo apt install send-to-influx
 
 The repo only keeps the last few releases' `.deb` files (older versions remain available on the
-[Releases page](https://github.com/L337-org/send-to-influx/releases)), and is maintained by
+[Releases page](https://github.com/L337-org/johomu/releases)), and is maintained by
 [L337-org/apt](https://github.com/L337-org/apt), which aggregates `.deb` release assets from
 L337-org projects' GitHub Releases (new releases appear there within the hour).
 
@@ -695,7 +700,7 @@ under the packaged systemd service.
 Remote MCP server
 -----------------
 
-send-to-influx can optionally run a remote [MCP](https://modelcontextprotocol.io/) server inside the
+johomu can optionally run a remote [MCP](https://modelcontextprotocol.io/) server inside the
 same process, so an MCP client - Claude Desktop or Claude Mobile, or another - can ask
 natural-language questions about your devices via a custom connector. It is disabled unless **both**
 `user` and `password` are set in the `mcp:` settings block - credentials-present is the primary
@@ -854,10 +859,10 @@ Grafana's own dashboard tool to create it.
 
 Some prompts that work, in rough order of ambition:
 
-> Using send-to-influx and Grafana, create a dashboard called "Home" with a panel for each Nuki
+> Using johomu and Grafana, create a dashboard called "Home" with a panel for each Nuki
 > lock's state and battery level. Use `suggest_dashboard_panels` for the queries and panel settings.
 
-> What can you chart from my send-to-influx data? List the sources, then for the two or three most
+> What can you chart from my johomu data? List the sources, then for the two or three most
 > interesting ones show me what panels you would build and why, before creating anything.
 
 > Build me a Grafana dashboard relating conservatory temperature, the heater's state and solar
@@ -1078,7 +1083,7 @@ conventions, the checklist for adding a new data source, and local development s
 
 Privacy and Security
 ---------------------
-`send-to-influx` sends no telemetry and has no author-operated backend - see
+`johomu` sends no telemetry and has no author-operated backend - see
 [PRIVACY.md](PRIVACY.md) for what data it does handle (yours, sent only to the InfluxDB and
 device/API endpoints you configure) and [SECURITY.md](SECURITY.md) for reporting a vulnerability
 and operational security notes (credential storage, TLS verification defaults).

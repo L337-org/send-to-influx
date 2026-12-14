@@ -1204,7 +1204,7 @@ def main() -> None:
     # Logged before the nothing-to-collect check below, so even that exit is preceded by
     # the normal version/intent banner rather than only the critical line.
     logging.info(
-        "Starting send-to-influx v%s (workers=%s)",
+        "Starting johomu v%s (workers=%s)",
         __version__,
         ", ".join(worker_label(*unit) for unit in units) or "none",
     )

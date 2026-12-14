@@ -3,7 +3,7 @@
 The shared instruction file for this repository. Every assistant reads this one; `CLAUDE.md` and
 `.github/copilot-instructions.md` are pointers to it.
 
-**send-to-influx** collects metrics from smart home and energy devices and writes them to InfluxDB
+**johomu** collects metrics from smart home and energy devices and writes them to InfluxDB
 using the line protocol, and optionally exposes that data, and control of the devices that support
 it, to an AI client over MCP. Both InfluxDB v1 (user/password) and v2 (token/org/bucket) are
 supported.
@@ -63,7 +63,7 @@ a pyright finding is fixed, or marked `# pyright: ignore[ruleName] - <why it is 
 
 ## Architecture
 
-**send-to-influx** collects metrics from smart home / energy devices and writes them to InfluxDB using
+**johomu** collects metrics from smart home / energy devices and writes them to InfluxDB using
 the [line protocol](https://docs.influxdata.com/influxdb/v1/write_protocols/line_protocol_tutorial/).
 Both InfluxDB v1 (user/password) and v2 (token/org/bucket) are supported.
 
