@@ -6,8 +6,8 @@ https://github.com/L337-org/johomu
 
 **johomu** is a blend of the Japanese 情報 (_jōhō_, information or intelligence) and ホーム
 (_hōmu_, home), which share the "hō": information, intelligence and control for the home.  It was
-called send-to-influx until 8.0.0; the names an installed system uses are in
-[Using the .deb package](#using-the-deb-package).
+called send-to-influx until 8.0.0; [UPGRADING.md](UPGRADING.md#72-to-800) says what that changed
+for an existing install.
 
 Collect metrics from your smart-home and energy devices into InfluxDB, and then really take control!
 
@@ -1035,9 +1035,9 @@ same constants, so a connected model composing a control is not guessing.
 Usage
 -----
 >$ ./.venv/bin/johomu --help  
->usage: johomu [-h] [--version] [--settings SETTINGS] [--check-config] [-v] [-d] [-p] [-s SOURCE]
+>usage: johomu [-h] [--version] [--settings SETTINGS] [--check-config] [-v] [-d] [-p] [-s SOURCE] [--control CONTROL] [--heartbeat-fd HEARTBEAT_FD]
 >
->Send Hue Data to InfluxDB
+>Collect from smart-home and energy devices into InfluxDB, run control loops and serve MCP
 >
 >options:  
 > &emsp; -h, --help            show this help message and exit  
@@ -1051,7 +1051,7 @@ Usage
 > &emsp;                       'sources' list are started. If no sources are configured, the process logs that plainly and exits.  
 > &emsp; --control CONTROL     run one stored control as this process, rather than collecting. One process per control; the supervisor starts these, and an
 > &emsp;                       operator rarely does  
-> &emsp; --heartbeat-fd FD     an inherited pipe to beat down once per cycle, so a supervisor can tell a slow control from a dead one. Set by the supervisor
+> &emsp; --heartbeat-fd HEARTBEAT_FD  an inherited pipe to beat down once per cycle, so a supervisor can tell a slow control from a dead one. Set by the supervisor
 > &emsp;                       when it starts a control
 
 ### Exit codes

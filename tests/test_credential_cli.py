@@ -1775,3 +1775,16 @@ class TestSystemdCredsOutputCannotForgeADiagnostic:
         message = str(raised.value)
         assert "\n" not in message, f"the output reached the operator as {message.count(chr(10)) + 1} lines"
         assert "cyclotron-8811" in message, "escaping must not cost the diagnostic, and this must be the right failure"
+
+
+class TestUsageNamesTheCommandAsInvoked:
+    """Usage names whichever command was run, not one fixed name: both are installed."""
+
+    @pytest.mark.parametrize(
+        "argv0", ["/usr/sbin/send-to-influx-set-credential", "/opt/x/venv/bin/johomu-set-credential"]
+    )
+    def test_usage_names_the_command_it_was_run_as(self, monkeypatch, argv0):
+        import sys
+
+        monkeypatch.setattr(sys, "argv", [argv0])
+        assert credential_cli._build_parser().format_usage().startswith(f"usage: {Path(argv0).name} ")
