@@ -134,6 +134,12 @@ credentials_directory_for_check() {
             return 1
         fi
     done
+    # Readable by the service user, as systemd makes the service's own credentials directory:
+    # johomu run by hand as root does its work as that user, so a root-only copy would read as
+    # no credentials at all.
+    if getent passwd johomu >/dev/null 2>&1; then
+        chown -R johomu: "$dir"
+    fi
     echo "$dir"
 }
 
@@ -1108,6 +1114,32 @@ grep -rqF -- "$MCP_TEST_SECRET" /var/cache/debconf/ && fail "MCP password left i
 assert_secret_absent "$SETTINGS"
 assert_secret_absent /var/cache/debconf/
 pass "fresh install: fields applied (incl. shared mqtt + mcp blocks), credentials migrated, secrets cleared everywhere"
+
+# johomu run by hand, by name and with no options, checks the service's own files: the fixed
+# settings in /etc, and the collector settings and controls in the state directory.  Run as
+# root, it does its work as the service user, so nothing it leaves there is owned by root.
+echo "=== scenario: johomu run by hand on the installed package ==="
+[ "$(command -v johomu)" = /usr/sbin/johomu ] || fail "johomu is not on PATH as /usr/sbin/johomu: $(command -v johomu || echo none)"
+creds_dir="$(credentials_directory_for_check)" || fail "could not decrypt the credentials for the hand check"
+hand_status=0
+hand_out=$(cd / && CREDENTIALS_DIRECTORY="$creds_dir" johomu --check-config 2>&1) || hand_status=$?
+rm -rf "${creds_dir:?}"
+for expected in "Checking the fixed settings in $SETTINGS" "Checking the collector settings in $COLLECTORS" \
+    "Checking the controls stored in /var/lib/johomu/controls" "running as 'johomu' rather than root"; do
+    grep -qF "$expected" <<<"$hand_out" || { echo "$hand_out"; fail "johomu --check-config by hand did not say: $expected"; }
+done
+[ "$hand_status" -eq 0 ] || { echo "$hand_out"; fail "johomu --check-config by hand failed on the installed configuration"; }
+root_owned=$(find /var/lib/johomu -user root 2>/dev/null)
+[ -z "$root_owned" ] || fail "a hand run as root left files owned by root in the state directory: $root_owned"
+# A settings file somewhere else keeps its own layout: the package's state directory is not used.
+OWN_DIR=$(mktemp -d)
+cp /usr/share/johomu/example_settings.yaml "$OWN_DIR/settings.yaml"
+chmod 600 "$OWN_DIR/settings.yaml"
+own_out=$(cd / && johomu --check-config --settings "$OWN_DIR/settings.yaml" 2>&1 || true)
+grep -qF "Checking the collector settings in $OWN_DIR/collectors.yaml" <<<"$own_out" \
+    || { echo "$own_out"; fail "a settings file outside /etc/johomu did not keep its collector settings beside it"; }
+rm -rf "${OWN_DIR:?}"
+pass "johomu by hand: on PATH, checks the service's own files, says which, and leaves nothing owned by root"
 
 # --- Scenario: plain upgrade is silent and touches nothing -------------------
 echo "=== scenario: plain upgrade (interactive frontend, hand-edited config) ==="

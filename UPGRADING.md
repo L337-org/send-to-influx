@@ -96,15 +96,24 @@ reads, and the device and meter identifiers.  Everything else, including the cre
 devices' addresses and anything that allows a change rather than only a read, stays in
 `settings.yaml`.  The README's [Settings files](README.md#settings-files) section has the rule.
 
-A packaged install that came across from send-to-influx is split for you.  A source checkout is
-not: move the collector settings out of your `settings.yaml` into a new `collectors.yaml` beside
-it, using `example_settings.yaml` and `example_collectors.yaml` to see which go where.  Until you
-do, startup and `--check-config` refuse, listing each setting that is in the wrong file.
+A packaged install that came across from send-to-influx is split for you.  In a source checkout,
+startup and `--check-config` refuse the single file, listing each setting that is in the wrong
+file, until you split it with the same step the package uses.  From the checkout, after `uv sync`:
 
-To run `--check-config` by hand on a packaged install, give it the service's state directory, as
-the unit does, so it finds the collector settings:
+    mv settings.yaml settings.7.2.yaml
+    .venv/bin/python -m johomu.migrate_settings settings.7.2.yaml settings.yaml collectors.yaml
+    .venv/bin/johomu --check-config
 
-    sudo STATE_DIRECTORY=/var/lib/johomu johomu --settings /etc/johomu/settings.yaml --check-config
+Both new files get the old file's permissions.  Like the package's copies, they do not keep the
+old file's comments, which stay in `settings.7.2.yaml`.  A path that pointed into an old
+directory, such as `/var/lib/send-to-influx/...`, is changed to the matching `johomu` one, and
+each change is listed.  If your checkout's settings are somewhere else, give their paths instead;
+`collectors.yaml` must be beside the new `settings.yaml`, or in the directory you give with
+`--state-dir`.
+
+`johomu` is now on the `PATH` of a packaged install, and run by hand it uses the service's own
+files: `sudo johomu --check-config` checks the fixed settings, the collector settings and the
+stored controls, and says which files it checked.
 
 ### The startup log line names `johomu`
 

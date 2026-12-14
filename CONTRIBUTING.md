@@ -48,6 +48,7 @@ isn't covered here, look in `architecture/`.
 │   ├── credential_cli.py   # johomu-set-credential
 │   ├── settings_split.py   # which settings are fixed and which are collector settings, and the two files
 │   ├── migrate_settings.py # splitting an install's old single settings file, run once by postinst
+│   ├── locations.py        # where the settings and state are run by hand, and running as their owner when root
 │   ├── influx.py           # DataHandler base class - owns send_data() (line protocol, handed to the writer)
 │   ├── writer.py           # the disk spool and the thread that posts it - the only thing that writes to InfluxDB
 │   ├── logs.py             # each process's recent log in the state directory, and reading it back for MCP
@@ -289,7 +290,7 @@ uv lock
 
 # Run the app
 .venv/bin/johomu --source hue --print   # print parsed data instead of sending it
-.venv/bin/johomu --check-config          # validate settings.yaml and exit
+.venv/bin/johomu --check-config          # validate both settings files and the controls, and exit
 
 # Tests
 .venv/bin/pytest -v

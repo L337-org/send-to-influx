@@ -1886,6 +1886,24 @@ def _clear_unsubstituted_credential_sentinels(settings):
     return settings
 
 
+def settings_path_for(settings_file=None):
+    """Return the file :func:`load_settings` reads for a given ``--settings`` value.
+
+    Args:
+        settings_file (str or None): as for :func:`load_settings`
+
+    Returns:
+        str: the absolute path; the ``.yml`` spelling where only that exists
+    """
+    base_dir = os.path.abspath(os.path.dirname(__file__) + "/..")
+    settings_path = os.path.join(base_dir, settings_file or "settings.yaml")
+    if not os.path.exists(settings_path) and settings_path.endswith(".yaml"):
+        fallback_path = settings_path[:-5] + ".yml"
+        if os.path.exists(fallback_path):
+            settings_path = fallback_path
+    return settings_path
+
+
 def load_settings(settings_file=None):
     """Load settings from a YAML file and return as a dictionary.
 
@@ -1902,15 +1920,7 @@ def load_settings(settings_file=None):
     Raises:
         ConfigError: the file is missing, unparseable, or does not hold a non-empty mapping
     """
-    if not settings_file:
-        settings_file = "settings.yaml"
-    base_dir = os.path.abspath(os.path.dirname(__file__) + "/..")
-    settings_path = os.path.join(base_dir, settings_file)
-
-    if not os.path.exists(settings_path) and settings_path.endswith(".yaml"):
-        fallback_path = settings_path[:-5] + ".yml"
-        if os.path.exists(fallback_path):
-            settings_path = fallback_path
+    settings_path = settings_path_for(settings_file)
 
     try:
         with open(settings_path, encoding="utf8") as f:

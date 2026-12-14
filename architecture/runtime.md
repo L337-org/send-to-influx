@@ -8,6 +8,15 @@ Read this before changing `johomu/cli.py` or `johomu/general.py`.
 
 ## Entry point (`johomu/cli.py`)
 
+**Settle the locations before anything is read or written** (`johomu/locations.py`).  The state
+directory goes into `STATE_DIRECTORY`, which everything that keeps state reads and control
+processes inherit: `--state-dir`, else the unit's own, else the package's default from
+`johomu-paths.json` in the venv, which applies only with the package's own settings file.  A
+hand run on a packaged install therefore checks and writes the service's files, and
+`--check-config` names each file it checks, so checking the wrong place cannot read as a pass.
+Run as root, the process becomes the state directory's owner first, so no file it writes is left
+owned by root where the service cannot use it.
+
 **Expand source names into work units through `expand_sources()`** (`johomu/general.py`) and
 key everything off the unit, never the source name. A unit is `(source, instance)`, the same
 shape as `DataHandler.worker_key`. Most sources expand to one `(name, None)`; a source in

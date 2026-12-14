@@ -12,7 +12,7 @@ import threading
 import time
 import zoneinfo
 from types import MethodType, SimpleNamespace
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, MagicMock, call, patch
 import pytest
 import requests
 from johomu import cli
@@ -336,7 +336,8 @@ class TestMain:
             mock_validate_settings.assert_called_once_with(
                 {"sources": ["hue"]}, source=None, settings_path="settings.yaml", warn=True
             )
-            mock_print.assert_called_once_with("Configuration OK")
+            # The verdict is the only thing on stdout; which files were checked goes to stderr.
+            assert [c for c in mock_print.call_args_list if "file" not in c.kwargs] == [call("Configuration OK")]
 
     def test_main_check_config_rejects_a_broken_stored_control(self, tmp_path, monkeypatch, capsys):
         """--check-config fails when a stored control is structurally wrong.
@@ -479,7 +480,8 @@ octopus:
                 cli.main()
             mock_exit.assert_called_once_with(1)
             # On stderr, so --check-config's stdout carries only its verdict.
-            mock_print.assert_called_once_with("Configuration error: influx.url is required", file=sys.stderr)
+            mock_print.assert_called_with("Configuration error: influx.url is required", file=sys.stderr)
+            assert not [c for c in mock_print.call_args_list if "file" not in c.kwargs]
 
     def test_main_verbose_flag_forces_debug_loglevel(self, mock_main_deps):
         """main with -v/--verbose overrides the configured loglevel with DEBUG."""
@@ -2090,6 +2092,32 @@ class TestOutputStreams:
         captured = capsys.readouterr()
         assert f"marker-{level}" in captured.err
         assert f"marker-{level}" not in captured.out
+
+    def test_check_config_reads_the_state_directory_it_is_given_and_says_so(self, capsys, tmp_path, monkeypatch):
+        """Laid out as a packaged install: the settings in one place, the collector settings
+        and the controls in another.  Without --state-dir the check would look beside the
+        settings, find no collector settings, and see none of the controls."""
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        etc, state = tmp_path / "etc", tmp_path / "state"
+        etc.mkdir()
+        state.mkdir()
+        write_settings_text(
+            etc / "settings.yaml",
+            "sources: [hue]\n"
+            "influx: {url: 'http://x', db: home, user: u, password: p}\n"
+            "hue: {host: h, user: t, interval: 5, db: home}\n",
+            state_dir=str(state),
+        )
+        argv = ["johomu", "--check-config", "--settings", str(etc / "settings.yaml"), "--state-dir", str(state)]
+        with patch("johomu.cli.sys.argv", argv), pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        captured = capsys.readouterr()
+        assert excinfo.value.code == 0, captured.err
+        assert captured.out.strip() == "Configuration OK"
+        assert f"Checking the fixed settings in {etc / 'settings.yaml'}" in captured.err
+        assert f"Checking the collector settings in {state / 'collectors.yaml'}" in captured.err
+        assert f"Checking the controls stored in {state}" in captured.err
+        assert "Checked 0 stored controls" in captured.err
 
     def test_check_config_verdict_on_stdout_failure_on_stderr(self, capsys, tmp_path):
         """The verdict answers the question asked, so it belongs on stdout; the failure is

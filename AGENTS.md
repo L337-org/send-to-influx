@@ -32,7 +32,7 @@ background.
 | `johomu/cli.py`, `johomu/__main__.py`, `johomu/general.py`, `johomu/process.py`, `johomu/controls.py`, `johomu/rules.py`, `johomu/logs.py` | [architecture/runtime.md](architecture/runtime.md) |
 | the control loop: `johomu/supervision.py`, `control_process.py`, `controller.py`, `gating.py`, `schedule.py`, `staging.py`, `transitions.py`, `inputs.py`, `control_record.py`, `plant_model.py`, `planner.py`, `lookahead.py`, `lookup.py` | [CONTROLS.md](CONTROLS.md) for the document format, [architecture/runtime.md](architecture/runtime.md) for how it runs |
 | running an external command from anywhere | `johomu.process.run_command`, and [architecture/runtime.md](architecture/runtime.md) |
-| `packaging/`, `johomu/credentials.py`, `johomu/credential_cli.py`, `johomu/settings_split.py`, `johomu/migrate_settings.py`, or adding a settings section | [architecture/packaging.md](architecture/packaging.md) |
+| `packaging/`, `johomu/credentials.py`, `johomu/credential_cli.py`, `johomu/settings_split.py`, `johomu/migrate_settings.py`, `johomu/locations.py`, or adding a settings section | [architecture/packaging.md](architecture/packaging.md) |
 | adding a data source | the checklist in [CONTRIBUTING.md](CONTRIBUTING.md) |
 | adding a module under `johomu/` | the checklist in [CONTRIBUTING.md](CONTRIBUTING.md) |
 

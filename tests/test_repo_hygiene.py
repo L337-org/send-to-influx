@@ -19,6 +19,7 @@ here are shipped.
 """
 
 import ast
+import json
 import os
 import re
 import subprocess
@@ -538,6 +539,29 @@ def test_every_command_the_installed_system_runs_is_declared():
     assert not missing, "commands an installed system runs that pyproject.toml does not declare:\n  " + "\n  ".join(
         f"{command!r}, from {where}" for command, where in sorted(missing.items())
     )
+
+
+def test_the_packaged_default_paths_are_the_unit_s():
+    """The paths build-deb.sh records for a hand run are the ones the service uses.
+
+    johomu run by hand on a packaged install reads its settings and state from the file
+    build-deb.sh writes into the venv (see johomu/locations.py).  If that drifted from the
+    unit's ExecStart= --settings and StateDirectory=, a hand --check-config would check files
+    the service never reads and could report a clean pass.
+    """
+    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    recorded = re.search(
+        r"^printf '(\{.*\})\\n' \\\n\s*> \"\$PKG_ROOT/opt/johomu/venv/johomu-paths.json\"", build, re.M
+    )
+    assert recorded, "found no johomu-paths.json written in packaging/deb/build-deb.sh; this test reads it"
+    paths = json.loads(recorded.group(1))
+    unit = (REPO_ROOT / "packaging" / "johomu.service").read_text(encoding="utf-8")
+    settings = re.search(r"^ExecStart=\S+ .*--settings (\S+)", unit, re.M)
+    state = re.search(r"^StateDirectory=(\S+)$", unit, re.M)
+    assert settings and state, "found no --settings in ExecStart= or no StateDirectory= in packaging/johomu.service"
+    assert paths["settings"] == settings.group(1)
+    # StateDirectory= is relative to /var/lib for a system unit.
+    assert paths["state_dir"] == f"/var/lib/{state.group(1)}"
 
 
 def test_releases_are_numbered_major_minor_patch_and_tagged_with_a_v():

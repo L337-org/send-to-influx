@@ -88,8 +88,8 @@ hue:
 
 Each bridge is collected by its own worker, started `stagger_seconds` apart, with its own
 retry backoff - so a bridge that is switched off or unreachable delays only itself and the
-others keep recording. `johomu --check-config` lists any problems - from a source
-checkout that is `johomu --check-config` - and a bridge whose username is missing is
+others keep recording. `sudo johomu --check-config` lists any problems - from a source
+checkout that is `.venv/bin/johomu --check-config` - and a bridge whose username is missing is
 reported and skipped rather than stopping the rest.
 
 The numbers are **labels, not an order**. They need not be consecutive, and nothing renumbers
@@ -124,7 +124,7 @@ SELECT last("ok") FROM "collector_status" WHERE "source" = 'hue' GROUP BY "sourc
    link button on the bridge you are adding, not on one you already use.
 3. Store it: `sudo johomu-set-credential hue-userN`
    (on a plain source checkout, put the username in `hue.userN` in `settings.yaml` instead).
-4. `johomu --check-config`, then restart the service.
+4. `sudo johomu --check-config`, then restart the service.
 
 Existing bridges are untouched throughout - no username needs re-entering.
 
@@ -137,7 +137,7 @@ still find it - `systemctl status johomu` shows what the service itself sees.
 
 1. `sudo johomu-set-credential hue-userN --remove`
 2. Clear the address: `sudo johomu-set-credential --set-field hue.hostN ""`
-3. `johomu --check-config`, then restart the service.
+3. `sudo johomu --check-config`, then restart the service.
 
 Do both steps before restarting: between them the bridge has an address but no username,
 which `--check-config` reports and the collector skips. Leave the number unused rather than
@@ -150,7 +150,7 @@ in InfluxDB under its own `host` tag - it is not deleted.
    `sudo johomu-set-credential --set-field hue.hostN <new address>`
 2. Generate a username on the new bridge, then `sudo johomu-set-credential hue-userN`.
    This overwrites the stored username; there is no need to remove it first.
-3. `johomu --check-config`, then restart the service.
+3. `sudo johomu --check-config`, then restart the service.
 
 Three things worth knowing, none of them obvious:
 
@@ -465,12 +465,13 @@ each setting in the file it belongs in.  A setting in the wrong file is refused 
 `--check-config`, naming the file it belongs in; a setting the rule does not know is a fixed
 setting.
 
-Where the collector settings live follows the state directory: under systemd it is the unit's
-`StateDirectory` (`/var/lib/johomu`), and anywhere else it is the directory `settings.yaml` is in.
-So to check a packaged install's configuration by hand, give the state directory as the unit
-does:
-
-    sudo STATE_DIRECTORY=/var/lib/johomu johomu --settings /etc/johomu/settings.yaml --check-config
+The collector settings live in the state directory, with the controls and everything the
+service writes.  On a packaged install that is `/var/lib/johomu`, and `johomu` run by hand uses
+the same files as the service with no options: `sudo johomu --check-config` checks
+`/etc/johomu/settings.yaml`, `/var/lib/johomu/collectors.yaml` and the stored controls, and
+says which files it checked.  Run as root, it does its work as the `johomu` user, who owns the
+state directory, so nothing it writes there is left owned by root.  In a source checkout the
+state directory is the one `settings.yaml` is in.  `--settings` and `--state-dir` name others.
 
 By default, `johomu` starts one worker per source listed in the `sources` setting. Each
 source runs in its own loop using its own `interval`.
@@ -572,9 +573,9 @@ and it will output all the data returned as json. When `sources` is configured i
 - To print the data rather than send it to InfluxDB, run `johomu --source hue --print` and
   it will output the
 parsed data structure as json.
-- To check `settings.yaml` is valid without starting any collectors, run `johomu
-  --check-config`. It prints
-`Configuration OK` and exits 0, or exits 1 with details of what's wrong.
+- To check the configuration is valid without starting any collectors, run `johomu
+  --check-config`. It says on stderr which files it checks, then prints `Configuration OK` and
+  exits 0, or exits 1 with details of what's wrong.
 - To print the installed version, run `johomu --version`.
 
 Configuration options for multi-source mode:
@@ -1073,15 +1074,19 @@ same constants, so a connected model composing a control is not guessing.
 Usage
 -----
 >$ ./.venv/bin/johomu --help  
->usage: johomu [-h] [--version] [--settings SETTINGS] [--check-config] [-v] [-d] [-p] [-s SOURCE] [--control CONTROL] [--heartbeat-fd HEARTBEAT_FD]
+>usage: johomu [-h] [--version] [--settings SETTINGS] [--state-dir STATE_DIR] [--check-config] [-v] [-d] [-p] [-s SOURCE] [--control CONTROL] [--heartbeat-fd HEARTBEAT_FD]
 >
 >Collect from smart-home and energy devices into InfluxDB, run control loops and serve MCP
 >
 >options:  
 > &emsp; -h, --help            show this help message and exit  
 > &emsp; --version             show program's version number and exit  
-> &emsp; --settings SETTINGS   path to the settings file (default: settings.yaml in the project root)  
-> &emsp; --check-config        validate settings.yaml and exit (0 if valid, 1 if invalid)  
+> &emsp; --settings SETTINGS   path to the fixed settings file (default: /etc/johomu/settings.yaml on a packaged install, otherwise settings.yaml in the
+> &emsp;                       project root)  
+> &emsp; --state-dir STATE_DIR  directory holding collectors.yaml, the controls and everything the service writes (default: the unit's StateDirectory
+> &emsp;                       under systemd, /var/lib/johomu with a packaged install's own settings file, otherwise the directory the settings file is in)  
+> &emsp; --check-config        validate the fixed settings, the collector settings and the stored controls, say which files were checked, and exit (0
+> &emsp;                       if valid, 1 if invalid)  
 > &emsp; -v, --verbose         enable DEBUG-level logging (overrides the 'loglevel' settings.yaml key)  
 > &emsp; -d, --dump            dump the data to the console one time and exit. This requires a source to be specified  
 > &emsp; -p, --print           print the raw data rather than sending it to InfluxDB  
