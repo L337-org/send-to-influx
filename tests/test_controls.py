@@ -1254,7 +1254,7 @@ class TestASourceThisInstallationHasDisabled:
         errors = validate_control("conservatory", a_valid_control(), self._disabling(state_directory, "hue"))
         assert (
             "devices['heater_far']: source 'hue' is disabled: it is not in the 'sources:' list in the "
-            "settings file. Add it there to use it in a control"
+            "collector settings (collectors.yaml). Add it there to use it in a control"
         ) in errors
 
     def test_an_input_source_that_is_disabled_is_refused(self, state_directory):

@@ -148,7 +148,9 @@ def test_at_least_one_file_is_searched():
     # The developer's own settings.yaml is gitignored and holds real credentials; it must never
     # be read by this test, whatever the pattern list says.
     assert "settings.yaml" not in names
+    assert "collectors.yaml" not in names
     assert "example_settings.yaml" in names
+    assert "example_collectors.yaml" in names
     # Files the first, suffix-allowlist version silently skipped. Named individually so the hole
     # cannot reopen: the maintainer scripts have no extension and are exactly where a comment
     # would cite an issue key.
@@ -1836,10 +1838,10 @@ def test_every_source_declares_a_default_max_age():
     )
 
 
-def test_the_example_settings_quote_the_real_per_source_defaults():
+def test_the_example_collectors_quote_the_real_per_source_defaults():
     """A default written into the shipped example must be the one the code uses.
 
-    example_settings.yaml documents `minimum_interval` and `max_age` per source and names
+    example_collectors.yaml documents `minimum_interval` and `max_age` per source and names
     each default in the comment above it. Those numbers live on the handler classes, so a
     hand-written copy in a YAML comment is exactly the kind of thing that is right the day
     it is written and wrong six months later - and wrong in the file an operator trusts.
@@ -1848,7 +1850,7 @@ def test_the_example_settings_quote_the_real_per_source_defaults():
     """
     from johomu.general import known_sources, source_class
 
-    text = (REPO_ROOT / "example_settings.yaml").read_text(encoding="utf-8")
+    text = (REPO_ROOT / "example_collectors.yaml").read_text(encoding="utf-8")
     wrong, missing = [], []
     for source in sorted(known_sources()):
         handler = source_class(source)
@@ -1863,8 +1865,8 @@ def test_the_example_settings_quote_the_real_per_source_defaults():
                 missing.append(f"{source}.{key}")
             elif {int(found.group(1)), int(found.group(2))} != {expected}:
                 wrong.append(f"{source}.{key}: example says {found.group(1)}/{found.group(2)}, code says {expected}")
-    assert not missing, "sources documented in example_settings.yaml without these keys: " + ", ".join(missing)
-    assert not wrong, "example_settings.yaml disagrees with the handler classes: " + "; ".join(wrong)
+    assert not missing, "sources documented in example_collectors.yaml without these keys: " + ", ".join(missing)
+    assert not wrong, "example_collectors.yaml disagrees with the handler classes: " + "; ".join(wrong)
 
 
 def _pattern_text(node):

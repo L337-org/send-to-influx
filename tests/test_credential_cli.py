@@ -1788,3 +1788,120 @@ class TestUsageNamesTheCommandAsInvoked:
 
         monkeypatch.setattr(sys, "argv", [argv0])
         assert credential_cli._build_parser().format_usage().startswith(f"usage: {Path(argv0).name} ")
+
+
+class TestCollectorSettingsFile:
+    """Collector settings are written to collectors.yaml, in a directory the service owns."""
+
+    def test_set_field_writes_a_collector_setting_to_the_collector_file(self, tmp_path):
+        settings_path = tmp_path / "settings.yaml"
+        settings_path.write_text("openmeteo:\n  insecure: false\n")
+        collectors = tmp_path / "collectors.yaml"
+        collectors.write_text("openmeteo:\n  latitude: 0\n")
+        _cmd_set_field("openmeteo.latitude", "51.5", str(settings_path), str(collectors))
+        assert yaml.safe_load(collectors.read_text())["openmeteo"]["latitude"] == "51.5"
+        assert settings_path.read_text() == "openmeteo:\n  insecure: false\n"
+
+    def test_set_field_writes_a_fixed_setting_to_the_settings_file(self, tmp_path):
+        settings_path = tmp_path / "settings.yaml"
+        settings_path.write_text('hue:\n  host: "old.example.com"\n')
+        collectors = tmp_path / "collectors.yaml"
+        collectors.write_text("hue:\n  interval: 300\n")
+        _cmd_set_field("hue.host", "new.example.com", str(settings_path), str(collectors))
+        assert yaml.safe_load(settings_path.read_text())["hue"]["host"] == "new.example.com"
+        assert collectors.read_text() == "hue:\n  interval: 300\n"
+
+    def test_enable_source_writes_the_collector_file(self, tmp_path, monkeypatch):
+        settings_path = tmp_path / "settings.yaml"
+        settings_path.write_text("influx:\n  url: x\n")
+        collectors = tmp_path / "collectors.yaml"
+        collectors.write_text("sources:\n")
+        monkeypatch.setattr("os.geteuid", lambda: 0)
+        code = main(["--enable-source", "zappi", "--settings", str(settings_path), "--collectors", str(collectors)])
+        assert code == 0
+        assert yaml.safe_load(collectors.read_text())["sources"] == ["zappi"]
+        assert settings_path.read_text() == "influx:\n  url: x\n"
+
+    def test_ensure_section_adds_each_half_from_its_own_example(self, tmp_path):
+        examples = tmp_path / "share"
+        examples.mkdir()
+        (examples / "example_settings.yaml").write_text("# Hue\nhue:\n  host: 'h'\n  user: 'u'\n")
+        (examples / "example_collectors.yaml").write_text("# Hue\nhue:\n  interval: 300\n")
+        settings_path = tmp_path / "settings.yaml"
+        settings_path.write_text("influx:\n  url: x\n")
+        collectors = tmp_path / "collectors.yaml"
+        collectors.write_text("sources:\n")
+        credential_cli._cmd_ensure_section(
+            "hue", str(settings_path), str(examples / "example_settings.yaml"), str(collectors)
+        )
+        assert yaml.safe_load(settings_path.read_text())["hue"] == {"host": "h", "user": "u"}
+        assert yaml.safe_load(collectors.read_text())["hue"] == {"interval": 300}
+
+    def test_ensure_section_refuses_a_section_neither_example_has(self, tmp_path):
+        examples = tmp_path / "share"
+        examples.mkdir()
+        (examples / "example_settings.yaml").write_text("influx:\n  url: x\n")
+        (examples / "example_collectors.yaml").write_text("sources:\n")
+        with pytest.raises(CredentialCliError, match="no 'nosuch:' section"):
+            credential_cli._cmd_ensure_section(
+                "nosuch", str(tmp_path / "settings.yaml"), str(examples / "example_settings.yaml"), str(tmp_path / "c")
+            )
+
+
+class TestUntrustedDirectory:
+    """A symlink in a directory the service controls is never followed by this tool as root.
+
+    Root's own directories, and the caller's, are trusted: the existing behaviour of writing
+    through a symlinked settings.yaml is kept there.
+    """
+
+    def _untrusted(self, monkeypatch):
+        monkeypatch.setattr(credential_cli, "_in_trusted_directory", lambda path: False)
+
+    def test_reading_a_planted_symlink_is_refused(self, tmp_path, monkeypatch):
+        target = tmp_path / "target.yaml"
+        target.write_text("sources:\n  - hue\n")
+        link = tmp_path / "collectors.yaml"
+        link.symlink_to(target)
+        self._untrusted(monkeypatch)
+        with pytest.raises(CredentialCliError, match="could not read"):
+            _cmd_enable_source("zappi", str(link))
+        assert target.read_text() == "sources:\n  - hue\n"
+
+    def test_writing_over_a_planted_symlink_is_refused_and_touches_neither(self, tmp_path, monkeypatch):
+        target = tmp_path / "target.yaml"
+        target.write_text("precious\n")
+        link = tmp_path / "collectors.yaml"
+        link.symlink_to(target)
+        self._untrusted(monkeypatch)
+        with pytest.raises(OSError, match="refusing to replace a symlink"):
+            credential_cli._atomic_write(str(link), "sources:\n")
+        assert target.read_text() == "precious\n"
+        assert link.is_symlink()
+        assert [p.name for p in tmp_path.iterdir() if p.name.startswith("tmp")] == []  # no temporary file left
+
+    def test_ownership_is_set_through_the_file_not_its_name(self, tmp_path, monkeypatch):
+        # A path-based chown of the temporary file could be steered by swapping its name.
+        settings = tmp_path / "collectors.yaml"
+        settings.write_text("sources:\n")
+        self._untrusted(monkeypatch)
+        with (
+            patch("johomu.credential_cli.os.chown") as chown,
+            patch("johomu.credential_cli.os.chmod") as chmod,
+            patch("johomu.credential_cli.os.fchown") as fchown,
+        ):
+            credential_cli._atomic_write(str(settings), "sources:\n  - hue\n")
+        chown.assert_not_called()
+        chmod.assert_not_called()
+        fchown.assert_called_once()
+        assert settings.read_text() == "sources:\n  - hue\n"
+
+    def test_a_directory_others_can_write_is_untrusted(self, tmp_path):
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        assert credential_cli._in_trusted_directory(str(shared / "collectors.yaml")) is False
+
+    def test_the_callers_own_directory_is_trusted(self, tmp_path):
+        tmp_path.chmod(0o700)
+        assert credential_cli._in_trusted_directory(str(tmp_path / "settings.yaml")) is True

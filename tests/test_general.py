@@ -40,6 +40,7 @@ from johomu.general import (
     validate_settings,
 )
 from johomu.exceptions import ConfigError
+from tests.harness.settings_files import write_settings
 
 
 class TestLoadSettings:
@@ -48,8 +49,8 @@ class TestLoadSettings:
     def test_returns_parsed_yaml(self, sample_settings):
         """load_settings returns the parsed YAML dictionary."""
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         try:
             result = load_settings(settings_file=path)
             assert result == sample_settings
@@ -59,8 +60,8 @@ class TestLoadSettings:
     def test_returns_correct_values(self, sample_settings):
         """load_settings returns dictionary with expected keys and values."""
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         try:
             result = load_settings(settings_file=path)
             assert result["sources"] == ["hue", "zappi", "speedtest"]
@@ -99,8 +100,8 @@ class TestLoadSettings:
     def test_loads_from_yaml_extension(self, sample_settings):
         """load_settings reads a file with the .yaml extension."""
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         try:
             result = load_settings(settings_file=path)
             assert result == sample_settings
@@ -112,8 +113,7 @@ class TestLoadSettings:
         with tempfile.TemporaryDirectory() as tmp:
             yml_path = os.path.join(tmp, "settings.yml")
             yaml_path = os.path.join(tmp, "settings.yaml")
-            with open(yml_path, "w", encoding="utf8") as f:
-                yaml.dump(sample_settings, f)
+            write_settings(yml_path, sample_settings)
             result = load_settings(settings_file=yaml_path)
             assert result == sample_settings
 
@@ -126,10 +126,8 @@ class TestLoadSettings:
         with tempfile.TemporaryDirectory() as tmp:
             yml_path = os.path.join(tmp, "settings.yml")
             yaml_path = os.path.join(tmp, "settings.yaml")
-            with open(yml_path, "w", encoding="utf8") as f:
-                yaml.dump(sample_settings, f)
-            with open(yaml_path, "w", encoding="utf8") as f:
-                yaml.dump(yaml_settings, f)
+            write_settings(yml_path, sample_settings)
+            write_settings(yaml_path, yaml_settings)
             result = load_settings(settings_file=yaml_path)
             assert result["stagger_seconds"] == 999
 
@@ -137,8 +135,8 @@ class TestLoadSettings:
         """load_settings labels validation error logs with the real resolved path, not 'settings.yaml'."""
         del sample_settings["influx"]["url"]
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         try:
             with caplog.at_level("CRITICAL"):
                 with pytest.raises(ConfigError):
@@ -1599,7 +1597,7 @@ class TestWhichSourcesAreEnabled:
         assert disabled_source_problem("hue", frozenset({"hue"})) is None
         assert disabled_source_problem("Hue", frozenset({"hue"})) is None
         assert disabled_source_problem("hue", frozenset()) == (
-            "source 'hue' is disabled: it is not in the 'sources:' list in the settings file. "
+            "source 'hue' is disabled: it is not in the 'sources:' list in the collector settings (collectors.yaml). "
             "Add it there to use it in a control"
         )
 

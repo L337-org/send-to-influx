@@ -26,8 +26,10 @@ from johomu.general import (
     listed_sources,
     next_collection_time,
     render_values,
+    resolve_state_dir,
     streams,
 )
+from johomu.settings_split import collectors_path
 from johomu.influx import InfluxWriteError, escape_key_or_tag_value, worker_label
 from johomu.exceptions import ConfigError, NotPublishedError, SourceConnectionError
 from johomu.control_record import log_record_destination
@@ -767,6 +769,22 @@ def register_thread_dump_handler() -> None:
         logging.warning("Could not register SIGUSR1 thread-dump handler: %r", exc)
 
 
+def _collectors_file(args):
+    """Return the collector settings file this run reads, for messages that point at it.
+
+    Named in full because where it lives depends on how the process was started: the state
+    directory under systemd, beside the settings file otherwise.  An operator checking a
+    packaged install by hand is the one who needs to see which file was read.
+
+    Args:
+        args (argparse.Namespace): parsed CLI arguments
+
+    Returns:
+        str: the path
+    """
+    return collectors_path(resolve_state_dir(args.settings))
+
+
 def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
     """Stop with a clear message when there is nothing to collect.
 
@@ -801,7 +819,8 @@ def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
     if not requested:
         logging.critical(
             "No sources are configured - nothing to collect. Enable at least one source in "
-            "the 'sources:' list (see example_settings.yaml)."
+            "the 'sources:' list in %s (see example_collectors.yaml).",
+            _collectors_file(args),
         )
     else:
         logging.critical("Nothing to collect: no worker could be started for %s.", ", ".join(requested))
@@ -892,7 +911,7 @@ def _check_config_and_exit(settings, args):
     if not _requested_sources(settings, args):
         print(
             "Configuration error: no sources are configured - nothing would be collected. "
-            "Enable at least one source in the 'sources:' list.",
+            f"Enable at least one source in the 'sources:' list in {_collectors_file(args)}.",
             file=sys.stderr,
         )
         sys.exit(1)

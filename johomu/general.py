@@ -27,6 +27,7 @@ from johomu.credentials import (
     slot_credential_names,
 )
 from johomu.exceptions import ConfigError, JohomuError
+from johomu.settings_split import COLLECTOR, FIXED, collectors_path, merge, misplaced
 
 DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 3
@@ -534,8 +535,8 @@ def disabled_source_problem(source, enabled):
     if source.lower() in enabled:
         return None
     return (
-        f"source {source!r} is disabled: it is not in the 'sources:' list in the settings file. "
-        f"Add it there to use it in a control"
+        f"source {source!r} is disabled: it is not in the 'sources:' list in the collector settings "
+        f"(collectors.yaml). Add it there to use it in a control"
     )
 
 
@@ -1921,6 +1922,7 @@ def load_settings(settings_file=None):
 
         raw_settings_snapshot = copy.deepcopy(settings)
         _enforce_settings_file_permissions(settings_path, raw_settings_snapshot)
+        settings = _with_collector_settings(settings, settings_path, settings_file)
         settings = apply_credential_substitution(settings)
         settings = _clear_unsubstituted_credential_sentinels(settings)
 
@@ -1934,6 +1936,57 @@ def load_settings(settings_file=None):
     except yaml.YAMLError as e:
         logging.critical("Error in %s - %s", settings_path, e)
         raise ConfigError(f"Error in {settings_path} - {render_external(e)}") from e
+
+
+def _with_collector_settings(settings, settings_path, settings_file):
+    """Return the fixed settings combined with the collector settings beside them.
+
+    The collector settings live in their own file in the state directory, which the service can
+    write and ``/etc`` is not; see :mod:`johomu.settings_split`.  A missing file means no
+    collector settings yet, which validates as "nothing configured" rather than failing, so a
+    fresh install starts the same way it always has.
+
+    Args:
+        settings (dict): the parsed fixed settings
+        settings_path (str): where they were read from, for messages
+        settings_file (str or None): the settings path the process was started with, which
+            anchors the state directory off systemd
+
+    Returns:
+        dict: the merged settings
+
+    Raises:
+        ConfigError: the collector file is unparseable or not a mapping, or either file holds a
+            setting that belongs in the other
+    """
+    collectors_file = collectors_path(resolve_state_dir(settings_file))
+    try:
+        with open(collectors_file, encoding="utf8") as f:
+            collectors = yaml.safe_load(f)
+    except FileNotFoundError:
+        collectors = None
+    except yaml.YAMLError as e:
+        raise ConfigError(f"Error in {collectors_file} - {render_external(e)}") from e
+    if collectors is None:
+        collectors = {}
+    if not isinstance(collectors, dict):
+        raise ConfigError(f"{collectors_file} must hold a mapping of settings (got {type(collectors).__name__})")
+    errors = []
+    in_fixed = misplaced(settings, FIXED)
+    if in_fixed:
+        errors.append(
+            f"{settings_path} holds collector settings, which belong in {collectors_file}: {', '.join(in_fixed)}"
+        )
+    in_collector = misplaced(collectors, COLLECTOR)
+    if in_collector:
+        errors.append(
+            f"{collectors_file} holds fixed settings, which belong in {settings_path}: {', '.join(in_collector)}"
+        )
+    if errors:
+        raise ConfigError(
+            "; ".join(errors) + '.  See the README\'s "Settings files" section for which settings go where.'
+        )
+    return merge(settings, collectors)
 
 
 #: The two things in a failure message that move while the failure does not: an object's

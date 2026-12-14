@@ -9,7 +9,6 @@ import stat
 import tempfile
 from pathlib import Path
 import pytest
-import yaml
 from johomu.credentials import (
     CREDENTIAL_FIELDS,
     apply_credential_substitution,
@@ -26,6 +25,7 @@ from johomu.credentials import (
 from johomu.exceptions import InternalError
 from johomu.general import load_settings
 from johomu.exceptions import ConfigError
+from tests.harness.settings_files import write_settings
 
 
 class TestApplyCredentialSubstitution:
@@ -128,8 +128,8 @@ class TestSettingsFilePermissionCheck:
 
     def _write_settings(self, settings, mode):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(settings, f)
             path = f.name
+        write_settings(path, settings)
         os.chmod(path, mode)
         return path
 
@@ -292,8 +292,8 @@ class TestClearUnsubstitutedCredentialSentinels:
         sample_settings["hue"]["host2"] = "bridge2.example.com"
         sample_settings["hue"]["user2"] = sentinel_for("hue-user2")
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         try:
             result = load_settings(settings_file=path)
@@ -309,8 +309,8 @@ class TestClearUnsubstitutedCredentialSentinels:
         sample_settings["influx"]["user"] = sentinel_for("influx-user")
         sample_settings["influx"]["password"] = sentinel_for("influx-password")
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         try:
             with pytest.raises(ConfigError):
@@ -334,8 +334,8 @@ class TestClearUnsubstitutedCredentialSentinels:
         sample_settings["sources"] = ["zappi"]
         sample_settings["zappi"] = {"interval": 300, "bucket": "zappi_bucket", "serial": "12345"}
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         try:
             with pytest.raises(ConfigError, match="migrated to systemd-creds but could not be loaded"):

@@ -24,6 +24,7 @@ from johomu.general import next_collection_time
 from johomu.speedtest import Speedtest
 from johomu.influx import DataHandler, InfluxWriteError
 from johomu.writer import InfluxWriter
+from tests.harness.settings_files import write_settings_text
 
 
 class TestSignalHandler:
@@ -434,7 +435,9 @@ class TestMain:
         that's exactly the code path a fully-mocked test can't catch a gap in.
         """
         settings_path = tmp_path / "settings.yaml"
-        settings_path.write_text("""
+        write_settings_text(
+            settings_path,
+            """
 sources:
   - "hue"
 influx:
@@ -446,7 +449,8 @@ hue:
   interval: 300
 octopus:
   db: octopus_db
-""")
+""",
+        )
         with (
             patch("johomu.cli.signal.signal"),
             patch("johomu.cli.print") as mock_print,
@@ -2091,12 +2095,12 @@ class TestOutputStreams:
         """The verdict answers the question asked, so it belongs on stdout; the failure is
         diagnostics. Exit codes unchanged either way."""
         good = tmp_path / "good.yaml"
-        good.write_text(
+        write_settings_text(
+            good,
             "sources: [hue]\n"
             "influx: {url: 'http://x', db: home, user: u, password: p}\n"
-            "hue: {host: h, user: t, interval: 5, db: home}\n"
+            "hue: {host: h, user: t, interval: 5, db: home}\n",
         )
-        good.chmod(0o600)
         with patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(good)]):
             with pytest.raises(SystemExit) as excinfo:
                 cli.main()
@@ -3413,7 +3417,9 @@ class TestCollectingAtATimeOfDay:
     def test_check_config_refuses_a_malformed_time(self, tmp_path, capsys):
         """End to end through the real validation, as an operator meets it."""
         settings_path = tmp_path / "settings.yaml"
-        settings_path.write_text("""
+        write_settings_text(
+            settings_path,
+            """
 sources:
   - "speedtest"
 influx:
@@ -3424,7 +3430,8 @@ speedtest:
   db: speedtest_db
   interval: 82800
   at: 23:59
-""")
+""",
+        )
         with (
             patch("johomu.cli.signal.signal"),
             patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(settings_path)]),

@@ -988,10 +988,10 @@ class TestThePlugState:
         result = self._parsed(settings, {"sno": "12345", "frq": 50, "pst": "B1"})
         assert "pst" not in result and "plug_state" not in result
 
-    def test_the_example_settings_collect_pst(self):
+    def test_the_example_collectors_collect_pst(self):
         import pathlib
 
         import yaml
 
-        example = pathlib.Path(__file__).resolve().parent.parent / "example_settings.yaml"
+        example = pathlib.Path(__file__).resolve().parent.parent / "example_collectors.yaml"
         assert "pst" in yaml.safe_load(example.read_text(encoding="utf-8"))["zappi"]["fields"]

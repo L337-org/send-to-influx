@@ -1346,7 +1346,7 @@ class TestADisabledSourceIsNeverBuilt:
             with source_handler("Hue", frozenset({"openmeteo"})):
                 pass
         assert str(raised.value) == (
-            "source 'Hue' is disabled: it is not in the 'sources:' list in the settings file. "
+            "source 'Hue' is disabled: it is not in the 'sources:' list in the collector settings (collectors.yaml). "
             "Add it there to use it in a control"
         )
         assert built == []
