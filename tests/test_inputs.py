@@ -17,7 +17,7 @@ import random
 import signal
 
 # Spawning a real holder is the point of these tests: the properties are the kernel's. The
-# hygiene guard that routes process execution through toinflux.process scopes itself to
+# hygiene guard that routes process execution through johomu.process scopes itself to
 # product code, so this import is within the rule rather than an exception to it.
 import subprocess
 import sys
@@ -29,9 +29,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from toinflux.exceptions import ConfigError, SourceConnectionError, ToolParamError
-from toinflux.influx import InfluxWriteError
-from toinflux.inputs import (
+from johomu.exceptions import ConfigError, SourceConnectionError, ToolParamError
+from johomu.influx import InfluxWriteError
+from johomu.inputs import (
     _usable_age,
     MAX_LOCK_BACKOFF,
     MIN_LOCK_BACKOFF,
@@ -66,10 +66,10 @@ def _fields_have_been_written(monkeypatch):
     The never-written check asks InfluxDB, which these tests do not run; most of them are
     about something else and want the original "no point" failure.
     """
-    from toinflux.influx import MeasurementKeys
+    from johomu.influx import MeasurementKeys
 
     monkeypatch.setattr(
-        "toinflux.inputs.discover_measurement_keys",
+        "johomu.inputs.discover_measurement_keys",
         lambda *a, **k: MeasurementKeys(field_types=_EveryField(), tag_keys=frozenset()),
     )
 
@@ -94,7 +94,7 @@ def _holder_script(hold_seconds):
     return textwrap.dedent(f"""
         import sys, time
         sys.path.insert(0, {os.path.dirname(os.path.dirname(os.path.abspath(__file__)))!r})
-        from toinflux.inputs import fetch_lock
+        from johomu.inputs import fetch_lock
         with fetch_lock("probe", budget=5) as held:
             print("held" if held else "gave-up", flush=True)
             time.sleep({hold_seconds})
@@ -138,7 +138,7 @@ class TestResolveMinimumInterval:
         for one under development, and it must not be silently zero."""
         handler = MagicMock()
         handler.MINIMUM_INTERVAL = None
-        monkeypatch.setattr("toinflux.inputs.source_class", lambda source: handler)
+        monkeypatch.setattr("johomu.inputs.source_class", lambda source: handler)
         assert resolve_minimum_interval("hue", {"hue": {"interval": 300}}) == 300.0
 
     def test_zero_is_a_floor_rather_than_a_missing_value(self):
@@ -182,7 +182,7 @@ class TestResolveMinimumInterval:
         operator looking at a journal line rather than at this code."""
         handler = MagicMock()
         handler.MINIMUM_INTERVAL = None
-        monkeypatch.setattr("toinflux.inputs.source_class", lambda source: handler)
+        monkeypatch.setattr("johomu.inputs.source_class", lambda source: handler)
         with pytest.raises(ConfigError, match="'hue.interval' is required"):
             resolve_minimum_interval("hue", {"hue": {"db": "x"}})
 
@@ -211,7 +211,7 @@ class TestResolveMinimumInterval:
         floor of None would fail much later, somewhere less obvious."""
         handler = MagicMock()
         handler.MINIMUM_INTERVAL = None
-        monkeypatch.setattr("toinflux.inputs.source_class", lambda source: handler)
+        monkeypatch.setattr("johomu.inputs.source_class", lambda source: handler)
         with pytest.raises(ConfigError, match="'hue.interval' must be a number of seconds"):
             resolve_minimum_interval("hue", {"hue": {"interval": "300"}})
 
@@ -264,10 +264,10 @@ class TestAStoredReadIsScopedToItsInstance:
         handler.instance = "Front_Door"
         handler.mcp_tag_filters.return_value = {}
         handler.source_settings = {"db": "x"}
-        monkeypatch.setattr("toinflux.inputs.build_latest_query", fake_build)
-        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
-        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
-        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: ([], []))
+        monkeypatch.setattr("johomu.inputs.build_latest_query", fake_build)
+        monkeypatch.setattr("johomu.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("johomu.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("johomu.inputs.single_series", lambda series: ([], []))
         handler_reading(None, SETTINGS, handler, "stateValue")
         assert seen["filters"] == {"device": "Front_Door"}
 
@@ -284,8 +284,8 @@ class TestASourceWhoseLiveReadCoversEveryInstance:
     def _nuki(self, monkeypatch, tmp_path, data, instance):
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data=data, instance_tag="device", covers_all=True)
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(None))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         spec = {"source": "nuki", "field": "stateValue", "max_age": 900}
         if instance is not None:
             spec["instance"] = instance
@@ -360,11 +360,11 @@ class TestTheValueIsAlwaysANumber:
         own they say nothing about the contract holding - which I checked by removing the
         call and watching them stay green.
         """
-        monkeypatch.setattr("toinflux.inputs.get_class", _reading_handler)
-        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
-        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("johomu.inputs.get_class", _reading_handler)
+        monkeypatch.setattr("johomu.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("johomu.inputs.run_query", lambda *a: [])
         monkeypatch.setattr(
-            "toinflux.inputs.single_series",
+            "johomu.inputs.single_series",
             lambda series: (["time", "status"], [[1000, "locked"]]),
         )
         with pytest.raises(ConfigError, match="which a control cannot act on"):
@@ -374,8 +374,8 @@ class TestTheValueIsAlwaysANumber:
         """And through read_input, because the live read is a second way in."""
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"status": "locked"})
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(None))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(ConfigError, match="which a control cannot act on"):
             read_input(None, SETTINGS, {"source": "hue", "field": "status", "max_age": 900})
 
@@ -414,8 +414,8 @@ class TestTheDefaultMaxAge:
         the class."""
         stored = InputReading(value=1.0, timestamp=0.0, age=200.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         settings = {**SETTINGS, "carbonintensity": {"interval": 1800, "db": "x", "max_age": 100}}
         spec = {"source": "carbonintensity", "field": "intensity_actual", "max_age": 5000}
         # The input says 5000 and wins over the settings' 100, so 200s old is still fresh.
@@ -716,7 +716,7 @@ class TestStoredReading:
         control document, so it is a configuration fault: stop, and no retry helps. A caller
         catching ConfigError to mean "stop" would otherwise miss it entirely.
         """
-        monkeypatch.setattr("toinflux.inputs.get_class", _recording_handler())
+        monkeypatch.setattr("johomu.inputs.get_class", _recording_handler())
         with pytest.raises(ConfigError, match="unusable field"):
             stored_reading(None, SETTINGS, "hue", "temp\nDROP MEASUREMENT hue")
 
@@ -745,9 +745,9 @@ class TestStoredReading:
         The outer quoting guards against the inner message format changing, so the test has
         to supply an inner exception whose text is genuinely raw.
         """
-        monkeypatch.setattr("toinflux.inputs.get_class", _recording_handler())
+        monkeypatch.setattr("johomu.inputs.get_class", _recording_handler())
         monkeypatch.setattr(
-            "toinflux.inputs.build_latest_query",
+            "johomu.inputs.build_latest_query",
             MagicMock(side_effect=ToolParamError("invalid field name: temp\nDROP MEASUREMENT hue")),
         )
         with pytest.raises(ConfigError) as raised:
@@ -760,10 +760,10 @@ class TestStoredReading:
         until someone runs with -s, and then wrong rather than broken."""
         seen = {}
 
-        monkeypatch.setattr("toinflux.inputs.get_class", _recording_handler(seen))
-        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
-        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
-        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: ([], []))
+        monkeypatch.setattr("johomu.inputs.get_class", _recording_handler(seen))
+        monkeypatch.setattr("johomu.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("johomu.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("johomu.inputs.single_series", lambda series: ([], []))
         stored_reading(None, SETTINGS, "hue", "temperature", "bridge1", "/etc/other.yaml")
         assert seen == {"source": "hue", "settings_file": "/etc/other.yaml", "instance": "bridge1"}
 
@@ -774,8 +774,8 @@ class TestReadInput:
     def test_a_fresh_stored_value_never_touches_the_device(self, monkeypatch):
         stored = InputReading(value=19.5, timestamp=1000.0, age=100.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         assert read_input(None, SETTINGS, SPEC) is stored
         handler.get_data.assert_not_called()
 
@@ -785,8 +785,8 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(data={"temperature": 21.0, "humidity": 55.0})
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         reading = read_input(None, SETTINGS, SPEC, now=9999.0)
         # Age 0 because this handler set no timestamp of its own; see the two tests below.
         assert (reading.value, reading.live, reading.age) == (21.0, True, 0.0)
@@ -798,8 +798,8 @@ class TestReadInput:
         which every other control's source is polled."""
         stored = InputReading(value=19.5, timestamp=0.0, age=120.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         # 120s old and the control wants 60s, but carbonintensity's floor is 900: the grid
         # publishes half-hourly, so asking sooner spends someone else's capacity for nothing.
         settings = {**SETTINGS, "carbonintensity": {"interval": 1800, "db": "x"}}
@@ -815,8 +815,8 @@ class TestReadInput:
         fresh = InputReading(value=21.0, timestamp=9990.0, age=9.0, live=False)
         handler = _handler()
         readings = iter([stale, fresh])
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(next(readings)))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(next(readings)))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         assert read_input(None, SETTINGS, SPEC) is fresh
         handler.get_data.assert_not_called()
 
@@ -826,9 +826,9 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
-        monkeypatch.setattr("toinflux.inputs.fetch_lock", lambda *a, **k: _never_held())
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.fetch_lock", lambda *a, **k: _never_held())
         with caplog.at_level("WARNING"):
             assert read_input(None, SETTINGS, SPEC) is stored
         handler.get_data.assert_not_called()
@@ -839,8 +839,8 @@ class TestReadInput:
         something and return nothing fresher."""
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(live=False)
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         assert read_input(None, SETTINGS, SPEC) is stored
         handler.get_data.assert_not_called()
 
@@ -850,8 +850,8 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(fails=SourceConnectionError("bridge unreachable"))
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         with caplog.at_level("WARNING"):
             assert read_input(None, SETTINGS, SPEC) is stored
         assert "Live read" in caplog.text
@@ -861,8 +861,8 @@ class TestReadInput:
         "no reading" indistinguishable from a reading of zero at the call site."""
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(fails=SourceConnectionError("bridge unreachable"))
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(None))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(SourceConnectionError, match="no value available for 'temperature'"):
             read_input(None, SETTINGS, SPEC)
 
@@ -876,8 +876,8 @@ class TestReadInput:
         """
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"temperature": 21.0}, timestamp=6000)
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(None))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         reading = read_input(None, SETTINGS, SPEC, now=9600.0)
         assert (reading.timestamp, reading.age, reading.live) == (6000.0, 3600.0, True)
 
@@ -892,8 +892,8 @@ class TestReadInput:
         """
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"temperature": 21.0})
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(None))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         reading = read_input(None, SETTINGS, SPEC, now=9600.5)
         written_at = handler.send_data.call_args.kwargs["timestamp"]
         assert written_at == 9600, "the point should be written at the moment it was read"
@@ -903,8 +903,8 @@ class TestReadInput:
         """The ordinary case: the handler read the device and the point is the moment."""
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"temperature": 21.0}, timestamp=None)
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(None))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         reading = read_input(None, SETTINGS, SPEC, now=9600.0)
         assert (reading.timestamp, reading.age) == (9600.0, 0.0)
 
@@ -917,8 +917,8 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(timeout=float("nan"))
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(ConfigError, match="'hue.timeout' must be a finite number"):
             read_input(None, SETTINGS, SPEC)
 
@@ -933,8 +933,8 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"temperature": 21.0})
         handler.send_data.side_effect = InfluxWriteError("cannot contain a newline")
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(None))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         with caplog.at_level("WARNING"):
             reading = read_input(None, SETTINGS, SPEC, now=9600.0)
         assert (reading.value, reading.live) == (21.0, True)
@@ -950,8 +950,8 @@ class TestReadInput:
         """
         stored = InputReading(value=1.0, timestamp=0.0, age=100.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         settings = {**SETTINGS, "nuki": {"interval": 300, "db": "x"}}
         assert read_input(None, settings, {"source": "nuki", "field": "Front_Door_stateValue"}) is stored
         handler.get_data.assert_not_called()
@@ -963,8 +963,8 @@ class TestReadInput:
         for."""
         stored = InputReading(value=19.5, timestamp=0.0, age=120.0, live=False)
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         # 120s old against carbonintensity's 900s floor: inside it, so no live read.
         settings = {**SETTINGS, "carbonintensity": {"interval": 1800, "db": "x"}}
         spec = {"source": "carbonintensity", "field": "intensity_actual"}
@@ -978,8 +978,8 @@ class TestReadInput:
         refreshed however old it actually gets - the failure mode being that the control
         goes on acting on days-old data without ever falling to its safe state."""
         handler = _handler()
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(None))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(ConfigError, match="max_age for input .temperature."):
             read_input(None, SETTINGS, {**SPEC, "max_age": bad})
 
@@ -994,15 +994,15 @@ class TestReadInput:
     def test_a_misconfigured_source_is_not_degraded_into_a_transient_failure(self, monkeypatch, tmp_path):
         """ConfigError means stop; SourceConnectionError means fail safe and carry on.
 
-        ConfigError is a ToInfluxError, so catching that broadly swallowed it - and Hue's
+        ConfigError is a JohomuError, so catching that broadly swallowed it - and Hue's
         bridge() and MyEnergi's device() both raise it. A misconfigured bridge would have
         read as a device that kept being unreachable, for as long as nobody looked.
         """
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         stored = InputReading(value=19.5, timestamp=0.0, age=5000.0, live=False)
         handler = _handler(fails=ConfigError("no such bridge 'bridge9'"))
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(stored))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(stored))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(ConfigError, match="bridge9"):
             read_input(None, SETTINGS, SPEC)
 
@@ -1026,16 +1026,16 @@ class TestReadInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         reading = InputReading(value=19.5, timestamp=0.0, age=age, live=False)
         handler = _handler(live=live, data={"temperature": 21.0}, fails=fails)
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(reading))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(reading))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         read_input(None, SETTINGS, SPEC)
         handler.session.close.assert_called_once()
 
     def test_a_live_read_missing_the_field_raises_rather_than_inventing_one(self, monkeypatch, tmp_path):
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = _handler(data={"humidity": 55.0})
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: _listed(None))
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: _listed(None))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         with pytest.raises(SourceConnectionError, match="no such field"):
             read_input(None, SETTINGS, SPEC)
 
@@ -1089,7 +1089,7 @@ class TestClosingAHandlerCannotMaskTheRealFailure:
     """
 
     def test_a_close_that_raises_does_not_replace_the_real_exception(self, installation, monkeypatch):
-        from toinflux.exceptions import SourceConnectionError
+        from johomu.exceptions import SourceConnectionError
 
         class _Angry:
             def close(self):
@@ -1100,7 +1100,7 @@ class TestClosingAHandlerCannotMaskTheRealFailure:
                 """
                 raise OSError("the socket had already gone")
 
-        from toinflux.general import get_class as real
+        from johomu.general import get_class as real
 
         def with_an_angry_session(*args, **kwargs):
             """Return a handler whose session refuses to close.
@@ -1116,7 +1116,7 @@ class TestClosingAHandlerCannotMaskTheRealFailure:
             handler.session = _Angry()
             return handler
 
-        monkeypatch.setattr("toinflux.inputs.get_class", with_an_angry_session)
+        monkeypatch.setattr("johomu.inputs.get_class", with_an_angry_session)
         with pytest.raises(SourceConnectionError, match="the real failure"):
             with source_handler("hue", frozenset({"hue"}), settings_file=installation.settings_file):
                 raise SourceConnectionError("the real failure")
@@ -1124,7 +1124,7 @@ class TestClosingAHandlerCannotMaskTheRealFailure:
     def test_and_the_session_is_still_closed_on_the_ordinary_path(self, installation, monkeypatch):
 
         closed = []
-        from toinflux.general import get_class as real
+        from johomu.general import get_class as real
 
         def recording(*args, **kwargs):
             """Return a handler whose close is recorded.
@@ -1147,7 +1147,7 @@ class TestClosingAHandlerCannotMaskTheRealFailure:
             handler.session.close = close
             return handler
 
-        monkeypatch.setattr("toinflux.inputs.get_class", recording)
+        monkeypatch.setattr("johomu.inputs.get_class", recording)
         with source_handler("hue", frozenset({"hue"}), settings_file=installation.settings_file):
             pass
         assert closed == [True]
@@ -1167,6 +1167,11 @@ HANDLER_BUILDERS = frozenset({"get_class", "resolve_handler", "resolve_handlers"
 #: base class is what the search reports, and building one of these is not a second door.
 FACTORY_MODULES = frozenset({"general", "influx", "exceptions", "process", "mcp_common", "control_record"})
 
+#: The command line, which starts the supervisor and so imports the control subsystem, but whose
+#: own job is collecting: it builds a handler per configured source, as it must. Walking into it
+#: would also pull in everything it starts, the MCP layer included, through that one import.
+ENTRY_POINT_MODULES = frozenset({"cli", "__main__"})
+
 
 def _handler_classes():
     """Return every collector class's name and the module it lives in.
@@ -1174,7 +1179,7 @@ def _handler_classes():
     Returns:
         tuple: (class names, module names), both frozensets
     """
-    from toinflux.general import known_sources, source_class
+    from johomu.general import known_sources, source_class
 
     classes = {source_class(name) for name in known_sources()}
     names = {cls.__name__ for cls in classes} | {"DataHandler"}
@@ -1182,28 +1187,28 @@ def _handler_classes():
     return frozenset(names), frozenset(modules)
 
 
-def _toinflux_imports(text):
-    """Return the ``toinflux`` modules a module imports, by short name.
+def _johomu_imports(text):
+    """Return the ``johomu`` modules a module imports, by short name.
 
     Args:
         text (str): a module's source
 
     Returns:
-        set: module names under ``toinflux``
+        set: module names under ``johomu``
     """
     found = set()
     for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("toinflux."):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("johomu."):
             found.add(node.module.split(".")[1])
         elif isinstance(node, ast.Import):
-            found.update(alias.name.split(".")[1] for alias in node.names if alias.name.startswith("toinflux."))
+            found.update(alias.name.split(".")[1] for alias in node.names if alias.name.startswith("johomu."))
     return found
 
 
 def _control_modules():
     """Return the control subsystem's modules, worked out rather than listed.
 
-    Everything the two processes that run controls import, followed through ``toinflux``, plus
+    Everything the two processes that run controls import, followed through ``johomu``, plus
     every module that imports one of those - which is how the MCP layer's control tools come
     in. Derived so that a module added to the subsystem is searched without anybody
     remembering to add it here.
@@ -1211,15 +1216,15 @@ def _control_modules():
     Returns:
         dict: module name to its source text
     """
-    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "toinflux")
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "johomu")
     texts = {}
     for entry in sorted(os.listdir(root)):
         if entry.endswith(".py") and entry != "__init__.py":
             with open(os.path.join(root, entry), encoding="utf-8") as handle:
                 texts[entry[:-3]] = handle.read()
     _names, collectors = _handler_classes()
-    excluded = FACTORY_MODULES | collectors
-    imports = {name: _toinflux_imports(text) & set(texts) for name, text in texts.items()}
+    excluded = FACTORY_MODULES | collectors | ENTRY_POINT_MODULES
+    imports = {name: _johomu_imports(text) & set(texts) for name, text in texts.items()}
     found, pending = set(), ["control_process", "supervision"]
     while pending:
         name = pending.pop()
@@ -1336,7 +1341,7 @@ class TestADisabledSourceIsNeverBuilt:
 
     def test_source_handler_refuses_before_building_anything(self, monkeypatch):
         built = []
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *args, **kwargs: built.append(args))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *args, **kwargs: built.append(args))
         with pytest.raises(ConfigError) as raised:
             with source_handler("Hue", frozenset({"openmeteo"})):
                 pass
@@ -1350,7 +1355,7 @@ class TestADisabledSourceIsNeverBuilt:
         """A read decides from the settings it is given, not from a fresh read of the file, so a
         source not listed in them is refused. A control passes the ones it loaded at start,
         which ``test_a_running_control_s_inputs_keep_the_sources_it_started_with`` holds."""
-        monkeypatch.setattr("toinflux.inputs.get_class", _recording_handler())
+        monkeypatch.setattr("johomu.inputs.get_class", _recording_handler())
         with pytest.raises(ConfigError, match="source 'hue' is disabled"):
             stored_reading(None, {**SETTINGS, "sources": ["nuki"]}, "hue", "temperature")
 
@@ -1374,14 +1379,14 @@ class TestADisabledSourceIsNeverBuilt:
         [
             "get_class('hue')",
             "general.get_class('hue')",
-            "def f():\n    return toinflux.general.get_class('hue')\n",
+            "def f():\n    return johomu.general.get_class('hue')\n",
             "make = get_class\nmake('hue')",
             "resolve_handler('hue', settings, None)",
             "source_class('hue')('hue')",
             "def f(source):\n    cls = source_class(source)\n    return cls(source)\n",
             "Hue('hue')",
-            "from toinflux.philipshue import Hue",
-            "from toinflux.general import get_class as build\nbuild('hue')",
+            "from johomu.philipshue import Hue",
+            "from johomu.general import get_class as build\nbuild('hue')",
             "def g():\n    def source_handler(s):\n        return get_class(s)\n",
         ],
     )
@@ -1425,8 +1430,8 @@ class TestADifference:
             asked.append(kwargs.get("limit", args[5] if len(args) > 5 else 1))
             return list(points)
 
-        monkeypatch.setattr("toinflux.inputs.handler_points", fake_points)
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler or _handler())
+        monkeypatch.setattr("johomu.inputs.handler_points", fake_points)
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler or _handler())
         return asked
 
     def test_a_rising_counter_reads_its_rise(self, monkeypatch):
@@ -1486,10 +1491,10 @@ class TestReadingSeveralStoredPoints:
             seen["limit"] = limit
             return "SELECT 1"
 
-        monkeypatch.setattr("toinflux.inputs.build_latest_query", fake_build)
-        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
-        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
-        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: (["time", "litres_pumped"], rows))
+        monkeypatch.setattr("johomu.inputs.build_latest_query", fake_build)
+        monkeypatch.setattr("johomu.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("johomu.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("johomu.inputs.single_series", lambda series: (["time", "litres_pumped"], rows))
         handler = _handler()
         handler.MCP_MEASUREMENT = None
         handler.source = "hue"
@@ -1531,11 +1536,11 @@ class TestAForecastInput:
         handler.mcp_tag_filters.return_value = {}
         handler.source_settings = {"db": "x", "timeout": 5}
         rows = [] if stamp is None else [[stamp, 420.0]]
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
-        monkeypatch.setattr("toinflux.inputs.build_latest_query", fake_build)
-        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
-        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
-        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: (["time", "solar_forecast_4h"], rows))
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.build_latest_query", fake_build)
+        monkeypatch.setattr("johomu.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("johomu.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("johomu.inputs.single_series", lambda series: (["time", "solar_forecast_4h"], rows))
         return seen, handler
 
     def test_a_fresh_forecast_is_read_from_the_forecast_measurement(self, monkeypatch):
@@ -1590,7 +1595,7 @@ class TestAFieldNeverWritten:
     measurement's field keys tell them apart, and only the first is covered by a fallback."""
 
     def _reading_with_keys(self, monkeypatch, keys, calls=None):
-        from toinflux.influx import MeasurementKeys
+        from johomu.influx import MeasurementKeys
 
         def discover(session, influx, db, measurement):
             if calls is not None:
@@ -1603,13 +1608,13 @@ class TestAFieldNeverWritten:
         handler.MCP_MEASUREMENT = None
         handler.source = "hue"
         handler.source_settings = {"db": "hue_db", "timeout": 5}
-        monkeypatch.setattr("toinflux.inputs.discover_measurement_keys", discover)
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: [])
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.discover_measurement_keys", discover)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: [])
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
         return {"source": "hue", "field": "solar_surplas", "max_age": 900}
 
     def test_one_the_measurement_never_held_is_refused_as_probably_misspelt(self, monkeypatch):
-        from toinflux.exceptions import NeverWrittenError
+        from johomu.exceptions import NeverWrittenError
 
         spec = self._reading_with_keys(monkeypatch, ["solar_surplus"])
         with pytest.raises(NeverWrittenError) as raised:
@@ -1620,7 +1625,7 @@ class TestAFieldNeverWritten:
         assert isinstance(raised.value.__cause__, SourceConnectionError), "why there was no value is kept"
 
     def test_one_that_exists_keeps_the_ordinary_failure(self, monkeypatch):
-        from toinflux.exceptions import NeverWrittenError
+        from johomu.exceptions import NeverWrittenError
 
         spec = self._reading_with_keys(monkeypatch, ["solar_surplas"])
         with pytest.raises(SourceConnectionError) as raised:
@@ -1639,7 +1644,7 @@ class TestAFieldNeverWritten:
     def test_keys_that_cannot_be_read_leave_the_input_unreadable_not_misspelt(self, monkeypatch, caplog):
         """An InfluxDB outage is not evidence of a misspelling, and the read's own failure is
         the one reported."""
-        from toinflux.exceptions import NeverWrittenError
+        from johomu.exceptions import NeverWrittenError
 
         spec = self._reading_with_keys(monkeypatch, SourceConnectionError("InfluxDB unreachable"))
         with caplog.at_level(logging.WARNING), pytest.raises(SourceConnectionError) as raised:
@@ -1653,7 +1658,7 @@ class TestAFieldNeverWritten:
         calls = []
         spec = self._reading_with_keys(monkeypatch, [], calls)
         old = InputReading(value=1.0, timestamp=0.0, age=99999.0, live=False)
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: [old])
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: [old])
         assert read_input(None, SETTINGS, spec) is old
         assert calls == []
 
@@ -1662,7 +1667,7 @@ class TestHistoryPoints:
     """An input's history is read from where a cycle reads it: the same measurement and producer."""
 
     def _read(self, monkeypatch, rows, field="temperature", forecast=False, columns=None):
-        from toinflux.inputs import history_points
+        from johomu.inputs import history_points
 
         seen = {}
 
@@ -1677,10 +1682,10 @@ class TestHistoryPoints:
         handler.FORECAST_HEADER = "sky_forecast,source=somewhere " if forecast else None
         handler.mcp_tag_filters.return_value = {}
         handler.source_settings = {"db": "x"}
-        monkeypatch.setattr("toinflux.inputs.build_range_query", fake_build)
-        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
-        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
-        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: (columns or ["time", field], rows))
+        monkeypatch.setattr("johomu.inputs.build_range_query", fake_build)
+        monkeypatch.setattr("johomu.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("johomu.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("johomu.inputs.single_series", lambda series: (columns or ["time", field], rows))
         return history_points(None, SETTINGS, handler, field, "A", "B", 7), seen
 
     def test_points_come_back_oldest_first_as_numbers(self, monkeypatch):
@@ -1718,7 +1723,7 @@ class TestASideMeasurementInput:
     NOW = 1_796_000_000.0
 
     def _handler(self, section=None):
-        from toinflux.octopus import Octopus
+        from johomu.octopus import Octopus
 
         handler = _handler()
         handler.source = "octopus"
@@ -1736,11 +1741,11 @@ class TestASideMeasurementInput:
             asked.append((measurement, before))
             return "now" if before else "newest"
 
-        monkeypatch.setattr("toinflux.inputs.build_latest_query", build)
-        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
-        monkeypatch.setattr("toinflux.inputs.run_query", lambda session, influx, db, query: query)
+        monkeypatch.setattr("johomu.inputs.build_latest_query", build)
+        monkeypatch.setattr("johomu.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("johomu.inputs.run_query", lambda session, influx, db, query: query)
         monkeypatch.setattr(
-            "toinflux.inputs.single_series",
+            "johomu.inputs.single_series",
             lambda which: (
                 ["time", field],
                 [] if (at_now if which == "now" else newest) is None else [[at_now if which == "now" else newest, 1.0]],
@@ -1801,10 +1806,10 @@ class TestASideMeasurementInput:
 
         handler = self._handler()
         handler.FORECAST_HEADER = "octopus_rates,source=octopus_energy "
-        monkeypatch.setattr("toinflux.inputs.build_range_query", build)
-        monkeypatch.setattr("toinflux.inputs.resolve_db", lambda *a: "db")
-        monkeypatch.setattr("toinflux.inputs.run_query", lambda *a: [])
-        monkeypatch.setattr("toinflux.inputs.single_series", lambda series: (["time", "dispatches"], []))
+        monkeypatch.setattr("johomu.inputs.build_range_query", build)
+        monkeypatch.setattr("johomu.inputs.resolve_db", lambda *a: "db")
+        monkeypatch.setattr("johomu.inputs.run_query", lambda *a: [])
+        monkeypatch.setattr("johomu.inputs.single_series", lambda series: (["time", "dispatches"], []))
         history_points(None, SETTINGS, handler, "dispatches", "A", "B", 7, ahead=True)
         assert seen["measurement"] == "octopus_planned_dispatches", "not the rates beside it"
 
@@ -1812,9 +1817,9 @@ class TestASideMeasurementInput:
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
         handler = self._handler()
         handler.MCP_LIVE_STATE = True
-        monkeypatch.setattr("toinflux.inputs.get_class", lambda *a, **k: handler)
-        monkeypatch.setattr("toinflux.inputs.handler_points", lambda *a, **k: [])
-        monkeypatch.setattr("toinflux.inputs._refuse_never_written", lambda *a, **k: None)
+        monkeypatch.setattr("johomu.inputs.get_class", lambda *a, **k: handler)
+        monkeypatch.setattr("johomu.inputs.handler_points", lambda *a, **k: [])
+        monkeypatch.setattr("johomu.inputs._refuse_never_written", lambda *a, **k: None)
         settings = {
             **SETTINGS,
             "sources": [*SETTINGS["sources"], "octopus"],

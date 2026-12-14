@@ -4,19 +4,19 @@
 # MCP server internals
 
 Deep detail behind the MCP server summary in [../AGENTS.md](../AGENTS.md). Read this before
-changing anything under `toinflux/mcp*.py` or `toinflux/mcpserver.py`.
+changing anything under `johomu/mcp*.py` or `johomu/mcpserver.py`.
 
-## What it is (`toinflux/mcpserver.py`)
+## What it is (`johomu/mcpserver.py`)
 
 The optional remote MCP server (5.0) is not a `DataHandler`. It is this project's first
 inbound-network-facing component: a Streamable-HTTP server on the official `mcp` SDK's `MCPServer`
 (`FastMCP` before the SDK's 2.0 rename) with a built-in OAuth 2.1 authorization server, run in its
 own daemon thread with `anyio` inside it. Nothing else in the synchronous codebase changes.
-`sendtoinflux.py`'s `maybe_start_mcp_server()` starts it, skipped in `--print`/`--dump`.
+`johomu/cli.py`'s `maybe_start_mcp_server()` starts it, skipped in `--print`/`--dump`.
 
 It is enabled iff both `mcp.user` and `mcp.password` are set - credentials-present is the
 enablement mechanism, and one without the other is a `ConfigError`, via
-`mcp_block_errors()`/`mcp_enabled()` in `toinflux/general.py`.
+`mcp_block_errors()`/`mcp_enabled()` in `johomu/general.py`.
 
 `mcp.disabled: true` forces it off and skips the coherence check entirely. That override exists
 because blanking the YAML fields cannot reach a coherent disabled state once the password has
@@ -60,7 +60,7 @@ is worth more than refusing earlier with a second copy of the matching rules tha
 
 ## OAuth storage and login
 
-`SendToInfluxOAuthProvider` + `OAuthStateStore` persist dynamic client registrations and refresh
+`JohomuOAuthProvider` + `OAuthStateStore` persist dynamic client registrations and refresh
 tokens across restarts in `mcp.state_file` (default `mcp-oauth-state.json` beside settings.yaml,
 the one path the packaged service's sandbox guarantees writable), written atomically at 0600, with
 refresh tokens stored as SHA-256 hashes only. postinst restarts the service on every upgrade, so
@@ -95,13 +95,13 @@ service start rather than in CI.
 deliberately the empty string, because empty-means-disabled is the block's enablement mechanism and
 `--remove` reverting to `""` is exactly the disabled state.
 
-Import the `mcp` SDK only inside `toinflux/mcpserver.py`, lazily and gated on `mcp_enabled()`, like
+Import the `mcp` SDK only inside `johomu/mcpserver.py`, lazily and gated on `mcp_enabled()`, like
 `paho-mqtt` in the MQTT transport. Unlike paho it is **not** pure Python: its chain needs
 `pydantic_core`, `rpds-py`, `cffi` and `cryptography`, all compiled with no fallback, which is what
 the packaging section's compiled-wheel matrix exists for; the build fails loudly if a locked
 version lacks a wheel for a supported minor or architecture.
 
-## Write tools (`toinflux/mcp_write.py`, `register_write_tools()`)
+## Write tools (`johomu/mcp_write.py`, `register_write_tools()`)
 
 The server is read-only by default. A source becomes controllable only when it is both
 `MCP_WRITABLE` - a class flag, Hue and Speedtest today - *and* the operator opts in with
@@ -121,12 +121,12 @@ staying off.
   earlier single generic `set_device_state`.
 - Per-call handler and session lifecycle, and the `ToolParamError`-vs-`SourceConnectionError`
   split, match the read tools. The shared plumbing - `resolve_handler`, `close_session`,
-  `configured_sources` - lives in `toinflux/mcp_common.py`, which every tool module imports from
+  `configured_sources` - lives in `johomu/mcp_common.py`, which every tool module imports from
   rather than from each other. Log every applied write at INFO.
 - This is the project's first device-control capability and gets a dedicated `/security-review`
   before the feature branch merges to `main`.
 
-### Hue (`toinflux/philipshue.py`): `hue_list_devices` and `hue_set_light`
+### Hue (`johomu/philipshue.py`): `hue_list_devices` and `hue_set_light`
 
 `mcp_set_device_state()` resolves the target against the live device list from
 `mcp_list_writable_devices()`, the write allowlist, which also reports each light's capabilities.
@@ -198,7 +198,7 @@ Ask first whether the caller persists.
 ### Multi-bridge Hue writes
 
 Both write tools cover every configured bridge via `resolve_handlers()` in
-`toinflux/mcp_common.py` - one handler per bridge, built from the same `expand_sources()` the
+`johomu/mcp_common.py` - one handler per bridge, built from the same `expand_sources()` the
 collectors use, so the MCP surface and the collectors cannot disagree about which bridges exist.
 
 `hue_list_devices` labels each device with its `bridge` and reports an unreachable bridge under
@@ -215,7 +215,7 @@ parameters: each handler already resolves a device within its own bridge, and th
 which handler to ask. The write opt-in stays per *source* (`hue.mcp_read_write`), not per bridge -
 one estate, one settings block, one switch.
 
-### Speedtest (`toinflux/speedtest.py`): `speedtest_run`
+### Speedtest (`johomu/speedtest.py`): `speedtest_run`
 
 No arguments, via `mcp_trigger_run()`. It runs a test on the local host only - separate hosts run
 separate processes with no listener, so cross-host triggering is not possible and this is kept
@@ -296,7 +296,7 @@ systemd is present asserts the server actually binds `127.0.0.1:8420` under the 
 sandbox - the real test that the hardening and `LoadCredentialEncrypted` do not break the
 network-facing server.
 
-## Control tools (`toinflux/mcp_controls.py`, `register_control_tools()`)
+## Control tools (`johomu/mcp_controls.py`, `register_control_tools()`)
 
 The tools come in two tiers behind two switches.
 
@@ -340,7 +340,7 @@ and 2.7 servers in `tests/integration/test_control_devices_influxdb.py`, which i
 InfluxQL is accepted - the unit tests answer from a list.
 
 **`fit_control_model` is registered only where `controls.db` is set**, for the same reason, and
-does its work in `toinflux/plant_model.py`, which imports nothing from the MCP layer so a
+does its work in `johomu/plant_model.py`, which imports nothing from the MCP layer so a
 control process can step the same model; read the plant model section of
 [runtime.md](runtime.md) before changing either. It reads the cycles, the device points and each
 input's history itself rather than through `query_history`, because it needs every point of
@@ -395,7 +395,7 @@ Sources offered there come from `configured_sources()`, the same list the collec
 input is read from stored data: a source nothing collects has nothing to read, and offering it
 describes a different installation.
 
-## Read tools (`toinflux/mcp_read.py`, `register_read_tools()`)
+## Read tools (`johomu/mcp_read.py`, `register_read_tools()`)
 
 `list_sources`, `list_fields`, `query_history`, `get_current_state`, `get_data_range` and
 `get_documentation` expose each configured collector's live and historical state, domain-aware
@@ -462,7 +462,7 @@ reason `register_resources()` gives it a `schema://` resource and no `state://` 
 reads past forecasts beside the actuals unchanged; a future range needs an explicit ISO end, since
 relative ranges only look back. A control does not name `<source>_forecast`, which is not in
 `configured_sources()`: it names the forecast field on the forecasting source itself, and
-`toinflux/inputs.py` reads it from the forecast measurement, where `validate_control_sources()`
+`johomu/inputs.py` reads it from the forecast measurement, where `validate_control_sources()`
 has checked it is collected. See `CONTROLS.md`, "Reading a forecast".
 
 ### So are side measurements
@@ -547,7 +547,7 @@ cannot drift from what the tools expose. `list_sources` carries each source's `M
 
 ### The log is read from files, and every line is external text
 
-`read_logs`/`_read_logs_result` read `<state directory>/logs/` through `toinflux.logs.read_entries`,
+`read_logs`/`_read_logs_result` read `<state directory>/logs/` through `johomu.logs.read_entries`,
 then cap and render. A log line can carry a device or lock name, so each message and detail line
 goes through `render_external()`; a line break has already split the line by then, so what that
 catches is a terminal escape or other control character inside one. The caps are the entry count
@@ -750,11 +750,11 @@ Blocking InfluxDB HTTP runs in a worker thread via `anyio.to_thread.run_sync`, s
 stall the server's async event loop.
 
 `ToolParamError` - a bad field, time, aggregation or device, shared by the read and write tools and
-defined in `toinflux/exceptions.py` - is a non-retryable caller mistake and surfaces to the model as
+defined in `johomu/exceptions.py` - is a non-retryable caller mistake and surfaces to the model as
 a tool error. `SourceConnectionError` is a transient transport failure the collector loop would
 retry. Keep the two distinct.
 
-## Dashboard panels (`toinflux/mcp_dashboards.py`, `register_dashboard_tools()`)
+## Dashboard panels (`johomu/mcp_dashboards.py`, `register_dashboard_tools()`)
 
 One tool, `suggest_dashboard_panels`, turning a source's schema into what a Grafana panel needs: per
 field an InfluxQL query, a panel type, the aggregation to use, the aggregations to avoid, a Grafana
@@ -853,7 +853,7 @@ and return data, the value-mapping shape, and every unit id. The panels this too
 assembled into a real dashboard, saved, and re-executed through `/api/ds/query` to confirm each
 returns rows.
 
-## Resources (`toinflux/mcp_resources.py`, `register_resources()`)
+## Resources (`johomu/mcp_resources.py`, `register_resources()`)
 
 The addressable and listable view of the same read data. The design rule is **anything exposed as a
 resource is also a tool**, because MCP clients use resources in limited ways and the tools stay the
@@ -869,7 +869,7 @@ source's snapshot and schema directly. `current_state_result` and `list_fields_r
 `mcp_read` for exactly this reason: the resources module imports them rather than reaching into
 privates.
 
-## Prompts (`toinflux/mcp_prompts.py`, `register_prompts()`)
+## Prompts (`johomu/mcp_prompts.py`, `register_prompts()`)
 
 Parameterised task templates the user invokes from the client. They add no capability, only orient
 the model on how to combine the tools.
@@ -936,7 +936,7 @@ designed that way - the reasoning belongs here, where a person loads it, not on 
 
 ## Register every tool through `register_tool()`
 
-`register_tool()` in `toinflux/mcp_common.py` exists for a version trap the budget guard caught on
+`register_tool()` in `johomu/mcp_common.py` exists for a version trap the budget guard caught on
 its first CI run.
 
 CPython 3.13 strips a docstring's leading indentation at compile time; 3.11-3.12 do not, and the SDK
@@ -952,7 +952,7 @@ not the figures.
 `register_tool()` passes `description=inspect.cleandoc(fn.__doc__)`, so every supported version
 advertises the same bytes. Two guards, because one cannot do it: the *effect* is asserted - no
 advertised description carries an indented line - which is real on 3.11-3.12 and trivially true on
-3.13+; and the *source* is asserted - `@server.tool(` appears in no `toinflux/mcp*.py` module, discovered
+3.13+; and the *source* is asserted - `@server.tool(` appears in no `johomu/mcp*.py` module, discovered
 by glob rather than named, because a hand-kept list is one somebody forgets to extend - which is the
 only check that fails on the machine where the mistake is made.
 
@@ -965,7 +965,7 @@ above run on every version.
 ### Translate anticipated failures, and never with a bare `except Exception`
 
 `register_tool()` translates the two anticipated failures into the SDK's `ToolError`, and
-`_register_resource()` in `toinflux/mcp_resources.py` does the same with `ResourceError`.
+`_register_resource()` in `johomu/mcp_resources.py` does the same with `ResourceError`.
 
 Since 2.1.0 the SDK decides what a failure tells the caller purely by its type. A `ToolError` or
 `ResourceError` keeps its message and is logged at INFO; anything else is treated as a crash, the
@@ -975,14 +975,14 @@ plain `Exception`, so without the translation every deliberate message this serv
 withheld and every ordinary caller mistake is logged as a crash. Both registrars share one
 `translate_failures()`, so which failures count as anticipated is decided once.
 
-**Catch the one base class, `ToInfluxError`**, never a list of subclasses: the base is what makes a
+**Catch the one base class, `JohomuError`**, never a list of subclasses: the base is what makes a
 new project exception covered by inheriting, and a list goes stale silently - every failure of the
 omitted type reaches the model with its message withheld.
 
 Equally, never widen it to `except Exception`. Dressing a bug up as a deliberate failure loses what
 the SDK's rule protects: a bare `AttributeError` would reach the model as though it were an
 instruction to the caller, with no traceback logged.  For the same reason `InternalError`, which
-the code raises where it catches its own bug, is not a `ToInfluxError`.
+the code raises where it catches its own bug, is not a `JohomuError`.
 
 The wrapper matches the tool's own sync/async-ness, because the SDK decides whether to await by
 asking `is_async_callable(fn)`. An async wrapper around a sync tool would run its body on the event

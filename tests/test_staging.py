@@ -14,9 +14,9 @@ from types import MappingProxyType
 
 import pytest
 
-from toinflux.exceptions import ConfigError
-from toinflux.rules import RuleEvaluationError
-from toinflux.staging import (
+from johomu.exceptions import ConfigError
+from johomu.rules import RuleEvaluationError
+from johomu.staging import (
     Dwell,
     Stage,
     bracket,
@@ -285,7 +285,7 @@ class TestValuesThatCannotBeOrdered:
 
     def test_the_rule_language_can_actually_produce_one(self):
         """So the guard above is not defending against a value that cannot arrive."""
-        from toinflux.rules import parse_rule
+        from johomu.rules import parse_rule
 
         assert parse_rule("1e400").evaluate({}) == float("inf")
 

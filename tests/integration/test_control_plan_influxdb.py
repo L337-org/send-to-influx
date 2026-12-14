@@ -19,13 +19,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 
 from tests.harness.installation import Installation
-from toinflux.control_record import ControlRecord
-from toinflux.general import load_settings
-from toinflux.influx import run_query
-from toinflux.lookahead import Outlook
-from toinflux.mcpserver import build_mcp_server
-from toinflux.plant_model import PlantModel
-from toinflux.planner import Option, Plan, Step, make_plan
+from johomu.control_record import ControlRecord
+from johomu.general import load_settings
+from johomu.influx import run_query
+from johomu.lookahead import Outlook
+from johomu.mcpserver import build_mcp_server
+from johomu.plant_model import PlantModel
+from johomu.planner import Option, Plan, Step, make_plan
 
 pytestmark = pytest.mark.integration
 

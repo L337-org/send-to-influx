@@ -1,12 +1,12 @@
-"""Unit tests for toinflux.philipshue (Hue)."""
+"""Unit tests for johomu.philipshue (Hue)."""
 
 import logging
 from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from toinflux.philipshue import Hue, _url_host, Bridge, bridge_field_names, enumerate_bridges
-from toinflux.exceptions import SourceConnectionError
+from johomu.philipshue import Hue, _url_host, Bridge, bridge_field_names, enumerate_bridges
+from johomu.exceptions import SourceConnectionError
 
 
 class TestHue:
@@ -14,7 +14,7 @@ class TestHue:
 
     def test_get_data_sets_influx_header_and_returns_parsed_data(self, sample_settings):
         """get_data sets influx_header and returns parse_hue_data result."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             with patch.object(Hue, "parse_hue_data", return_value={"room1": 21.5}) as mock_parse:
                 hue = Hue(source="hue")
@@ -26,7 +26,7 @@ class TestHue:
 
     def test_get_data_from_hue_bridge_returns_json_on_success(self, sample_settings):
         """get_data_from_hue_bridge returns parsed JSON when request succeeds."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             mock_response = MagicMock()
@@ -37,7 +37,7 @@ class TestHue:
 
     def test_get_data_from_hue_bridge_raises_on_request_exception(self, sample_settings):
         """get_data_from_hue_bridge raises SourceConnectionError on requests exception."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             with patch.object(hue.session, "get") as mock_get:
@@ -54,7 +54,7 @@ class TestHue:
         raised KeyError('sensors') out of the parse instead of this module's own error. The
         write path has always called raise_for_status; this is the read path catching up.
         """
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             mock_response = MagicMock()
@@ -66,7 +66,7 @@ class TestHue:
 
     def test_get_data_from_hue_bridge_skips_tls_verification_by_default(self, sample_settings):
         """get_data_from_hue_bridge defaults to verify=False (backward-compatible with self-signed bridge certs)."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             mock_response = MagicMock()
@@ -78,7 +78,7 @@ class TestHue:
     def test_get_data_from_hue_bridge_verifies_tls_when_insecure_false(self, sample_settings):
         """get_data_from_hue_bridge passes verify=True when hue.insecure is explicitly false."""
         settings = {**sample_settings, "hue": {**sample_settings["hue"], "insecure": False}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             hue = Hue(source="hue")
             mock_response = MagicMock()
@@ -90,19 +90,19 @@ class TestHue:
     def test_get_data_from_hue_bridge_suppresses_warning_only_when_insecure(self, sample_settings):
         """get_data_from_hue_bridge only suppresses InsecureRequestWarning when insecure is true."""
         settings = {**sample_settings, "hue": {**sample_settings["hue"], "insecure": False}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             hue = Hue(source="hue")
             mock_response = MagicMock()
             mock_response.json.return_value = {"sensors": {}, "lights": {}}
             with patch.object(hue.session, "get", return_value=mock_response):
-                with patch("toinflux.philipshue.warnings.simplefilter") as mock_simplefilter:
+                with patch("johomu.philipshue.warnings.simplefilter") as mock_simplefilter:
                     hue.get_data_from_hue_bridge()
                     mock_simplefilter.assert_not_called()
 
     def test_get_data_from_hue_bridge_raises_on_api_error_list(self, sample_settings):
         """get_data_from_hue_bridge raises SourceConnectionError when API returns error list."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             mock_response = MagicMock()
@@ -113,7 +113,7 @@ class TestHue:
 
     def test_get_data_from_hue_bridge_raises_on_empty_list(self, sample_settings):
         """An empty JSON list must fail cleanly, not raise IndexError from hue_data[0]."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             mock_response = MagicMock()
@@ -124,7 +124,7 @@ class TestHue:
 
     def test_get_data_from_hue_bridge_raises_on_unparseable_body(self, sample_settings):
         """A non-JSON body raises SourceConnectionError, not an unhandled ValueError."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             mock_response = MagicMock()
@@ -145,7 +145,7 @@ class TestHue:
         them agreed with, and during a bridge outage one control produced two of them per
         cycle from this path alone.
         """
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             failure = requests.exceptions.ConnectTimeout("connection timed out")
@@ -160,12 +160,12 @@ class TestHue:
         light names - so a key of the name alone reports one bulb and silently swallows the
         other. It must also not say it once a cycle: a control commands its driven devices
         every cycle whether or not the value changed."""
-        from toinflux.philipshue import _CLAMP_PROBLEMS
+        from johomu.philipshue import _CLAMP_PROBLEMS
 
         # Module level and shared, so a previous test's key would decide this one's outcome.
         _CLAMP_PROBLEMS._seen.clear()
         caps = {"color_temp": True, "ct_range": (153, 500)}
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             first, second = Hue(source="hue"), Hue(source="hue")
         first.instance, second.instance = "bridge-one", "bridge-two"
         with caplog.at_level(logging.WARNING):
@@ -179,7 +179,7 @@ class TestHue:
         """hue_device_name_to_name uses sensors mapping when in settings."""
         settings = {**sample_settings}
         settings["hue"] = {**settings["hue"], "sensors": {"Device A": "Mapped_Name"}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             hue = Hue(source="hue")
             assert hue.hue_device_name_to_name("Device A") == "Mapped_Name"
@@ -187,7 +187,7 @@ class TestHue:
 
     def test_hue_device_name_to_name_replaces_spaces_with_underscores(self, sample_settings):
         """hue_device_name_to_name replaces spaces with underscores."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             assert hue.hue_device_name_to_name("Room 1 Sensor") == "Room_1_Sensor"
@@ -198,7 +198,7 @@ class TestHue:
         s = settings["hue"].copy()
         s.pop("sensors", None)
         settings["hue"] = s
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             hue = Hue(source="hue")
             assert hue.hue_device_name_to_name("My Sensor") == "My_Sensor"
@@ -206,7 +206,7 @@ class TestHue:
     def test_parse_hue_data_temperature_celsius(self, sample_settings):
         """parse_hue_data converts ZLLTemperature to Celsius."""
         settings = {**sample_settings, "hue": {**sample_settings["hue"], "temperature_units": "C"}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             hue = Hue(source="hue")
             hue_data = {
@@ -222,7 +222,7 @@ class TestHue:
     def test_parse_hue_data_temperature_fahrenheit(self, sample_settings):
         """parse_hue_data converts ZLLTemperature to Fahrenheit when configured."""
         settings = {**sample_settings, "hue": {**sample_settings["hue"], "temperature_units": "F"}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             hue = Hue(source="hue")
             hue_data = {
@@ -238,7 +238,7 @@ class TestHue:
     def test_parse_hue_data_temperature_kelvin(self, sample_settings):
         """parse_hue_data converts ZLLTemperature to Kelvin when configured."""
         settings = {**sample_settings, "hue": {**sample_settings["hue"], "temperature_units": "K"}}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             hue = Hue(source="hue")
             # 0 centidegrees C = 0°C -> 273.15 K
@@ -254,7 +254,7 @@ class TestHue:
 
     def test_parse_hue_data_light_level(self, sample_settings):
         """parse_hue_data converts ZLLLightLevel to lux."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             hue_data = {
@@ -270,7 +270,7 @@ class TestHue:
 
     def test_parse_hue_data_presence(self, sample_settings):
         """parse_hue_data converts ZLLPresence to 0 or 1."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             hue_data = {
@@ -287,7 +287,7 @@ class TestHue:
 
     def test_parse_hue_data_lights_on_dimmable(self, sample_settings):
         """parse_hue_data converts dimmable light bri to percentage."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             hue_data = {
@@ -302,7 +302,7 @@ class TestHue:
 
     def test_parse_hue_data_lights_off(self, sample_settings):
         """parse_hue_data sets 0 when light is off."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             hue = Hue(source="hue")
             hue_data = {
@@ -361,7 +361,7 @@ class TestHueIpv6Host:
     @staticmethod
     def _hue_with_host(sample_settings, host):
         settings = {**sample_settings, "hue": {**sample_settings["hue"], "host": host}}
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             return Hue(source="hue")
 
     def test_read_path_brackets_a_bare_ipv6_host(self, sample_settings):
@@ -422,7 +422,7 @@ class TestHueTokenRedaction:
         else:
             hue_cfg["user"] = token
         settings = {**sample_settings, "hue": hue_cfg}
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             return Hue(source="hue")
 
     def test_connection_error_redacts_the_token_from_the_exception(self, sample_settings, caplog):
@@ -516,7 +516,7 @@ class TestHueTokenRedaction:
         was after, without the fatal-at-load-time behaviour that would have taken the whole
         service down on a fresh install.
         """
-        from toinflux.exceptions import ConfigError
+        from johomu.exceptions import ConfigError
 
         hue = self._hue(sample_settings, token="")
         with pytest.raises(ConfigError) as excinfo:
@@ -543,7 +543,7 @@ class TestHueTokenRedaction:
                 "user2": "TOKEN_B",
             },
         }
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             hue = Hue(source="hue", instance="a.example.com")
         cleaned = hue._redact("url /api/TOKEN_A failed, and /api/TOKEN_B also failed")
         assert "TOKEN_A" not in cleaned and "TOKEN_B" not in cleaned
@@ -561,13 +561,13 @@ class TestASlotFieldIsWholeString:
 
     @pytest.mark.parametrize("field", ["host2\n", "user2\n", "host\n", "host2 "])
     def test_a_field_with_trailing_text_names_no_slot(self, field):
-        from toinflux.philipshue import _parse_slot_field
+        from johomu.philipshue import _parse_slot_field
 
         assert _parse_slot_field(field) == (None, None)
 
     @pytest.mark.parametrize("field,slot", [("host", 1), ("host2", 2), ("user17", 17)])
     def test_a_plain_field_still_names_its_slot(self, field, slot):
-        from toinflux.philipshue import _parse_slot_field
+        from johomu.philipshue import _parse_slot_field
 
         assert _parse_slot_field(field)[0] == slot
 
@@ -782,8 +782,8 @@ class TestEnumerateBridges:
         "must be a mapping (got NoneType)" - true but misleading, since the problem is
         that it isn't there rather than that it's the wrong type.
         """
-        from toinflux.general import validate_settings
-        from toinflux.exceptions import ConfigError
+        from johomu.general import validate_settings
+        from johomu.exceptions import ConfigError
 
         settings = {"influx": {"url": "http://x", "token": "t", "org": "o"}, "sources": ["hue"]}
         with pytest.raises(ConfigError) as excinfo:
@@ -818,7 +818,7 @@ class TestBridgeResolution:
             "hue": {"db": "hue_db", "interval": 300, "host": "a.example.com", "user": "tok-a", **hue_fields},
             "influx": {"url": "http://influx", "token": "t", "org": "o"},
         }
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             return Hue(source="hue", instance=instance)
 
     def test_no_instance_resolves_to_the_first_configured_bridge(self):
@@ -864,7 +864,7 @@ class TestBridgeResolution:
     def test_unknown_instance_is_a_config_error(self):
         """A worker outliving a configuration change must stop, not loop against a bridge
         that is no longer configured."""
-        from toinflux.exceptions import ConfigError
+        from johomu.exceptions import ConfigError
 
         hue = self._hue(instance="gone.example.com")
         with pytest.raises(ConfigError) as excinfo:
@@ -874,7 +874,7 @@ class TestBridgeResolution:
 
     def test_malformed_block_is_a_config_error(self):
         """Enumeration errors surface as a ConfigError rather than being collected from."""
-        from toinflux.exceptions import ConfigError
+        from johomu.exceptions import ConfigError
 
         hue = self._hue(host2="a.example.com", user2="tok-b")  # duplicate of slot 1
         with pytest.raises(ConfigError) as excinfo:
@@ -890,7 +890,7 @@ class TestHostNewlineRejected:
     second point nobody configured."""
 
     def test_a_newline_in_a_bridge_host_is_refused(self):
-        from toinflux.philipshue import enumerate_bridges
+        from johomu.philipshue import enumerate_bridges
 
         evil = "a.example.com" + chr(10) + "hue,host=Injected f=1"
         bridges, errors, _ = enumerate_bridges({"host": evil, "user": "tok"})
@@ -898,14 +898,14 @@ class TestHostNewlineRejected:
         assert "must not contain a newline" in errors[0]
 
     def test_a_carriage_return_is_refused_too(self):
-        from toinflux.philipshue import enumerate_bridges
+        from johomu.philipshue import enumerate_bridges
 
         bridges, errors, _ = enumerate_bridges({"host": "a" + chr(13) + "b", "user": "tok"})
         assert bridges == []
         assert "must not contain a newline" in errors[0]
 
     def test_a_normal_host_is_unaffected(self):
-        from toinflux.philipshue import enumerate_bridges
+        from johomu.philipshue import enumerate_bridges
 
         bridges, errors, _ = enumerate_bridges({"host": "a.example.com", "user": "tok"})
         assert errors == []
@@ -933,7 +933,7 @@ _BRIDGE_PAYLOAD = {
 def _hue(sample_settings, **hue_overrides):
     """A Hue handler on mocked settings, with the bridge response stubbed."""
     sample_settings["hue"].update(hue_overrides)
-    with patch("toinflux.influx.load_settings", return_value=sample_settings):
+    with patch("johomu.influx.load_settings", return_value=sample_settings):
         return Hue(source="hue")
 
 
@@ -980,7 +980,7 @@ class TestHueWritesDeviceClasses:
 
     def test_a_point_per_device_goes_to_its_own_measurement(self, sample_settings):
         hue = self._collected(sample_settings)
-        with patch("toinflux.influx.DataHandler.send_data") as base:
+        with patch("johomu.influx.DataHandler.send_data") as base:
             hue.send_data()
         headers = [c.kwargs.get("data") for c in base.call_args_list]
         classes = [d["class"] for d in headers if isinstance(d, dict) and "class" in d]
@@ -990,7 +990,7 @@ class TestHueWritesDeviceClasses:
         # The readings must be written by the base implementation exactly as before; the
         # description is an addition, never a replacement.
         hue = self._collected(sample_settings)
-        with patch("toinflux.influx.DataHandler.send_data") as base:
+        with patch("johomu.influx.DataHandler.send_data") as base:
             hue.send_data()
         first = base.call_args_list[0]
         assert first.kwargs.get("data") is None, "the data write is the base's default path"
@@ -998,7 +998,7 @@ class TestHueWritesDeviceClasses:
     def test_a_failed_description_never_fails_the_collection(self, sample_settings, caplog):
         # A schema annotation that cannot be written is not a reason to declare a
         # successful collection failed, and the worker must not back off for it.
-        from toinflux.influx import InfluxWriteError
+        from johomu.influx import InfluxWriteError
 
         hue = self._collected(sample_settings)
         calls = []
@@ -1008,7 +1008,7 @@ class TestHueWritesDeviceClasses:
             if kwargs.get("data") is not None:
                 raise InfluxWriteError("nope")
 
-        with patch("toinflux.influx.DataHandler.send_data", side_effect=_fail_after_data):
+        with patch("johomu.influx.DataHandler.send_data", side_effect=_fail_after_data):
             with caplog.at_level("WARNING"):
                 hue.send_data()
         assert "Could not record Hue device classes" in caplog.text
@@ -1016,10 +1016,10 @@ class TestHueWritesDeviceClasses:
     def test_a_failed_data_write_still_raises(self, sample_settings):
         # The other direction: the contract the worker relies on is untouched. The failure is a
         # point that cannot be written at all; an outage never raises, the writer holds those.
-        from toinflux.influx import InfluxWriteError
+        from johomu.influx import InfluxWriteError
 
         hue = self._collected(sample_settings)
-        with patch("toinflux.influx.DataHandler.send_data", side_effect=InfluxWriteError("cannot contain a newline")):
+        with patch("johomu.influx.DataHandler.send_data", side_effect=InfluxWriteError("cannot contain a newline")):
             with pytest.raises(InfluxWriteError):
                 hue.send_data()
 
@@ -1033,7 +1033,7 @@ class TestHueWritesDeviceClasses:
         def _record(self, data=None, timestamp=None, use_buffer=True):
             written.append(self.influx_header.split(",")[0])
 
-        with patch("toinflux.influx.DataHandler.send_data", _record):
+        with patch("johomu.influx.DataHandler.send_data", _record):
             hue.send_data()
             original = hue.influx_header
             hue.influx_header = "collector_status,source=hue,host=x "
@@ -1057,7 +1057,7 @@ class TestHueWritesDeviceClasses:
         def _record(self, data=None, timestamp=None, use_buffer=True, flush=True):
             written.append(self.influx_header.split(",")[0])
 
-        with patch("toinflux.influx.DataHandler.send_data", _record):
+        with patch("johomu.influx.DataHandler.send_data", _record):
             hue.influx_header = "collector_status,source=hue,host=x "
             hue.send_data(data={"ok": 0, "consecutive_failures": 3}, use_buffer=False)
         assert "hue_devices" not in written
@@ -1073,14 +1073,14 @@ class TestHueWritesDeviceClasses:
             hue.get_data()
         assert hue._device_classes == {}
         written = []
-        with patch("toinflux.influx.DataHandler.send_data", lambda self, **kw: written.append(self.influx_header)):
+        with patch("johomu.influx.DataHandler.send_data", lambda self, **kw: written.append(self.influx_header)):
             hue.send_data()
         assert written == ["hue,host=hue.example.com "], written
 
     def test_the_original_header_is_restored(self, sample_settings):
         hue = self._collected(sample_settings)
         before = hue.influx_header
-        with patch("toinflux.influx.DataHandler.send_data"):
+        with patch("johomu.influx.DataHandler.send_data"):
             hue.send_data()
         assert hue.influx_header == before
 
@@ -1089,7 +1089,7 @@ class TestHueFieldMetadata:
     """Reading the description back, which is what gives a per-install field a unit."""
 
     def _series(self, pairs):
-        from toinflux.influx import QuerySeries
+        from johomu.influx import QuerySeries
 
         # One series per (device, host), which is how the grouped query answers.
         return [
@@ -1099,7 +1099,7 @@ class TestHueFieldMetadata:
 
     def _metadata(self, sample_settings, pairs, **overrides):
         hue = _hue(sample_settings, **overrides)
-        with patch("toinflux.mcp_read.run_query", return_value=self._series(pairs)):
+        with patch("johomu.mcp_read.run_query", return_value=self._series(pairs)):
             return hue.mcp_field_metadata()
 
     def test_each_class_becomes_a_unit_and_a_kind(self, sample_settings):
@@ -1134,7 +1134,7 @@ class TestHueFieldMetadata:
         # series and last() silently picks a winner, so the ambiguity check below could
         # never fire. The query text is the contract with InfluxDB here.
         hue = _hue(sample_settings)
-        with patch("toinflux.mcp_read.run_query", return_value=[]) as query:
+        with patch("johomu.mcp_read.run_query", return_value=[]) as query:
             hue.mcp_field_metadata()
         assert query.call_args.args[-1] == ('SELECT last("class") FROM "hue_devices" GROUP BY "device", "host"')
 
@@ -1163,14 +1163,14 @@ class TestHueFieldMetadata:
         # Metadata is an annotation. A live current-state read must not fail because the
         # annotation could not be resolved.
         hue = _hue(sample_settings)
-        with patch("toinflux.mcp_read.run_query", side_effect=SourceConnectionError("down")):
+        with patch("johomu.mcp_read.run_query", side_effect=SourceConnectionError("down")):
             assert hue.mcp_field_metadata() == {}
 
     def test_a_series_with_no_device_tag_is_skipped_not_guessed(self, sample_settings):
         # The same reasoning as discover_tag_values' own guard: a malformed series must
         # not become a field description, because a wrong unit on a real field is worse
         # than none. Reachable only if the grouped query ever answers without its tag.
-        from toinflux.influx import QuerySeries
+        from johomu.influx import QuerySeries
 
         hue = _hue(sample_settings)
         series = [
@@ -1178,11 +1178,11 @@ class TestHueFieldMetadata:
             QuerySeries(tags={"device": "Study_Temp"}, columns=["time", "last"], values=[]),
             QuerySeries(tags={"device": "Study_Light"}, columns=["time", "last"], values=[[0, "ZLLLightLevel"]]),
         ]
-        with patch("toinflux.mcp_read.run_query", return_value=series):
+        with patch("johomu.mcp_read.run_query", return_value=series):
             meta = hue.mcp_field_metadata()
         assert set(meta) == {"Study_Light"}, "only the well-formed series should describe a field"
 
     def test_nothing_recorded_yet_is_not_an_error(self, sample_settings):
         hue = _hue(sample_settings)
-        with patch("toinflux.mcp_read.run_query", return_value=[]):
+        with patch("johomu.mcp_read.run_query", return_value=[]):
             assert hue.mcp_field_metadata() == {}

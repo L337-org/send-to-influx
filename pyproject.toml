@@ -7,8 +7,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "send-to-influx"
-version = "8.0"
+name = "johomu"
+version = "8.0.0"
 description = "Collect smart-home and energy device metrics into InfluxDB, with an optional MCP server to query and control them through Claude"
 readme = "README.md"
 license = "MIT"
@@ -30,17 +30,19 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/L337-org/send-to-influx"
+Homepage = "https://github.com/L337-org/johomu"
 
 [project.scripts]
-send-to-influx = "sendtoinflux:main"
-send-to-influx-set-credential = "toinflux.credential_cli:main"
-
-[tool.setuptools]
-py-modules = ["sendtoinflux"]
+johomu = "johomu.cli:main"
+johomu-set-credential = "johomu.credential_cli:main"
+# The names before the rename, kept because an installed system runs them: the packaged unit's
+# ExecStart and the /usr/sbin symlink build-deb.sh makes.  test_repo_hygiene.py fails if either
+# names a command not declared here.
+send-to-influx = "johomu.cli:main"
+send-to-influx-set-credential = "johomu.credential_cli:main"
 
 [tool.setuptools.packages.find]
-include = ["toinflux*"]
+include = ["johomu*"]
 
 # Installed by `uv sync` alongside the package itself, which it installs editable.
 [dependency-groups]
@@ -124,7 +126,7 @@ convention = "google"
 # The fully-qualified path through the module the decorator is defined in, which is what ruff
 # matches, not the bare name at the call site. Prompts and resources pass `description=` at
 # registration, so their docstrings reach no client and are not exempt.
-ignore-decorators = ["toinflux.mcp_common.register_tool"]
+ignore-decorators = ["johomu.mcp_common.register_tool"]
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]
@@ -185,7 +187,7 @@ markers = [
 ]
 
 [tool.pyright]
-include = ["toinflux", "sendtoinflux.py", "scripts", "packaging", "tests"]
+include = ["johomu", "scripts", "packaging", "tests"]
 # The minimum supported interpreter, as requires-python and the ruff target-version state it.
 pythonVersion = "3.11"
 # pyright's own default: basic plus possibly-unbound variables, incompatible overrides and

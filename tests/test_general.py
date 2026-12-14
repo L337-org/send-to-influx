@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.general (load_settings, get_class)."""
+"""Unit tests for johomu.general (load_settings, get_class)."""
 
 import calendar
 import logging
@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 import pytest
 import yaml
-from toinflux.general import (
+from johomu.general import (
     IndentedFormatter,
     RepeatingProblem,
     configure_logging,
@@ -39,7 +39,7 @@ from toinflux.general import (
     render_values,
     validate_settings,
 )
-from toinflux.exceptions import ConfigError
+from johomu.exceptions import ConfigError
 
 
 class TestLoadSettings:
@@ -149,7 +149,7 @@ class TestLoadSettings:
 
     def test_defaults_to_settings_yaml_when_omitted(self):
         """load_settings() with no argument resolves to settings.yaml in the project root."""
-        with patch("toinflux.general.open", side_effect=FileNotFoundError):
+        with patch("johomu.general.open", side_effect=FileNotFoundError):
             with pytest.raises(ConfigError):
                 load_settings()
 
@@ -465,7 +465,7 @@ class TestValidateSettings:
 
     def test_absent_or_empty_sources_validates_cleanly(self, sample_settings):
         """An absent or empty sources: list is a valid "nothing configured" state -
-        there is nothing to validate, so this must not raise. sendtoinflux.py's
+        there is nothing to validate, so this must not raise. johomu/cli.py's
         _exit_if_nothing_to_collect() is what stops the process for this state, not
         validation - default_source/DEFAULT_SOURCE were removed outright rather than
         deprecated, so there is no fallback left to check here."""
@@ -565,7 +565,7 @@ class TestSourceExpansion:
         instanced would not have expanded it - the set could silently drift from what the
         code does. It is now derived from the enumerator registry.
         """
-        from toinflux.general import INSTANCED_SOURCES, _INSTANCE_ENUMERATORS
+        from johomu.general import INSTANCED_SOURCES, _INSTANCE_ENUMERATORS
 
         assert INSTANCED_SOURCES == frozenset(_INSTANCE_ENUMERATORS)
         for source in INSTANCED_SOURCES:
@@ -603,54 +603,54 @@ class TestGetClass:
 
     def test_get_class_returns_hue_for_lowercase(self, sample_settings):
         """get_class('hue') returns Hue instance with source 'hue'."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
-            with patch("toinflux.philipshue.Hue") as mock_hue:
+            with patch("johomu.philipshue.Hue") as mock_hue:
                 result = get_class("hue")
                 mock_hue.assert_called_once_with("hue", settings_file=None, instance=None)
                 assert result is mock_hue.return_value
 
     def test_get_class_returns_hue_for_uppercase(self, sample_settings):
         """get_class('Hue') uses capitalised class name and lower source."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
-            with patch("toinflux.philipshue.Hue") as mock_hue:
+            with patch("johomu.philipshue.Hue") as mock_hue:
                 result = get_class("Hue")
                 mock_hue.assert_called_once_with("hue", settings_file=None, instance=None)
                 assert result is mock_hue.return_value
 
     def test_get_class_returns_zappi_for_lowercase(self, sample_settings):
         """get_class('zappi') returns Zappi instance."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
-            with patch("toinflux.myenergi.Zappi") as mock_zappi:
+            with patch("johomu.myenergi.Zappi") as mock_zappi:
                 result = get_class("zappi")
                 mock_zappi.assert_called_once_with("zappi", settings_file=None, instance=None)
                 assert result is mock_zappi.return_value
 
     def test_get_class_returns_speedtest_for_lowercase(self, sample_settings):
         """get_class('speedtest') returns Speedtest instance."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
-            with patch("toinflux.speedtest.Speedtest") as mock_speedtest:
+            with patch("johomu.speedtest.Speedtest") as mock_speedtest:
                 result = get_class("speedtest")
                 mock_speedtest.assert_called_once_with("speedtest", settings_file=None, instance=None)
                 assert result is mock_speedtest.return_value
 
     def test_get_class_returns_speedtest_for_uppercase(self, sample_settings):
         """get_class('Speedtest') uses capitalised class name and lower source."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
-            with patch("toinflux.speedtest.Speedtest") as mock_speedtest:
+            with patch("johomu.speedtest.Speedtest") as mock_speedtest:
                 result = get_class("Speedtest")
                 mock_speedtest.assert_called_once_with("speedtest", settings_file=None, instance=None)
                 assert result is mock_speedtest.return_value
 
     def test_get_class_returns_nuki_for_lowercase(self, sample_settings):
         """get_class('nuki') returns Nuki instance with source 'nuki'."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
-            with patch("toinflux.nuki.Nuki") as mock_nuki:
+            with patch("johomu.nuki.Nuki") as mock_nuki:
                 result = get_class("nuki")
                 mock_nuki.assert_called_once_with("nuki", settings_file=None, instance=None)
                 assert result is mock_nuki.return_value
@@ -668,9 +668,9 @@ class TestGetClass:
 
     def test_get_class_threads_settings_file_through(self, sample_settings):
         """get_class passes an explicit settings_file through to the handler constructor."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
-            with patch("toinflux.philipshue.Hue") as mock_hue:
+            with patch("johomu.philipshue.Hue") as mock_hue:
                 get_class("hue", settings_file="/etc/send-to-influx/settings.yaml")
                 mock_hue.assert_called_once_with(
                     "hue", settings_file="/etc/send-to-influx/settings.yaml", instance=None
@@ -991,7 +991,7 @@ class TestUnknownSourceName:
             get_class("myenergi")
 
     def test_known_sources_holds_only_collectable_sources(self):
-        from toinflux.general import known_sources
+        from johomu.general import known_sources
 
         assert "myenergi" not in known_sources()
         assert {"zappi", "eddi", "harvi"} <= set(known_sources())
@@ -1001,7 +1001,7 @@ class TestUnknownSourceName:
         """The parent's removal must not change how the real types resolve their shared
         measurement - the read layer decides whether a discovered tag value can be trusted
         from exactly this."""
-        from toinflux.general import measurement_for, shares_measurement
+        from johomu.general import measurement_for, shares_measurement
 
         assert measurement_for(source) == "myenergi"
         assert shares_measurement(source) is True
@@ -1022,27 +1022,27 @@ class TestFactoryVersusClassLookup:
     }
 
     def test_get_class_returns_a_constructed_handler(self):
-        from toinflux.speedtest import Speedtest
+        from johomu.speedtest import Speedtest
 
-        with patch("toinflux.influx.load_settings", return_value=self.SETTINGS):
+        with patch("johomu.influx.load_settings", return_value=self.SETTINGS):
             handler = get_class("speedtest")
         assert isinstance(handler, Speedtest)
         assert not isinstance(handler, type), "get_class must construct, not return the class"
 
     def test_source_class_returns_the_class_without_constructing_it(self):
-        from toinflux.general import source_class
-        from toinflux.speedtest import Speedtest
+        from johomu.general import source_class
+        from johomu.speedtest import Speedtest
 
         # No load_settings patch: this must not touch configuration at all, which is the
         # reason it exists - callers with no handler need the class's own metadata.
         assert source_class("speedtest") is Speedtest
 
     def test_both_match_the_name_case_insensitively(self):
-        from toinflux.general import source_class
-        from toinflux.speedtest import Speedtest
+        from johomu.general import source_class
+        from johomu.speedtest import Speedtest
 
         assert source_class("SpeedTest") is Speedtest
-        with patch("toinflux.influx.load_settings", return_value=self.SETTINGS):
+        with patch("johomu.influx.load_settings", return_value=self.SETTINGS):
             assert isinstance(get_class("SpeedTest"), Speedtest)
 
 
@@ -1179,7 +1179,7 @@ class TestLogRecordsCannotForgeAnEntry:
         first written. Asserted on the handlers configure_logging leaves behind, which is the
         only thing that decides what reaches the log."""
         configure_logging(logfile=str(tmp_path / "out.log"))
-        installed = [h for h in logging.getLogger().handlers if getattr(h, "_send_to_influx_handler", False)]
+        installed = [h for h in logging.getLogger().handlers if getattr(h, "_johomu_handler", False)]
         assert installed, "configure_logging attached no handler of its own"
         assert all(isinstance(h.formatter, IndentedFormatter) for h in installed), [
             type(h.formatter).__name__ for h in installed
@@ -1300,7 +1300,7 @@ class TestWhoStampsTheTimestamp:
         own, because nothing else is stamping that."""
         monkeypatch.setenv("JOURNAL_STREAM", "8:123456")
         configure_logging(logfile=str(tmp_path / "out.log"))
-        installed = [h for h in logging.getLogger().handlers if getattr(h, "_send_to_influx_handler", False)]
+        installed = [h for h in logging.getLogger().handlers if getattr(h, "_johomu_handler", False)]
         streams = [h for h in installed if not isinstance(h, RotatingFileHandler)]
         files = [h for h in installed if isinstance(h, RotatingFileHandler)]
         assert streams and files, [type(h).__name__ for h in installed]
@@ -1312,7 +1312,7 @@ class TestWhoStampsTheTimestamp:
         else stamping it, and is exactly the case a tty check would strip it from."""
         monkeypatch.delenv("JOURNAL_STREAM", raising=False)
         configure_logging()
-        installed = [h for h in logging.getLogger().handlers if getattr(h, "_send_to_influx_handler", False)]
+        installed = [h for h in logging.getLogger().handlers if getattr(h, "_johomu_handler", False)]
         assert installed
         assert all("asctime" in _format_of(h) for h in installed), [_format_of(h) for h in installed]
 
@@ -1399,7 +1399,7 @@ class TestNoCredentialReachesALogLine:
         import re
 
         root = Path(__file__).resolve().parent.parent
-        sources = [root / "sendtoinflux.py", *sorted((root / "toinflux").glob("*.py"))]
+        sources = sorted((root / "johomu").glob("*.py"))
         pattern = re.compile(r"\bRetry\(|max_retries|HTTPAdapter")
         found = [
             f"{path.name}:{number}"
@@ -1583,12 +1583,12 @@ class TestWhichSourcesAreEnabled:
     def test_every_reader_of_the_list_agrees(self):
         """The MCP tools and the collectors import the same function a control reads it
         through, and give the same answer."""
-        import sendtoinflux
-        import toinflux.mcp_common
-        from sendtoinflux import _requested_sources
-        from toinflux.mcp_common import configured_sources
+        import johomu.cli
+        import johomu.mcp_common
+        from johomu.cli import _requested_sources
+        from johomu.mcp_common import configured_sources
 
-        assert sendtoinflux.listed_sources is toinflux.mcp_common.listed_sources is listed_sources
+        assert johomu.cli.listed_sources is johomu.mcp_common.listed_sources is listed_sources
 
         settings = {"sources": ["Hue", None, "openmeteo"]}
         args = type("Args", (), {"source": None})()
@@ -1705,7 +1705,7 @@ class TestASourceCanRefuseItsOwnSettings:
             validate_settings(sample_settings)
 
     def test_the_base_has_nothing_to_say(self, sample_settings):
-        from toinflux.influx import DataHandler
+        from johomu.influx import DataHandler
 
         assert DataHandler.settings_problems("hue", sample_settings["hue"]) == []
         validate_settings(sample_settings)
@@ -1736,7 +1736,7 @@ class TestSideMeasurementSwitches:
             validate_settings(self._with(sample_settings, charging_slots=value))
 
     def test_every_side_measurement_is_listed_with_its_source(self):
-        from toinflux.general import side_sources
+        from johomu.general import side_sources
 
         assert [(source, side.key) for source, side in side_sources()] == [
             ("octopus", "planned_dispatches"),
@@ -1954,7 +1954,7 @@ class TestNextCollectionTime:
         script = textwrap.dedent(f"""
             import sys
             sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})
-            from toinflux.general import next_collection_time
+            from johomu.general import next_collection_time
             print(next_collection_time({_utc("2026-01-15 12:00")}, "03:17"),
                   next_collection_time({_utc("2026-07-15 12:00")}, "03:17"))
             """)

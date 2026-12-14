@@ -15,8 +15,8 @@ import math
 
 import pytest
 
-from toinflux.controls import DEFAULT_CYCLE_SECONDS
-from toinflux.controller import (
+from johomu.controls import DEFAULT_CYCLE_SECONDS
+from johomu.controller import (
     RESUMABLE_HOLD_SECONDS,
     Controller,
     bias_fingerprint,
@@ -24,8 +24,8 @@ from toinflux.controller import (
     first_order_plant,
     simulate,
 )
-from toinflux.exceptions import ConfigError
-from toinflux.rules import RuleEvaluationError
+from johomu.exceptions import ConfigError
+from johomu.rules import RuleEvaluationError
 
 CYCLE = 900
 
@@ -339,7 +339,7 @@ class TestMinimumTransition:
 
     def test_the_fixture_is_a_document_the_store_would_accept(self):
         """Otherwise these tests describe a control that could never exist."""
-        from toinflux.controls import validate_control
+        from johomu.controls import validate_control
 
         document = {"enabled": True, **_document(), "acting": {"safe_state": "unenergised"}}
         assert validate_control("conservatory", document) == []
@@ -416,8 +416,8 @@ class TestAnOmittedCycleWindow:
     def test_the_three_readers_agree(self):
         """Read from the one definition rather than compared to a literal, so this cannot
         pass while two of them drift apart."""
-        from toinflux.control_process import DEFAULT_CYCLE_SECONDS as from_process
-        from toinflux.supervision import stall_seconds
+        from johomu.control_process import DEFAULT_CYCLE_SECONDS as from_process
+        from johomu.supervision import stall_seconds
 
         document = _document()
         del document["output"]["cycle_seconds"]
@@ -434,7 +434,7 @@ class TestHoldTakesNoLastOutput:
     def test_it_is_not_in_the_signature(self):
         import inspect
 
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         assert "last_output" not in inspect.signature(Controller.hold).parameters
 
@@ -453,7 +453,7 @@ class TestHoldTakesNoLastOutput:
         """It is a real option there, which is where the library reads it."""
         import inspect
 
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         assert "last_output" in inspect.signature(Controller.resume).parameters
 

@@ -19,12 +19,12 @@ import sys
 import pytest
 
 from tests.harness.bridge import bulb
-from toinflux.controls import device_identity
-from toinflux.exceptions import ConfigError
-from toinflux.general import known_sources
-from toinflux.staging import build_ladder, plan_window, reachable_ladder
+from johomu.controls import device_identity
+from johomu.exceptions import ConfigError
+from johomu.general import known_sources
+from johomu.staging import build_ladder, plan_window, reachable_ladder
 from tests.harness.installation import record_command
-from toinflux.transitions import TransitionLog, forget_control, transition_path
+from johomu.transitions import TransitionLog, forget_control, transition_path
 
 #: Every source this build knows, for tests about something other than which are enabled.
 EVERY_SOURCE = frozenset(known_sources())
@@ -232,7 +232,7 @@ class TestTheFileItself:
         now[0] += 60
         # A context rather than `undo()`, which would also undo the state directory fixture.
         with monkeypatch.context() as patch, caplog.at_level(logging.WARNING):
-            patch.setattr("toinflux.transitions.os.replace", refuse)
+            patch.setattr("johomu.transitions.os.replace", refuse)
             log.record({"heater": False})
         assert "could not write its transition log" in caplog.text
         assert "No space left on device" in caplog.text, "the reason the write failed was not said"
@@ -251,7 +251,7 @@ class TestTheFileItself:
 
         now[0] += 60
         with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
-            patch.setattr("toinflux.transitions.json.dump", interrupt)
+            patch.setattr("johomu.transitions.json.dump", interrupt)
             log.record({"heater": False})
         assert sorted(os.listdir(os.path.dirname(log.path))) == ["conservatory.json"], "a temporary file was left"
         assert _log(state_directory)[0].states() == {"heater": True}, "the previous file was damaged"
@@ -267,7 +267,7 @@ class TestTheFileItself:
             raise PermissionError(13, "Permission denied")
 
         with monkeypatch.context() as patch, caplog.at_level(logging.WARNING):
-            patch.setattr("toinflux.transitions.os.unlink", refuse)
+            patch.setattr("johomu.transitions.os.unlink", refuse)
             forget_control(name, state_directory.settings_file)
         assert f"Could not remove the transition log for deleted control {name!r}" in caplog.text
         expected = "Permission denied" if name == "conservatory" else "ConfigError"
@@ -353,7 +353,7 @@ class TestAMinimumLongerThanTheWindowIsKept:
 
     def test_the_document_is_accepted_although_the_minimum_dwarfs_the_cycle(self, state_directory):
         """A 900-second minimum on a one-second window: refused outright until now."""
-        from toinflux.controls import load_control, validate_control
+        from johomu.controls import load_control, validate_control
 
         name = self._control(state_directory, minimum=900, cycle=1)
         document = load_control(name, state_directory.settings_file)
@@ -363,7 +363,7 @@ class TestAMinimumLongerThanTheWindowIsKept:
         """The heart of it. The heater is commanded on, and every subsequent window is
         planned from the rungs that leave it there - so it is not switched off a second
         later even though the loop recomputes every second."""
-        from toinflux.control_process import ControlProcess
+        from johomu.control_process import ControlProcess
 
         name = self._control(state_directory, minimum=900, cycle=1)
         control = ControlProcess(name, settings_file=state_directory.settings_file)
@@ -372,7 +372,7 @@ class TestAMinimumLongerThanTheWindowIsKept:
             frozen = control.transitions.frozen(control.controller.min_transition_for, ("far",))
             assert frozen == frozenset({"far"})
             # The ladder the next window may use: only the rung that keeps it on.
-            from toinflux.staging import reachable_ladder
+            from johomu.staging import reachable_ladder
 
             available = reachable_ladder(control.controller.ladder, frozen, control.transitions.states())
             assert [rung.level for rung in available] == [1500]
@@ -387,7 +387,7 @@ class TestAMinimumLongerThanTheWindowIsKept:
     def test_commanding_through_the_loop_records_it(self, state_directory, bridge):
         """`command_devices` is the only place a device is switched and the only place this
         is written, so a path added later cannot skip it."""
-        from toinflux.control_process import ControlProcess
+        from johomu.control_process import ControlProcess
 
         name = self._control(state_directory, minimum=900, cycle=1)
         control = ControlProcess(name, settings_file=state_directory.settings_file)
@@ -406,8 +406,8 @@ class TestAMinimumLongerThanTheWindowIsKept:
     def test_the_supervisor_making_devices_safe_records_it_too(self, state_directory, bridge):
         """The other caller. A safe state that actually switches something off is a
         transition, and a control restarted straight afterwards must see it."""
-        from toinflux.control_process import command_devices
-        from toinflux.controls import load_control
+        from johomu.control_process import command_devices
+        from johomu.controls import load_control
 
         name = self._control(state_directory, minimum=900, cycle=1)
         document = load_control(name, state_directory.settings_file)
@@ -486,7 +486,7 @@ class TestWhatACycleSaysForItself:
         Returns:
             Controller: ready to step
         """
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         return Controller(
             {
@@ -548,7 +548,7 @@ class TestWhatACycleSaysForItself:
     def test_the_rungs_it_commands_name_the_devices(self, state_directory, bridge, caplog):
         """`level 750` does not say which heater that turned on, and the question asked of
         this log is always about a particular device."""
-        from toinflux.control_process import ControlProcess
+        from johomu.control_process import ControlProcess
 
         document = TestAMinimumLongerThanTheWindowIsKept._control(state_directory, minimum=1, cycle=1)
         control = ControlProcess(document, settings_file=state_directory.settings_file)
@@ -605,9 +605,9 @@ class TestAPartialFailureStillRecordsWhatMoved:
         return document
 
     def test_the_device_that_moved_is_written_down_although_the_call_failed(self, state_directory, bridge, monkeypatch):
-        from toinflux.control_process import command_devices
-        from toinflux.exceptions import SourceConnectionError
-        from toinflux.philipshue import Hue
+        from johomu.control_process import command_devices
+        from johomu.exceptions import SourceConnectionError
+        from johomu.philipshue import Hue
 
         document = self._two_device_control(state_directory)
         calls = []
@@ -755,8 +755,8 @@ class TestADeviceNameCannotForgeALogLine:
     FORGED = "heater\n2026-01-01 00:00:00 ERROR    this line was not written by the service"
 
     def test_a_newline_in_a_device_key_stays_on_one_line(self, state_directory, bridge, caplog):
-        from toinflux.control_process import ControlProcess
-        from toinflux.controls import save_control
+        from johomu.control_process import ControlProcess
+        from johomu.controls import save_control
 
         from tests.harness.installation import conservatory
 
@@ -1356,7 +1356,7 @@ class TestReadingTheFile:
         *old* target was - pinning the new switch to a state it never received until the
         minimum expired. Asked here now, where both kinds pass through.
         """
-        from toinflux.controls import device_identity
+        from johomu.controls import device_identity
 
         log = TransitionLog("conservatory", state_directory.settings_file, clock=lambda: 1000.0)
         was = {"source": "hue", "device": "old-plug"}
@@ -1459,8 +1459,8 @@ class TestAHeldDimmerKeepsTheValueItHas:
             ControlProcess: built from the stored document
         """
         from tests.harness.installation import conservatory
-        from toinflux.control_process import ControlProcess
-        from toinflux.controls import save_control
+        from johomu.control_process import ControlProcess
+        from johomu.controls import save_control
 
         document = conservatory(name="lamp")
         document["acting"].pop("period", None)
@@ -1512,8 +1512,8 @@ class TestADrivenDevicesValueReachesTheLog:
     lamp at 5% both logged as "on", which is the one thing the line exists to say."""
 
     def test_the_value_is_logged_rather_than_a_flag(self, state_directory, bridge, caplog):
-        from toinflux.control_process import ControlProcess
-        from toinflux.controls import save_control
+        from johomu.control_process import ControlProcess
+        from johomu.controls import save_control
 
         from tests.harness.installation import conservatory
 
@@ -1546,8 +1546,8 @@ class TestADrivenDevicesValueReachesTheLog:
 
     def test_a_switched_device_still_reads_as_on_or_off(self, state_directory, bridge, caplog):
         """A boolean is not more readable as 1 and 0."""
-        from toinflux.control_process import ControlProcess
-        from toinflux.controls import save_control
+        from johomu.control_process import ControlProcess
+        from johomu.controls import save_control
 
         from tests.harness.installation import conservatory
 
@@ -1647,7 +1647,7 @@ class TestWhatTheControllerKeepsAndPutsBack:
         Returns:
             Controller: the controller
         """
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         return Controller(
             {
@@ -1725,7 +1725,7 @@ class TestWhatTheControllerKeepsAndPutsBack:
         range the integral is clamped into. Either left the digest identical, so a loop earned
         against one scale was handed straight back for another.
         """
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         def built(
             parameter="brightness_pct",
@@ -1789,7 +1789,7 @@ class TestWhatTheControllerKeepsAndPutsBack:
         parameters, the actuator. It is now the document less a named few, so a key added to
         the format is covered without anybody remembering to add it.
         """
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         document = {
             "parameters": {"target": 20.0},
@@ -1816,7 +1816,7 @@ class TestWhatTheControllerKeepsAndPutsBack:
         from the digest entirely, which is the opposite of what the exclusion is for. A
         control's own names share a namespace with nothing.
         """
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         def built(value):
             return Controller(
@@ -1839,7 +1839,7 @@ class TestWhatTheControllerKeepsAndPutsBack:
     def test_and_not_the_things_it_does_not(self, state_directory):
         """Discarding a hard-won integral because a gate rule changed would throw away the
         settling time this exists to save."""
-        from toinflux.controller import Controller
+        from johomu.controller import Controller
 
         document = {
             "parameters": {"target": 20.0},
@@ -1864,8 +1864,8 @@ class TestWhatTheControllerKeepsAndPutsBack:
 
         code = (
             "import sys; sys.path.insert(0, '.');"
-            "from toinflux.controls import CONTROL_EXAMPLES;"
-            "from toinflux.controller import Controller;"
+            "from johomu.controls import CONTROL_EXAMPLES;"
+            "from johomu.controller import Controller;"
             "print(Controller(CONTROL_EXAMPLES['normal']['document']).fingerprint)"
         )
         runs = {
@@ -1884,7 +1884,7 @@ class TestACycleWritesDownWhatItLearned:
     """
 
     def test_the_loop_state_lands_in_the_file(self, state_directory, bridge):
-        from toinflux.control_process import ControlProcess
+        from johomu.control_process import ControlProcess
 
         name = TestAMinimumLongerThanTheWindowIsKept._control(state_directory, minimum=1, cycle=1)
         control = ControlProcess(name, settings_file=state_directory.settings_file)
@@ -1901,7 +1901,7 @@ class TestACycleWritesDownWhatItLearned:
 
     def test_and_the_devices_are_still_beside_it(self, state_directory, bridge):
         """One file, two halves. A change to either must not lose the other."""
-        from toinflux.control_process import ControlProcess
+        from johomu.control_process import ControlProcess
 
         name = TestAMinimumLongerThanTheWindowIsKept._control(state_directory, minimum=1, cycle=1)
         control = ControlProcess(name, settings_file=state_directory.settings_file)

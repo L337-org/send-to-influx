@@ -22,6 +22,7 @@ import ast
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -60,11 +61,11 @@ DOC_COPIES_OF_THE_DEB_PYTHON_FLOOR = (
 # function rather than a format string because a document states a duration in whichever unit
 # reads well, not the unit the constant happens to hold.
 DOCUMENTED_CONSTANTS = (
-    ("architecture/mcp-server.md", "toinflux/mcpserver.py", "LOGIN_FAILURE_LIMIT", lambda v: f"{v} failures"),
-    ("architecture/mcp-server.md", "toinflux/mcpserver.py", "LOGIN_LOCKOUT_SECONDS", lambda v: f"{v} s lockout"),
-    ("architecture/mcp-server.md", "toinflux/mcpserver.py", "ACCESS_TOKEN_TTL_SECONDS", lambda v: f"{v // 3600} h TTL"),
-    ("architecture/mcp-server.md", "toinflux/general.py", "MCP_DEFAULT_BIND_ADDRESS", lambda v: f"`{v}`"),
-    ("AGENTS.md", "toinflux/speedtest.py", "MAX_PLAUSIBLE_PING_MS", lambda v: f"{v} ms"),
+    ("architecture/mcp-server.md", "johomu/mcpserver.py", "LOGIN_FAILURE_LIMIT", lambda v: f"{v} failures"),
+    ("architecture/mcp-server.md", "johomu/mcpserver.py", "LOGIN_LOCKOUT_SECONDS", lambda v: f"{v} s lockout"),
+    ("architecture/mcp-server.md", "johomu/mcpserver.py", "ACCESS_TOKEN_TTL_SECONDS", lambda v: f"{v // 3600} h TTL"),
+    ("architecture/mcp-server.md", "johomu/general.py", "MCP_DEFAULT_BIND_ADDRESS", lambda v: f"`{v}`"),
+    ("AGENTS.md", "johomu/speedtest.py", "MAX_PLAUSIBLE_PING_MS", lambda v: f"{v} ms"),
 )
 
 
@@ -175,7 +176,7 @@ def test_shipped_files_do_not_send_readers_to_the_pointer_file():
     source and packaging have no reason to name it at all.
     """
     offenders = []
-    for path in (REPO_ROOT / "sendtoinflux.py", *(REPO_ROOT / "packaging").rglob("*")):
+    for path in (REPO_ROOT / "johomu" / "cli.py", *(REPO_ROOT / "packaging").rglob("*")):
         if not path.is_file():
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -461,6 +462,114 @@ def test_the_declared_licence_agrees_across_the_project():
     )
 
 
+def _help_options(lines):
+    """Return the option strings of a --help options list, such as ``-s, --source SOURCE``.
+
+    Args:
+        lines (list): the lines of the list, each an option string then two or more spaces
+
+    Returns:
+        set: the option strings
+    """
+    options = {re.split(r"\s{2,}", line.strip(), maxsplit=1)[0] for line in lines if line.strip().startswith("-")}
+    # Before Python 3.13 argparse repeats the metavar on every flag, "-s SOURCE, --source SOURCE";
+    # from 3.13 it gives it once, "-s, --source SOURCE". The README has the later form.
+    return {re.sub(r"^(-\w) (\S+), (--\S+) \2$", r"\1, \3 \2", option) for option in options}
+
+
+def test_the_readme_s_copy_of_help_matches_the_program():
+    """The README's ``johomu --help`` block has the program's usage line, description and options.
+
+    It is a hand-kept copy of output the parser produces, and it drifted once: the usage line lost
+    two options that the parser had gained. Wrapping and the README's own line breaks are not
+    compared, only what a reader would act on.
+    """
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+    start = readme.index(">$ ./.venv/bin/johomu --help  ")
+    block = []
+    for line in readme[start + 1 :]:
+        if not line.startswith(">"):
+            break
+        block.append(line[1:].replace("&emsp;", "").rstrip())
+    run = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.argv = ['johomu', '--help']; from johomu.cli import main; main()"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "COLUMNS": "1000"},
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    actual = run.stdout.splitlines()
+    assert block[0] == actual[0], "the README's usage line differs from the program's"
+    assert block[2] == actual[2], "the README's description differs from the program's"
+    options_at = actual.index("options:")
+    assert _help_options(block) == _help_options(actual[options_at + 1 :]), (
+        "the README's options list differs from the program's"
+    )
+
+
+def test_every_command_the_installed_system_runs_is_declared():
+    """The unit's ExecStart and the /usr/sbin symlinks name console scripts pyproject.toml declares.
+
+    An installed system runs commands by name: the service through the unit's ExecStart, a
+    person through the symlinks build-deb.sh puts in /usr/sbin. Dropping or renaming an entry in
+    ``[project.scripts]`` builds cleanly and passes every unit test, and the service then fails to
+    start; the packaging suite would catch it only in the .deb jobs.
+    """
+    declared = set(_pyproject().get("project", {}).get("scripts", {}))
+    assert declared, "could not find [project.scripts] in pyproject.toml"
+
+    run = {}
+    unit = (REPO_ROOT / "packaging" / "send-to-influx.service").read_text(encoding="utf-8")
+    starts = re.findall(r"^ExecStart=(\S+)", unit, re.M)
+    assert starts, "found no ExecStart= in packaging/send-to-influx.service"
+    for command in starts:
+        run[Path(command).name] = "the unit's ExecStart"
+    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    links = re.findall(r"^ln -s /opt/[^ ]*/venv/bin/(\S+) ", build, re.M)
+    assert links, "found no venv/bin symlink in packaging/deb/build-deb.sh; this test reads them"
+    for command in links:
+        run[command] = "a /usr/sbin symlink build-deb.sh makes"
+
+    missing = {command: where for command, where in run.items() if command not in declared}
+    assert not missing, "commands an installed system runs that pyproject.toml does not declare:\n  " + "\n  ".join(
+        f"{command!r}, from {where}" for command, where in sorted(missing.items())
+    )
+
+
+def test_releases_are_numbered_major_minor_patch_and_tagged_with_a_v():
+    """The version is MAJOR.MINOR.PATCH and a release is tagged with a v before it.
+
+    As v8.0.0 for 8.0.0; this repository used a bare two-part version, such as 7.2, up to 7.2.
+    The two halves live apart - the version in pyproject.toml, the prefix in the release
+    workflow's preflight - and the preflight refuses a published release whose tag is not the
+    prefix followed by the version, so a two-part version or a dropped prefix would first be
+    found when a release failed.
+    """
+    declared = _pyproject().get("project", {}).get("version")
+    assert isinstance(declared, str), "could not find a string `version` in pyproject.toml"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", declared), (
+        f"pyproject.toml declares version {declared!r}; declare MAJOR.MINOR.PATCH, such as 8.0.0"
+    )
+
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8"))
+    preflights = [
+        step
+        for job in workflow.get("jobs", {}).values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("L337-org/github-workflows/actions/release-preflight@")
+    ]
+    assert len(preflights) == 1, (
+        f"expected one release-preflight step in release.yaml, found {len(preflights)}; this test "
+        "reads its tag-prefix, so it needs updating if the preflight moved or was split"
+    )
+    # Required rather than defaulted: the action's own default lives in another repository, and
+    # this test should depend only on what this one says.
+    prefix = preflights[0].get("with", {}).get("tag-prefix")
+    assert prefix == "v", f"release.yaml's preflight passes tag-prefix {prefix!r}; releases are tagged v{declared}"
+
+
 def test_the_docstring_exemption_matches_the_decorators_in_use():
     """The docstring rules must keep skipping the tool docstrings, and only those.
 
@@ -492,7 +601,7 @@ def test_the_docstring_exemption_matches_the_decorators_in_use():
     # the same way: the bare name at the call site, looked up in the module's own imports.
     found = {}
     # Every module, not a list of the ones that register tools: a list misses the next one.
-    for path in sorted((REPO_ROOT / "toinflux").glob("*.py")):
+    for path in sorted((REPO_ROOT / "johomu").glob("*.py")):
         module = path.name
         tree = ast.parse(path.read_text(encoding="utf-8"))
         imported = {
@@ -553,7 +662,7 @@ def test_every_tool_with_signature_hints_is_exempted_from_doc108():
     marker = "DOC108"
     wrong = []
     # Every module, for the reason the test above gives.
-    for path in sorted((REPO_ROOT / "toinflux").glob("*.py")):
+    for path in sorted((REPO_ROOT / "johomu").glob("*.py")):
         module = path.name
         lines = path.read_text(encoding="utf-8").splitlines()
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -755,8 +864,8 @@ def _every_python_file():
     Returns:
         list: every tracked .py path, sorted
     """
-    # Every tracked .py, not an allow-list of directories. The allow-list named toinflux/,
-    # scripts/ and tests/ and so left sendtoinflux.py - the entry point, and the largest single
+    # Every tracked .py, not an allow-list of directories. The allow-list named johomu/,
+    # scripts/ and tests/ and so left johomu/cli.py - the entry point, and the largest single
     # module - outside all three docstring guards, which is how four untyped Returns entries
     # survived in it. A guard with a directory allow-list has a blind spot by construction.
     tracked = {path for path in _tracked_files() if path.suffix == ".py"}
@@ -1235,10 +1344,10 @@ def test_every_named_guard_exists():
 # The one sanctioned way to put a collection into a message. Anything else joining one
 # into a `raise` is the shape of two real defects written two days apart.
 VALUE_RENDERER = "render_values"
-RENDERER_HOME = Path("toinflux") / "general.py"
+RENDERER_HOME = Path("johomu") / "general.py"
 
 # The rule covers feature code: the package and the entry point.
-PRODUCT_CODE_ROOTS = ("toinflux", "sendtoinflux.py")
+PRODUCT_CODE_ROOTS = ("johomu",)
 
 
 def _joins_inside_raises(source):
@@ -1407,9 +1516,9 @@ def test_the_renderer_the_guard_points_at_actually_exists():
     function itself has gone - so it would have kept passing while the message it
     protects pointed at nothing.
     """
-    import toinflux.general
+    import johomu.general
 
-    renderer = getattr(toinflux.general, VALUE_RENDERER, None)
+    renderer = getattr(johomu.general, VALUE_RENDERER, None)
     assert callable(renderer), (
         f"the guard's message tells people to use {VALUE_RENDERER}(), but {RENDERER_HOME} defines no such callable"
     )
@@ -1464,10 +1573,10 @@ class TestTheCollectionGuardActuallyDetects:
 
 
 # The one module allowed to import subprocess. Everything else goes through
-# toinflux.process.run_command, whose protections (no shell, an allow-listed
+# johomu.process.run_command, whose protections (no shell, an allow-listed
 # environment, a mandatory timeout, a capped read) are worth nothing if a single call
 # site opts out.
-PROCESS_HELPER = Path("toinflux") / "process.py"
+PROCESS_HELPER = Path("johomu") / "process.py"
 
 
 def _imports_subprocess(source):
@@ -1495,7 +1604,7 @@ def _imports_subprocess(source):
 
 
 def test_only_the_process_helper_starts_a_process():
-    """Shipped code reaches subprocess through toinflux.process, never directly.
+    """Shipped code reaches subprocess through johomu.process, never directly.
 
     This is the guard that makes the helper real. Before it existed the credential CLI
     called ``subprocess.run`` four times, each inheriting the caller's whole environment
@@ -1518,8 +1627,7 @@ def test_only_the_process_helper_starts_a_process():
         str(path.relative_to(REPO_ROOT)) for path in candidates if _imports_subprocess(path.read_text(encoding="utf-8"))
     ]
     assert not offenders, (
-        "these modules import subprocess directly instead of using "
-        f"toinflux.process.run_command: {', '.join(offenders)}"
+        f"these modules import subprocess directly instead of using johomu.process.run_command: {', '.join(offenders)}"
     )
 
 
@@ -1607,7 +1715,7 @@ def _module_level_rebindings(source):
 def test_no_module_binds_a_top_level_name_twice():
     """A shadowed module-level name is invisible in review and can disable a check.
 
-    `_DURATION_RE` was defined twice in toinflux/mcp_read.py: a `^\\d+[smhdw]$` validator for
+    `_DURATION_RE` was defined twice in johomu/mcp_read.py: a `^\\d+[smhdw]$` validator for
     the `group_by` interval, and 500 lines later a `(?:\\d+[wdhms])+` parser for retention
     strings. The second won at import time, so the validator silently became a prefix match
     on a value interpolated into `GROUP BY time(...)`, and `1h);DROP MEASUREMENT x` passed it.
@@ -1698,7 +1806,7 @@ def test_every_source_declares_a_minimum_interval():
     fails here. The value is a judgement about somebody else's endpoint, which is exactly the
     kind of decision that should be made deliberately rather than inherited.
     """
-    from toinflux.general import known_sources, source_class
+    from johomu.general import known_sources, source_class
 
     missing = sorted(source for source in known_sources() if source_class(source).MINIMUM_INTERVAL is None)
     assert not missing, (
@@ -1719,7 +1827,7 @@ def test_every_source_declares_a_default_max_age():
     How often a source may be asked and how long its answer stays true are unrelated
     questions, so each gets its own answer and each has to be chosen.
     """
-    from toinflux.general import known_sources, source_class
+    from johomu.general import known_sources, source_class
 
     missing = sorted(source for source in known_sources() if source_class(source).DEFAULT_MAX_AGE is None)
     assert not missing, (
@@ -1738,7 +1846,7 @@ def test_the_example_settings_quote_the_real_per_source_defaults():
 
     Checked by reading both and comparing, rather than by remembering to update two places.
     """
-    from toinflux.general import known_sources, source_class
+    from johomu.general import known_sources, source_class
 
     text = (REPO_ROOT / "example_settings.yaml").read_text(encoding="utf-8")
     wrong, missing = [], []
@@ -2043,8 +2151,8 @@ def test_the_runtime_state_a_control_writes_is_ignored():
     about a directory. The names come from the constants the code actually uses, so renaming
     one and forgetting the ignore rule fails here rather than in somebody's `git status`.
     """
-    from toinflux.controls import CONTROL_DIR_NAME
-    from toinflux.inputs import LOCK_DIR_NAME
+    from johomu.controls import CONTROL_DIR_NAME
+    from johomu.inputs import LOCK_DIR_NAME
 
     for name in (CONTROL_DIR_NAME, LOCK_DIR_NAME):
         failure = ""
@@ -2120,11 +2228,11 @@ def test_the_rule_slot_table_describes_every_slot_the_runtime_parses():
     so there is no shared loop to read the list off. A guard that cannot find the call
     sites at all fails saying so rather than passing on a count of zero.
     """
-    from toinflux.controls import CONTROL_RULE_SLOTS
+    from johomu.controls import CONTROL_RULE_SLOTS
 
     found = 0
     unreadable = []
-    for relative in ("toinflux/controller.py", "toinflux/gating.py", "toinflux/lookahead.py"):
+    for relative in ("johomu/controller.py", "johomu/gating.py", "johomu/lookahead.py"):
         sites, reason = _rule_call_sites(relative)
         found += sites
         if reason:
@@ -2163,7 +2271,7 @@ def test_every_source_that_claims_to_actuate_devices_can():
     kept; and reaching every subclass would mean importing every module first, which is a
     larger claim about the tree than this guard needs to make.
     """
-    from toinflux.general import known_sources, source_class
+    from johomu.general import known_sources, source_class
 
     names = known_sources()
     assert names, "the source registry is empty, so this guard is guarding nothing"
@@ -2189,7 +2297,7 @@ def test_every_permitted_control_key_is_described_for_a_client():
     The reverse matters as much: a description for a key the store no longer permits tells a
     client to write something that will be refused.
     """
-    from toinflux.controls import CONTROL_KEY_HELP, CONTROL_KEYS
+    from johomu.controls import CONTROL_KEY_HELP, CONTROL_KEYS
 
     undescribed = sorted(CONTROL_KEYS - set(CONTROL_KEY_HELP))
     stale = sorted(set(CONTROL_KEY_HELP) - CONTROL_KEYS)
@@ -2212,8 +2320,8 @@ def test_the_controls_reference_names_every_key_and_function():
     A key or a rule function that exists and is not in the reference is one nobody hand-editing
     a document can find out about.
     """
-    from toinflux.controls import CONTROL_KEYS
-    from toinflux.rules import FUNCTION_ARITY
+    from johomu.controls import CONTROL_KEYS
+    from johomu.rules import FUNCTION_ARITY
 
     reference = (REPO_ROOT / "CONTROLS.md").read_text(encoding="utf-8")
     missing_keys = sorted(key for key in CONTROL_KEYS if f"`{key}`" not in reference)
@@ -2239,7 +2347,7 @@ def test_the_worked_examples_in_the_reference_survive_being_pasted():
     would otherwise change type, so the generated example is right by construction; this guard
     is for the day somebody edits the file by hand and reasons about it the way a person does.
     """
-    from toinflux.controls import CONTROL_EXAMPLES, validate_control
+    from johomu.controls import CONTROL_EXAMPLES, validate_control
 
     reference = (REPO_ROOT / "CONTROLS.md").read_text(encoding="utf-8")
     blocks = [block for block in re.findall(r"```yaml\n(.*?)```", reference, re.S) if "name:" in block]
@@ -2261,7 +2369,7 @@ def test_the_worked_examples_in_the_reference_survive_being_pasted():
 # The one place a swallowed exception is rendered with %s rather than %r, and why.
 # Keyed by module and the name of the function the call sits in, not by line number,
 # so editing the file above it does not silently move the exemption somewhere else.
-SWALLOWED_EXCEPTION_RENDERED_FOR_A_PERSON = {("sendtoinflux.py", "_configure_logging_or_exit")}
+SWALLOWED_EXCEPTION_RENDERED_FOR_A_PERSON = {("johomu/cli.py", "_configure_logging_or_exit")}
 
 
 LOG_LEVEL_METHODS = frozenset({"debug", "info", "warning", "error", "critical", "exception"})
@@ -2454,16 +2562,16 @@ def test_an_exception_is_not_rendered_twice_into_one_record():
 
 
 def test_every_product_module_is_findable_from_the_contributor_docs():
-    """A new module under `toinflux/` appears in CONTRIBUTING.md's tree and AGENTS.md's routing.
+    """A new module under `johomu/` appears in CONTRIBUTING.md's tree and AGENTS.md's routing.
 
     Both are steps in CONTRIBUTING.md's own "Checklist when adding a module under
-    `toinflux/`". The checklist did not hold: seven modules carrying the entire control
+    `johomu/`". The checklist did not hold: seven modules carrying the entire control
     loop - the supervisor, the control process, the PID, the gate, the schedule, the stage
     ladder and the input reader - were in neither file, added by the same branch that wrote
     the checklist. Prose asking somebody to remember is what this repository turns into a
     test, so here it is.
 
-    A wildcard line counts. `toinflux/mcp_*.py` is one row for the whole MCP surface in both
+    A wildcard line counts. `johomu/mcp_*.py` is one row for the whole MCP surface in both
     files, and expanding it per module would make both documents worse to read.
     """
     contributing = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
@@ -2481,10 +2589,12 @@ def test_every_product_module_is_findable_from_the_contributor_docs():
         """
         if module in text:
             return True
-        stem = module.removesuffix(".py")
-        return any(f"{prefix}_*.py" in text or f"{prefix}*.py" in text for prefix in (stem.split("_")[0],))
+        prefix = module.removesuffix(".py").split("_")[0]
+        # A name starting with "_", such as __main__.py, has no prefix, and "*.py" would match
+        # any wildcard row in the document, so such a module must be named outright.
+        return bool(prefix) and (f"{prefix}_*.py" in text or f"{prefix}*.py" in text)
 
-    modules = sorted(path.name for path in (REPO_ROOT / "toinflux").glob("*.py") if path.name != "__init__.py")
+    modules = sorted(path.name for path in (REPO_ROOT / "johomu").glob("*.py") if path.name != "__init__.py")
     missing = {
         "CONTRIBUTING.md": [m for m in modules if not findable(m, contributing)],
         "AGENTS.md": [m for m in modules if not findable(m, agents)],
@@ -2516,7 +2626,7 @@ def _log_then_raise_sites():
         list: ``(module, line)`` for each site, module first so the result sorts readably
     """
     sites = []
-    for path in sorted((REPO_ROOT / "toinflux").glob("*.py")):
+    for path in sorted((REPO_ROOT / "johomu").glob("*.py")):
         if path.name in LOG_THEN_RAISE_ALLOWED:
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -2571,7 +2681,7 @@ def test_the_documented_examples_are_the_shipped_ones():
     Extra blocks are fine: the file also carries fragments illustrating one setting at a
     time, which are not documents and are not checked here.
     """
-    from toinflux.controls import CONTROL_EXAMPLES
+    from johomu.controls import CONTROL_EXAMPLES
 
     text = (REPO_ROOT / "CONTROLS.md").read_text(encoding="utf-8")
     blocks = []
@@ -2602,7 +2712,7 @@ def _bare_external_in_a_raise():
     """
     names = {"e", "exc", "error", "err"}
     found = []
-    for path in sorted((REPO_ROOT / "toinflux").glob("*.py")):
+    for path in sorted((REPO_ROOT / "johomu").glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Raise) or node.exc is None:
@@ -2660,7 +2770,7 @@ def test_the_tuning_note_quotes_a_ratio_the_examples_bear_out():
     a formula, so any figure a real example bears out passes, and only one describing no
     example at all fails.
     """
-    from toinflux.controls import CONTROL_EXAMPLES, TUNING_NOTES
+    from johomu.controls import CONTROL_EXAMPLES, TUNING_NOTES
 
     ratios = sorted(
         entry["document"]["pid"]["kp"] / entry["document"]["pid"]["ki"]
@@ -2683,7 +2793,7 @@ def test_the_controls_guide_says_which_rule_slots_may_read_the_setpoint():
     `setpoint`. It drifted once, still saying yes for `output.max_level` after validation
     refused it, so an operator writing from it got a document `--check-config` rejects.
     """
-    from toinflux.controls import CONTROL_RULE_SLOTS
+    from johomu.controls import CONTROL_RULE_SLOTS
 
     text = (REPO_ROOT / "CONTROLS.md").read_text(encoding="utf-8")
     header = "| Slot | | May read `setpoint` |"

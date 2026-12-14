@@ -24,8 +24,8 @@ import urllib.request
 import pytest
 
 from tests.harness.endpoints import SHUTDOWN_POLL_SECONDS
-from toinflux import writer as writer_module
-from toinflux.writer import InfluxWriter, build_write_request
+from johomu import writer as writer_module
+from johomu.writer import InfluxWriter, build_write_request
 
 pytestmark = pytest.mark.integration
 

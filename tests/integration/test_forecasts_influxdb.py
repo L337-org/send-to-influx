@@ -21,10 +21,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 
 from tests.harness.installation import Installation
-from toinflux.general import load_settings
-from toinflux.mcpserver import build_mcp_server
-from toinflux.octopus import Octopus
-from toinflux.openmeteo import OpenMeteo
+from johomu.general import load_settings
+from johomu.mcpserver import build_mcp_server
+from johomu.octopus import Octopus
+from johomu.openmeteo import OpenMeteo
 
 pytestmark = pytest.mark.integration
 

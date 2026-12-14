@@ -33,7 +33,7 @@ If applicable, add screenshots to help explain your problem.
  - Hue Bridge: [e.g. BSB002| 1.67.1967054020]
  - Zappi: [e.g. v3562S5.736]
  - InfluxDB: [e.g. amd64/bookworm 1.6.7~rc0-1+b13]
- - send-to-influx: [e.g. 1.2]
+ - johomu: [e.g. 8.0.0]
 
 **Additional context**
 Add any other context about the problem here.

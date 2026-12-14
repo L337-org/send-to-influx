@@ -1,21 +1,21 @@
-"""Unit tests for toinflux.influx (DataHandler)."""
+"""Unit tests for johomu.influx (DataHandler)."""
 
 from unittest.mock import MagicMock, patch
 import requests
 import pytest
-from toinflux import writer as toinflux_writer
-from toinflux.influx import (
+from johomu import writer as johomu_writer
+from johomu.influx import (
     DataHandler,
     InfluxWriteError,
     escape_key_or_tag_value,
     _format_field_value,
 )
-from toinflux.exceptions import ConfigError, InternalError
+from johomu.exceptions import ConfigError, InternalError
 
 
 def _writer():
     """Return the writer the autouse fixture configured for this test."""
-    writer = toinflux_writer.current()
+    writer = johomu_writer.current()
     assert writer is not None
     return writer
 
@@ -25,7 +25,7 @@ class TestDataHandler:
 
     def test_init_sets_source_and_source_settings(self, sample_settings):
         """DataHandler __init__ sets source and source_settings from settings."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             assert h.settings == sample_settings
@@ -38,28 +38,28 @@ class TestDataHandler:
 
     def test_init_source_not_in_settings_raises_config_error(self, sample_settings):
         """DataHandler __init__ raises ConfigError when source not in settings."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             with pytest.raises(ConfigError):
                 DataHandler(source="unknown_source")
 
     def test_init_passes_settings_file_through_to_load_settings(self, sample_settings):
         """DataHandler __init__ forwards an explicit settings_file to load_settings()."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             DataHandler(source="hue", settings_file="/etc/send-to-influx/settings.yaml")
             mock_load_settings.assert_called_once_with("/etc/send-to-influx/settings.yaml")
 
     def test_init_defaults_settings_file_to_none(self, sample_settings):
         """DataHandler __init__ calls load_settings(None) when settings_file is omitted."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             DataHandler(source="hue")
             mock_load_settings.assert_called_once_with(None)
 
     def test_send_data_uses_instance_data_when_data_is_none(self, sample_settings):
         """send_data uses self.data when data argument is None."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue,host=test "
@@ -75,7 +75,7 @@ class TestDataHandler:
 
     def test_send_data_uses_provided_data(self, sample_settings):
         """send_data uses provided data when given."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue,host=test "
@@ -90,7 +90,7 @@ class TestDataHandler:
 
     def test_send_data_builds_correct_url_and_auth(self, sample_settings):
         """send_data posts to correct Influx URL with auth."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -115,7 +115,7 @@ class TestDataHandler:
             "timeout": 5,
         }
         sample_settings["hue"]["bucket"] = "hue_bucket"
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -140,7 +140,7 @@ class TestDataHandler:
             "password": "influx_password",
             "timeout": 5,
         }
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -161,7 +161,7 @@ class TestDataHandler:
             "token": "my-token",
             "org": "my-org",
         }
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -174,7 +174,7 @@ class TestDataHandler:
 
     def test_send_data_verifies_tls_by_default(self, sample_settings):
         """send_data passes verify=True to requests.post when insecure is not set."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -187,7 +187,7 @@ class TestDataHandler:
     def test_send_data_skips_tls_verification_when_insecure(self, sample_settings):
         """send_data passes verify=False to requests.post when influx.insecure is true."""
         sample_settings["influx"]["insecure"] = True
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -201,7 +201,7 @@ class TestDataHandler:
         """send_data returns rather than raising when InfluxDB cannot be reached: the point is
         committed to the spool, and the collector keeps its interval rather than backing off
         as though its device had failed."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -212,7 +212,7 @@ class TestDataHandler:
             assert _writer().pending()
 
     def test_an_influxdb_error_status_is_not_the_caller_s_problem_either(self, sample_settings):
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -225,7 +225,7 @@ class TestDataHandler:
     def test_a_point_that_cannot_be_built_is_the_caller_s_problem(self, sample_settings):
         """A newline cannot be escaped and would split the point in two: that is the caller's
         bug, not an outage, so it is raised where the caller can see it."""
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             h = DataHandler(source="hue")
         h.influx_header = "hue "
         with pytest.raises(InfluxWriteError, match="newline"):
@@ -234,7 +234,7 @@ class TestDataHandler:
     def test_a_handler_with_no_header_is_refused_by_name(self, sample_settings):
         """A handler that sends before building its header is this program's fault, said as
         such rather than surfacing as an operator error on None, and nothing is queued."""
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             h = DataHandler(source="hue")
         assert h.influx_header is None
         with pytest.raises(InternalError, match="'hue': the handler has not set its measurement header"):
@@ -243,7 +243,7 @@ class TestDataHandler:
 
     def test_send_data_formats_mixed_field_types_as_line_protocol(self, sample_settings):
         """send_data formats strings/bools/ints/floats per InfluxDB line protocol rules."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -260,7 +260,7 @@ class TestDataHandler:
 
     def test_send_data_appends_explicit_timestamp(self, sample_settings):
         """send_data appends an explicitly-passed timestamp to the line protocol body."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -273,7 +273,7 @@ class TestDataHandler:
 
     def test_send_data_uses_instance_timestamp_when_not_passed(self, sample_settings):
         """send_data falls back to self.timestamp (set by get_data()) when no timestamp arg is given."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -287,7 +287,7 @@ class TestDataHandler:
 
     def test_send_data_defaults_timestamp_to_now(self, sample_settings):
         """send_data defaults to the current time when neither timestamp arg nor self.timestamp is set."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -295,7 +295,7 @@ class TestDataHandler:
             assert h.timestamp is None
             with (
                 patch.object(_writer()._session, "post") as mock_post,
-                patch("toinflux.influx.time.time", return_value=1234567890.5),
+                patch("johomu.influx.time.time", return_value=1234567890.5),
             ):
                 mock_post.return_value.raise_for_status = MagicMock()
                 h.send_data()
@@ -304,7 +304,7 @@ class TestDataHandler:
 
     def test_send_data_escapes_field_keys(self, sample_settings):
         """send_data escapes commas, equals signs and spaces in field keys."""
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             h = DataHandler(source="hue")
             h.influx_header = "hue "
@@ -369,7 +369,7 @@ class TestWorkerIdentity:
 
     def test_single_target_source_has_no_instance(self, sample_settings):
         """The default is None, so nothing changes for the eight single-target sources."""
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             handler = DataHandler(source="hue")
         assert handler.instance is None
         assert handler.worker_key == ("hue", None)
@@ -377,7 +377,7 @@ class TestWorkerIdentity:
 
     def test_instance_appears_in_key_and_label(self, sample_settings):
         """An instance is carried in the key and shown in the label."""
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             handler = DataHandler(source="hue", instance="192.168.1.5")
         assert handler.worker_key == ("hue", "192.168.1.5")
         assert handler.worker_label == "hue@192.168.1.5"
@@ -391,7 +391,7 @@ class TestWorkerIdentity:
         enumeration slice rejects a blank bridge host at source; this is the
         belt-and-braces so the two views can never disagree.)
         """
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             handler = DataHandler(source="hue", instance="")
         assert handler.worker_key == ("hue", "")
         assert handler.worker_label == "hue@"
@@ -401,7 +401,7 @@ class TestWorkerIdentity:
         """self.source keeps every one of its other meanings - settings-block lookup,
         get_class name, heartbeat tag, MCP measurement fallback - so an instance must
         not leak into it."""
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             handler = DataHandler(source="hue", instance="192.168.1.5")
         assert handler.source == "hue"
         assert handler.source_settings == sample_settings["hue"]
@@ -413,7 +413,7 @@ class TestWorkerIdentity:
         parts separately addressable, since callers need the block name back out (e.g.
         the stall watchdog reads settings[source]["interval"]).
         """
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             handler = DataHandler(source="hue", instance="2001:db8::1")
         assert handler.worker_key == ("hue", "2001:db8::1")
         source, instance = handler.worker_key
@@ -423,7 +423,7 @@ class TestWorkerIdentity:
         """Each point carries its own worker's identity into the spool, so a message about
         it - and the memory fallback's per-worker bound - names the right bridge."""
         writer = _writer()
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             first = DataHandler(source="hue", instance="bridge-a")
             second = DataHandler(source="hue", instance="bridge-b")
         influx_posts.side_effect = requests.exceptions.ConnectionError("down")
@@ -452,8 +452,8 @@ def test_no_source_narrows_the_base_send_data_signature():
     """
     import inspect
 
-    from toinflux.general import known_sources, source_class
-    from toinflux.influx import DataHandler
+    from johomu.general import known_sources, source_class
+    from johomu.influx import DataHandler
 
     base = inspect.signature(DataHandler.send_data)
     expected = {
@@ -480,7 +480,7 @@ class TestForecastHelpers:
     """The slot choice is what makes a stored forecast mean "made at least N hours ahead"."""
 
     def test_the_field_name_carries_the_lead(self):
-        from toinflux.influx import FORECAST_FIELD_RE, forecast_field_name
+        from johomu.influx import FORECAST_FIELD_RE, forecast_field_name
 
         name = forecast_field_name("temperature_2m", 3)
         assert name == "temperature_2m_forecast_3h"
@@ -491,17 +491,17 @@ class TestForecastHelpers:
         assert FORECAST_FIELD_RE.fullmatch("intensity_forecast") is None
 
     def test_a_slot_exactly_on_the_lead_is_taken(self):
-        from toinflux.influx import forecast_slots
+        from johomu.influx import forecast_slots
 
         assert forecast_slots([0, 3600, 7200], now=0, lead_hours=[1]) == {1: 3600}
 
     def test_otherwise_the_next_slot_after_it(self):
-        from toinflux.influx import forecast_slots
+        from johomu.influx import forecast_slots
 
         assert forecast_slots([0, 3600, 7200, 10800], now=1, lead_hours=[1, 2]) == {1: 7200, 2: 10800}
 
     def test_a_lead_past_the_end_is_left_out(self):
-        from toinflux.influx import forecast_slots
+        from johomu.influx import forecast_slots
 
         assert forecast_slots([0, 3600], now=0, lead_hours=[1, 5]) == {1: 3600}
 
@@ -510,10 +510,10 @@ class TestSendingAForecast:
     """Forecast points go under their own measurement, and the reading's header survives."""
 
     def test_points_are_spooled_under_the_forecast_header(self, sample_settings, influx_posts):
-        from toinflux.openmeteo import OpenMeteo
+        from johomu.openmeteo import OpenMeteo
 
         sample_settings["openmeteo"] = {"db": "weather_db", "interval": 900, "latitude": 1, "longitude": 2}
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             handler = OpenMeteo(source="openmeteo")
         handler.influx_header = "weather,source=open-meteo "
         influx_posts.side_effect = requests.exceptions.ConnectionError("down")
@@ -528,11 +528,11 @@ class TestSendingAForecast:
         assert handler.influx_header == "weather,source=open-meteo "
 
     def test_the_header_is_restored_when_a_point_cannot_be_written(self, sample_settings):
-        from toinflux.influx import InfluxWriteError
-        from toinflux.openmeteo import OpenMeteo
+        from johomu.influx import InfluxWriteError
+        from johomu.openmeteo import OpenMeteo
 
         sample_settings["openmeteo"] = {"db": "weather_db", "interval": 900, "latitude": 1, "longitude": 2}
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             handler = OpenMeteo(source="openmeteo")
         handler.influx_header = "weather,source=open-meteo "
         with pytest.raises(InfluxWriteError):
@@ -540,7 +540,7 @@ class TestSendingAForecast:
         assert handler.influx_header == "weather,source=open-meteo "
 
     def test_a_source_with_no_forecast_writes_nothing(self, sample_settings, influx_posts):
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             handler = DataHandler(source="hue")
         handler.send_forecast([(1, {"x": 1})])
         assert _writer().pending() == 0
@@ -550,7 +550,7 @@ class TestSendingSidePoints:
     """Each side point goes under the header it names, and the reading's header survives."""
 
     def _octopus(self, sample_settings):
-        from toinflux.octopus import Octopus
+        from johomu.octopus import Octopus
 
         sample_settings["octopus"] = {
             "db": "energy",
@@ -560,7 +560,7 @@ class TestSendingSidePoints:
             "meter_serial": "0",
             "charging_slots": True,
         }
-        with patch("toinflux.influx.load_settings", return_value=sample_settings):
+        with patch("johomu.influx.load_settings", return_value=sample_settings):
             handler = Octopus(source="octopus")
         handler.influx_header = "octopus,source=octopus_energy "
         return handler
@@ -584,7 +584,7 @@ class TestSendingSidePoints:
         assert handler.influx_header == "octopus,source=octopus_energy "
 
     def test_the_header_is_restored_when_a_point_cannot_be_written(self, sample_settings):
-        from toinflux.influx import InfluxWriteError
+        from johomu.influx import InfluxWriteError
 
         handler = self._octopus(sample_settings)
         with pytest.raises(InfluxWriteError):
@@ -606,7 +606,7 @@ class TestBuildRangeQuery:
     """A stretch of history, oldest first, bounded, with the same quoting as the point reads."""
 
     def test_the_query_selects_the_fields_between_the_times_oldest_first(self):
-        from toinflux.influx import build_range_query
+        from johomu.influx import build_range_query
 
         query = build_range_query("control", {"control": "conservatory"}, {"state", "input"}, "A", "B", 11)
         assert query == (
@@ -615,27 +615,27 @@ class TestBuildRangeQuery:
         )
 
     def test_it_groups_by_every_tag_asked_for(self):
-        from toinflux.influx import build_range_query
+        from johomu.influx import build_range_query
 
         query = build_range_query("control_device", {}, {"seconds"}, "A", "B", 1, group_by_tags=("device", "parameter"))
         assert ' GROUP BY "device", "parameter" ORDER BY' in query
 
     def test_a_tag_value_cannot_end_the_literal(self):
-        from toinflux.influx import build_range_query
+        from johomu.influx import build_range_query
 
         query = build_range_query("control", {"control": "x' OR 1=1"}, {"input"}, "A", "B", 1)
         assert "\"control\" = 'x\\' OR 1=1'" in query
 
     @pytest.mark.parametrize("limit", [0, -1, True, 1.5])
     def test_a_limit_that_is_not_a_positive_integer_is_refused(self, limit):
-        from toinflux.influx import build_range_query
+        from johomu.influx import build_range_query
 
         with pytest.raises(ValueError, match="limit must be a positive integer"):
             build_range_query("control", {}, {"input"}, "A", "B", limit)
 
     def test_a_field_name_with_a_control_character_is_refused(self):
-        from toinflux.exceptions import ToolParamError
-        from toinflux.influx import build_range_query
+        from johomu.exceptions import ToolParamError
+        from johomu.influx import build_range_query
 
         with pytest.raises(ToolParamError, match="invalid field name"):
             build_range_query("control", {}, {"in\nput"}, "A", "B", 1)

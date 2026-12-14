@@ -25,9 +25,9 @@ import pytest
 from paho.mqtt import client as mqtt_client
 from paho.mqtt.enums import CallbackAPIVersion
 
-import sendtoinflux
-from toinflux.nuki import Nuki
-from toinflux import writer
+from johomu import cli
+from johomu.nuki import Nuki
+from johomu import writer
 
 pytestmark = pytest.mark.integration
 
@@ -110,7 +110,7 @@ def streaming_nuki(broker, sample_settings):
     # A long interval so the periodic snapshot can't fire during the test - any write we
     # observe must therefore be the immediate per-message path.
     settings["nuki"] = {"db": "nuki_db", "interval": 3600, "timeout": 3}
-    with patch("toinflux.influx.load_settings", return_value=settings):
+    with patch("johomu.influx.load_settings", return_value=settings):
         handler = Nuki(source="nuki")
 
     posts = []
@@ -141,7 +141,7 @@ def test_door_state_change_is_written_immediately(streaming_nuki):
 
     stop = threading.Event()
     args = SimpleNamespace(print=False, dump=False, settings=None)
-    stream = threading.Thread(target=sendtoinflux.stream_source_data, args=("nuki", args, handler, stop), daemon=True)
+    stream = threading.Thread(target=cli.stream_source_data, args=("nuki", args, handler, stop), daemon=True)
     stream.start()
     try:
         # Actively wait until the retained name has been received and remembered, rather

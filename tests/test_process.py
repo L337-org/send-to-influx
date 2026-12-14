@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.process (run_command and its guarantees).
+"""Unit tests for johomu.process (run_command and its guarantees).
 
 These run real child processes rather than mocking ``subprocess``. The whole point of
 this module is what happens at the boundary - an environment that is not inherited, a
@@ -16,9 +16,9 @@ import threading
 import time
 from unittest.mock import patch
 import pytest
-from toinflux import process as process_module
-from toinflux.exceptions import ConfigError
-from toinflux.process import (
+from johomu import process as process_module
+from johomu.exceptions import ConfigError
+from johomu.process import (
     INHERITED_ENV_KEYS,
     CommandResult,
     ProcessError,
@@ -206,9 +206,9 @@ class TestExecutableResolution:
 
 class TestEnvironmentAllowList:
     def test_a_variable_outside_the_allow_list_does_not_reach_the_child(self):
-        with patch.dict(os.environ, {"SEND_TO_INFLUX_TEST_LEAK": "leaked"}, clear=False):
+        with patch.dict(os.environ, {"JOHOMU_TEST_LEAK": "leaked"}, clear=False):
             result = run_command(
-                python_c("import os; print(os.environ.get('SEND_TO_INFLUX_TEST_LEAK', 'absent'))"),
+                python_c("import os; print(os.environ.get('JOHOMU_TEST_LEAK', 'absent'))"),
                 timeout=30,
             )
         assert result.stdout.strip() == b"absent"

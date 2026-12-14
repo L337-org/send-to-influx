@@ -1,11 +1,11 @@
-# Contributing to send-to-influx
+# Contributing to johomu
 
 Contributions are welcome. By participating, you're expected to uphold the
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
 
-`send-to-influx` collects data from various smart home / energy monitoring devices and APIs and
+`johomu` collects data from various smart home / energy monitoring devices and APIs and
 writes it to InfluxDB using the [line protocol](https://docs.influxdata.com/influxdb/v1/write_protocols/line_protocol_tutorial/),
 for visualisation in Grafana. Each data source is a small, mostly-independent Python class; the
 practical mental model for finding your way around is a parent/child class hierarchy with one
@@ -21,9 +21,10 @@ isn't covered here, look in `architecture/`.
 
 ```
 .
-├── sendtoinflux.py         # entry point - CLI parsing, single/multi-source worker loops, retry/backoff
-├── toinflux/                # the package
+├── johomu/                 # the package
 │   ├── __init__.py         # re-exports the public factory/settings functions and all source classes
+│   ├── cli.py              # entry point - CLI parsing, single/multi-source worker loops, retry/backoff
+│   ├── __main__.py         # `python -m johomu`, the same as the `johomu` command
 │   ├── general.py          # load_settings(), validate_settings(), get_class() (factory), configure_logging()
 │   ├── exceptions.py       # ConfigError (fatal) / SourceConnectionError (retryable) / ToolParamError
 │   ├── process.py          # run_command() - the only place this project starts a process
@@ -44,7 +45,7 @@ isn't covered here, look in `architecture/`.
 │   ├── lookahead.py        # the steps a planner plans over: stored forecasts, the clock, fallbacks, the gate
 │   ├── lookup.py           # a field's value at a moment: a fresh reading, else the freshest forecast covering it
 │   ├── credentials.py      # systemd-creds substitution into loaded settings
-│   ├── credential_cli.py   # send-to-influx-set-credential
+│   ├── credential_cli.py   # johomu-set-credential
 │   ├── influx.py           # DataHandler base class - owns send_data() (line protocol, handed to the writer)
 │   ├── writer.py           # the disk spool and the thread that posts it - the only thing that writes to InfluxDB
 │   ├── logs.py             # each process's recent log in the state directory, and reading it back for MCP
@@ -58,7 +59,7 @@ isn't covered here, look in `architecture/`.
 │   ├── openmeteo.py        # OpenMeteo
 │   ├── octopus.py          # Octopus
 │   └── speedtest.py        # Speedtest
-├── tests/                  # pytest suite, mirrors toinflux/ one-to-one
+├── tests/                  # pytest suite, mirrors johomu/ one-to-one
 │   └── conftest.py         # shared fixtures (e.g. sample_settings)
 ├── packaging/              # .deb + systemd packaging (see architecture/packaging.md)
 ├── architecture/           # deep implementation reference, one file per area
@@ -66,7 +67,7 @@ isn't covered here, look in `architecture/`.
 └── UNITS.md                # field-by-field reference of what each source collects and its units
 ```
 
-Every subclass inherits `DataHandler` (`toinflux/influx.py`) and implements `get_data()`, which
+Every subclass inherits `DataHandler` (`johomu/influx.py`) and implements `get_data()`, which
 populates `self.data` (dict) and `self.influx_header` (InfluxDB measurement/tag string);
 `send_data()` in the base class takes it from there - formatting, escaping, timestamping, and
 POSTing to InfluxDB are all handled once, in one place.
@@ -83,7 +84,7 @@ POSTing to InfluxDB are all handled once, in one place.
   bad auth, bad response) - the worker loop retries these with backoff. Raise `ConfigError` for a
   fatal, non-retryable problem (missing/invalid settings, unknown source) - these exit immediately
   in single-source mode, or stop just that source's worker in multi-source mode, without retrying.
-  Don't call `sys.exit()` directly from library code (`toinflux/`) - only `sendtoinflux.py` itself
+  Don't call `sys.exit()` directly from library code (`johomu/`) - only `johomu/cli.py` itself
   should ever call `sys.exit()`.
 - Mock `load_settings`, HTTP calls, and file I/O in tests so they run without real config or
   network access - see "Testing conventions" below.
@@ -95,11 +96,11 @@ minimal example, from `tests/test_octopus.py`:
 
 ```python
 from unittest.mock import patch
-from toinflux.octopus import Octopus
+from johomu.octopus import Octopus
 
 
 def test_get_data_sets_timestamp_from_interval_start(sample_settings):
-    with patch("toinflux.influx.load_settings") as mock_load_settings:
+    with patch("johomu.influx.load_settings") as mock_load_settings:
         mock_load_settings.return_value = sample_settings
         handler = Octopus(source="octopus")
         with patch.object(handler.session, "get", side_effect=_mock_get([consumption_response])):
@@ -119,19 +120,19 @@ through it rather than inferring the shape from an existing source.
 
 ### The collector
 
-1. **`toinflux/newsource.py`** - a class inheriting `DataHandler`, implementing `get_data()`, which
+1. **`johomu/newsource.py`** - a class inheriting `DataHandler`, implementing `get_data()`, which
    populates `self.data` and `self.influx_header`. If it is a new device from a manufacturer that
    already has a module (another MyEnergi device, say), add a subclass to the existing file instead of
    a new one. For an MQTT-based source inherit `MqttDataHandler` instead, and add the source's name to
-   `MQTT_SOURCES` in `toinflux/general.py` so `--check-config` validates the shared `mqtt:` block for
+   `MQTT_SOURCES` in `johomu/general.py` so `--check-config` validates the shared `mqtt:` block for
    it.
-2. **`toinflux/general.py`** - register the class in `get_class()`'s factory map. Only collectable
+2. **`johomu/general.py`** - register the class in `get_class()`'s factory map. Only collectable
    sources belong there: an abstract parent that is registered will validate, construct, and then die
    with `AttributeError` on every cycle.
-3. **`toinflux/__init__.py`** - add the import and re-export.
+3. **`johomu/__init__.py`** - add the import and re-export.
 4. **`example_settings.yaml`** - add a commented-out section showing the required and optional keys.
    Any credential field also needs an entry in `CREDENTIAL_FIELDS` and `PLACEHOLDER_VALUES`
-   (`toinflux/credentials.py`); that alone makes `send-to-influx-set-credential <name>` work, because
+   (`johomu/credentials.py`); that alone makes `send-to-influx-set-credential <name>` work, because
    the machinery is fully table-driven.
 5. **`tests/test_newsource.py`** - unit tests using mocks, no real config or network, reusing the
    fixtures in `tests/conftest.py`.
@@ -178,7 +179,7 @@ Needed for the read tools, the resources and `suggest_dashboard_panels`, which a
     `forecast_hours` validation, collection, writing and the
     read-only `<source>_forecast` MCP source then follow from the class. See
     `architecture/collectors.md`, "Forecasts".
-13. **`GRAFANA_UNITS`** (`toinflux/mcp_dashboards.py`) - map the unit to a real Grafana identifier,
+13. **`GRAFANA_UNITS`** (`johomu/mcp_dashboards.py`) - map the unit to a real Grafana identifier,
     read out of a running Grafana rather than guessed. Where Grafana has none, use its custom-suffix
     form (`suffix:W/m²`) rather than leaving the panel unitless: an unrecognised id is *not* dropped,
     it renders as a literal suffix, so a typo appears on the axis rather than vanishing. Prefer
@@ -194,7 +195,7 @@ Most sources are read-only and skip this.
 14. Set **`MCP_WRITABLE = True`** and implement the vendor write logic as methods on the class, keeping
     the name-to-id, parameter and capability mapping there (see `Hue.mcp_set_device_state` or
     `Speedtest.mcp_trigger_run`).
-15. Add a per-source registrar to **`_WRITE_TOOL_REGISTRARS`** in `toinflux/mcp_write.py`. A
+15. Add a per-source registrar to **`_WRITE_TOOL_REGISTRARS`** in `johomu/mcp_write.py`. A
     write-enabled source with no registrar is logged and skipped, not silently controllable.
 16. Every tool needs a **`title=`** distinct from its own name and an **`annotations=ToolAnnotations(...)`**
     with `read_only_hint` set explicitly, plus `destructive_hint` when `read_only_hint=False`. A
@@ -247,16 +248,16 @@ Mechanical, not a judgment call: every rule below is an existing tested conventi
 If you are only adding a field or fixing a bug in an *existing* source, steps 2, 3 and 18-24 do not
 apply, but the rest still do wherever relevant.
 
-## Checklist when adding a module under `toinflux/`
+## Checklist when adding a module under `johomu/`
 
 Most new functionality belongs in the module that already owns that area; a new file is for a
 genuinely new one. When it is, do all of these in the same change:
 
 1. Give it the licence header block (`__author__`, `__copyright__`, `__license__`) above the first
    import, and a module docstring saying what it owns.
-2. Add `tests/test_<module>.py`. The suite mirrors `toinflux/` one-to-one, so a missing test module
+2. Add `tests/test_<module>.py`. The suite mirrors `johomu/` one-to-one, so a missing test module
    is visible at a glance.
-3. Export from `toinflux/__init__.py` only what callers outside the package use. Anything internal
+3. Export from `johomu/__init__.py` only what callers outside the package use. Anything internal
    stays reachable by its module path, and private helpers keep a leading underscore.
 4. Add it to the layout tree above.
 5. Add a routing row to **AGENTS.md** pointing at the architecture file that carries its detail,
@@ -280,8 +281,8 @@ uv sync
 uv lock
 
 # Run the app
-.venv/bin/python sendtoinflux.py --source hue --print   # print parsed data instead of sending it
-.venv/bin/python sendtoinflux.py --check-config          # validate settings.yaml and exit
+.venv/bin/johomu --source hue --print   # print parsed data instead of sending it
+.venv/bin/johomu --check-config          # validate settings.yaml and exit
 
 # Tests
 .venv/bin/pytest -v
@@ -291,7 +292,7 @@ uv lock
 # Lint / format / type-check
 .venv/bin/ruff check .
 .venv/bin/ruff format .
-.venv/bin/pydoclint toinflux sendtoinflux.py scripts packaging
+.venv/bin/pydoclint johomu scripts packaging
 .venv/bin/pyright
 ```
 
@@ -393,6 +394,6 @@ implementation.
 ## Reporting issues
 
 Bug reports and feature requests have templates that you can choose when you
-[create an issue](https://github.com/L337-org/send-to-influx/issues/new/choose). Please select
+[create an issue](https://github.com/L337-org/johomu/issues/new/choose). Please select
 the correct issue type and follow the template. For security issues, see
 [SECURITY.md](SECURITY.md) instead of filing a public issue.

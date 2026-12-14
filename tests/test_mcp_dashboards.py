@@ -16,19 +16,19 @@ from unittest.mock import MagicMock, patch
 import pytest
 from mcp.types import CallToolResult, TextContent
 
-from toinflux.exceptions import ToolParamError
-from toinflux.mcp_dashboards import (
+from johomu.exceptions import ToolParamError
+from johomu.mcp_dashboards import (
     GRAFANA_UNITS,
     panel_spec,
     series_tags,
     suggest_panels_result,
     value_mappings,
 )
-from toinflux.mcp_read import (
+from johomu.mcp_read import (
     ReadSchema,
     build_panel_query,
 )
-from toinflux.influx import MeasurementKeys
+from johomu.influx import MeasurementKeys
 
 
 def _schema(**kwargs):
@@ -137,8 +137,8 @@ class TestAggregationRules:
         # vocabulary cannot rule a sum out for a temperature and endorse it for half an
         # hour of consumption. If one of these moves back, gauge's avoid list has to be
         # revisited rather than left quietly wrong.
-        from toinflux.octopus import Octopus
-        from toinflux.openmeteo import OpenMeteo
+        from johomu.octopus import Octopus
+        from johomu.openmeteo import OpenMeteo
 
         assert Octopus.MCP_FIELD_METADATA["consumption_kwh"]["kind"] == "interval"
         assert Octopus.MCP_FIELD_METADATA["gas_consumption"]["kind"] == "interval"
@@ -149,7 +149,7 @@ class TestAggregationRules:
         # an interval or an accumulation while calling itself a gauge is the exact
         # contradiction this kind was added to remove, and would silently reinstate a
         # wrong `sum` warning.
-        from toinflux.general import known_sources, source_class
+        from johomu.general import known_sources, source_class
 
         suspicious = []
         for source in known_sources():
@@ -230,8 +230,8 @@ class TestGrafanaMapping:
         A unit is now either mapped or listed below as knowingly unmappable, so adding
         one without deciding fails here rather than being noticed on someone's dashboard.
         """
-        from toinflux.general import known_sources, source_class
-        from toinflux.philipshue import (
+        from johomu.general import known_sources, source_class
+        from johomu.philipshue import (
             HUE_DEFAULT_TEMPERATURE_UNIT,
             HUE_DEVICE_CLASSES,
             HUE_TEMPERATURE_UNITS,
@@ -382,9 +382,9 @@ class TestSuggestPanelsResult:
             tag_keys=frozenset({"device"}),
         )
         with (
-            patch("toinflux.mcp_common.get_class", return_value=self._handler()),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=keys),
-            patch("toinflux.mcp_read.discover_tag_values", return_value={"Front_Door"}),
+            patch("johomu.mcp_common.get_class", return_value=self._handler()),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=keys),
+            patch("johomu.mcp_read.discover_tag_values", return_value={"Front_Door"}),
         ):
             return suggest_panels_result("nuki", self.SETTINGS, None, fields)
 
@@ -419,9 +419,9 @@ class TestSuggestPanelsResult:
         handler = self._handler()
         keys = MeasurementKeys(field_types={"stateValue": "float"}, tag_keys=frozenset())
         with (
-            patch("toinflux.mcp_common.get_class", return_value=handler),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=keys),
-            patch("toinflux.mcp_read.discover_tag_values", return_value=set()),
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=keys),
+            patch("johomu.mcp_read.discover_tag_values", return_value=set()),
         ):
             with pytest.raises(ToolParamError):
                 suggest_panels_result("nuki", self.SETTINGS, None, ["nope"])
@@ -439,7 +439,7 @@ class TestRegisterDashboardTools:
         # auto-permission logic and a registry review both read these fields directly.
         import anyio
 
-        from toinflux.mcp_dashboards import register_dashboard_tools
+        from johomu.mcp_dashboards import register_dashboard_tools
 
         server = self._server()
         register_dashboard_tools(server, TestSuggestPanelsResult.SETTINGS, None)
@@ -455,7 +455,7 @@ class TestRegisterDashboardTools:
         # would arrive as the settings path and be silently ignored.
         import anyio
 
-        from toinflux.mcp_dashboards import register_dashboard_tools
+        from johomu.mcp_dashboards import register_dashboard_tools
 
         server = self._server()
         register_dashboard_tools(server, TestSuggestPanelsResult.SETTINGS, None)
@@ -464,9 +464,9 @@ class TestRegisterDashboardTools:
             tag_keys=frozenset({"device"}),
         )
         with (
-            patch("toinflux.mcp_common.get_class", return_value=TestSuggestPanelsResult()._handler()),
-            patch("toinflux.mcp_read.discover_measurement_keys", return_value=keys),
-            patch("toinflux.mcp_read.discover_tag_values", return_value={"Front_Door"}),
+            patch("johomu.mcp_common.get_class", return_value=TestSuggestPanelsResult()._handler()),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=keys),
+            patch("johomu.mcp_read.discover_tag_values", return_value={"Front_Door"}),
         ):
             result = anyio.run(
                 server.call_tool, "suggest_dashboard_panels", {"source": "nuki", "fields": ["stateValue"]}

@@ -1,4 +1,4 @@
-"""Tests for toinflux.logs: each process's recent log, written and read back."""
+"""Tests for johomu.logs: each process's recent log, written and read back."""
 
 import fcntl
 import logging
@@ -8,8 +8,8 @@ import sys
 
 import pytest
 
-from toinflux import logs
-from toinflux.exceptions import ConfigError, ToolParamError
+from johomu import logs
+from johomu.exceptions import ConfigError, ToolParamError
 
 
 @pytest.fixture
@@ -122,7 +122,7 @@ class TestReadingTheRecentLog:
             directory,
             "main.log.1",
             [
-                "2026-12-01T10:00:00.000Z INFO Starting send-to-influx",
+                "2026-12-01T10:00:00.000Z INFO Starting johomu",
                 "2026-12-01T11:00:00.000Z DEBUG polled zappi",
             ],
         )
@@ -283,9 +283,9 @@ class TestOnlyOurOwnRecords:
         assert [e.message for e in logs.read_entries(log_dir).entries] == ["our own line"]
 
     def test_our_own_named_loggers_are_kept(self, log_dir):
-        logging.getLogger("toinflux.writer").warning("from a named logger of ours")
-        logging.getLogger("toinflux").warning("from the package logger")
-        logging.getLogger("toinfluxer").warning("not ours, despite the name")
+        logging.getLogger("johomu.writer").warning("from a named logger of ours")
+        logging.getLogger("johomu").warning("from the package logger")
+        logging.getLogger("johomuer").warning("not ours, despite the name")
         _flush()
 
         assert sorted(e.message for e in logs.read_entries(log_dir).entries) == [
@@ -337,8 +337,8 @@ class TestTheModuleStandsAlone:
         """A control process attaches its log with the MCP SDK absent. Imported in a fresh
         interpreter, because this one has the MCP modules loaded by other tests already."""
         script = (
-            "import sys, toinflux.logs\n"
-            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'toinflux.mcp'))))"
+            "import sys, johomu.logs\n"
+            "print(sorted(m for m in sys.modules if m == 'mcp' or m.startswith(('mcp.', 'johomu.mcp'))))"
         )
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr

@@ -17,8 +17,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from toinflux.exceptions import ConfigError
-from toinflux.schedule import clock_reading, control_zone, is_inside, parse_active_period
+from johomu.exceptions import ConfigError
+from johomu.schedule import clock_reading, control_zone, is_inside, parse_active_period
 
 LONDON = ZoneInfo("Europe/London")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -226,7 +226,7 @@ class TestTheMachineSOwnZoneFollowsDaylightSaving:
         script = textwrap.dedent(f"""
             import datetime, sys
             sys.path.insert(0, {ROOT!r})
-            from toinflux.schedule import parse_active_period, is_inside
+            from johomu.schedule import parse_active_period, is_inside
             period = parse_active_period({{"acting": {{"period": {{"from": "23:35", "to": "23:45"}}}}}})
             january = datetime.datetime(2026, 1, 15, 23, 40, tzinfo=datetime.timezone.utc)
             july = datetime.datetime(2026, 7, 15, 22, 40, tzinfo=datetime.timezone.utc)

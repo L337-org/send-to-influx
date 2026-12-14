@@ -21,10 +21,10 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 
 from tests.harness.installation import Installation
-from toinflux.control_record import ACTIVE, FAIL_SAFE, ControlRecord
-from toinflux.controller import StepTerms
-from toinflux.general import load_settings
-from toinflux.mcpserver import build_mcp_server
+from johomu.control_record import ACTIVE, FAIL_SAFE, ControlRecord
+from johomu.controller import StepTerms
+from johomu.general import load_settings
+from johomu.mcpserver import build_mcp_server
 
 pytestmark = pytest.mark.integration
 

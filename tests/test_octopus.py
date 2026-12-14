@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.octopus (Octopus)."""
+"""Unit tests for johomu.octopus (Octopus)."""
 
 from datetime import datetime, UTC
 from unittest.mock import MagicMock, patch
@@ -6,15 +6,15 @@ import time
 
 import pytest
 import requests
-from toinflux.octopus import Octopus
-from toinflux.exceptions import NotPublishedError, SourceConnectionError
+from johomu.octopus import Octopus
+from johomu.exceptions import NotPublishedError, SourceConnectionError
 
 
 @pytest.fixture(autouse=True)
 def pauses(monkeypatch):
     """Record the retry's pauses instead of sleeping through them."""
     taken = []
-    monkeypatch.setattr("toinflux.octopus._pause", taken.append)
+    monkeypatch.setattr("johomu.octopus._pause", taken.append)
     return taken
 
 
@@ -63,7 +63,7 @@ class TestOctopus:
         """get_data returns consumption_kwh from latest reading and sets influx_header."""
         settings = _octopus_settings(sample_settings)
         consumption_response = {"results": [{"consumption": 0.123}]}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([consumption_response])):
@@ -81,7 +81,7 @@ class TestOctopus:
         one, because InfluxDB keys a point by its series and timestamp."""
         settings = _octopus_settings(sample_settings)
         consumption_response = {"results": [{"consumption": 0.123, "interval_start": "2026-07-06T10:00:00+01:00"}]}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([consumption_response])):
@@ -93,7 +93,7 @@ class TestOctopus:
         """get_data leaves self.timestamp as None when the API omits interval_start (send_data then defaults to now)."""
         settings = _octopus_settings(sample_settings)
         consumption_response = {"results": [{"consumption": 0.123}]}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([consumption_response])):
@@ -103,7 +103,7 @@ class TestOctopus:
     def test_get_data_resets_timestamp_when_no_consumption_results(self, sample_settings):
         """get_data resets self.timestamp to None on a cycle with no consumption results."""
         settings = _octopus_settings(sample_settings)
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             handler.timestamp = 1234567890
@@ -118,7 +118,7 @@ class TestOctopus:
         settings["octopus"]["gas_meter_serial"] = "G4F1234567"
         elec_response = {"results": [{"consumption": 0.123}]}
         gas_response = {"results": [{"consumption": 1.5}]}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([elec_response, gas_response])) as mock_get:
@@ -132,7 +132,7 @@ class TestOctopus:
         """get_data omits gas_consumption when gas_mprn/gas_meter_serial are absent."""
         settings = _octopus_settings(sample_settings)
         consumption_response = {"results": [{"consumption": 0.123}]}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([consumption_response])) as mock_get:
@@ -146,7 +146,7 @@ class TestOctopus:
         settings["octopus"]["gas_mprn"] = "9876543210"
         settings["octopus"]["gas_meter_serial"] = "G4F1234567"
         elec_response = {"results": [{"consumption": 0.123}]}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([elec_response, {"results": []}])):
@@ -160,7 +160,7 @@ class TestOctopus:
         settings["octopus"]["tariff_code"] = "E-1R-AGILE-FLEX-22-11-25-C"
         consumption_response = {"results": [{"consumption": 0.25}]}
         rate_response = {"results": [{"value_inc_vat": 18.5}]}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([consumption_response, rate_response])):
@@ -172,7 +172,7 @@ class TestOctopus:
         """get_data omits unit_rate_p_per_kwh when product_code or tariff_code is absent."""
         settings = _octopus_settings(sample_settings)
         consumption_response = {"results": [{"consumption": 0.1}]}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([consumption_response])):
@@ -182,7 +182,7 @@ class TestOctopus:
     def test_get_data_handles_empty_consumption_results(self, sample_settings):
         """get_data returns empty dict when API returns no consumption results."""
         settings = _octopus_settings(sample_settings)
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([{"results": []}])):
@@ -192,7 +192,7 @@ class TestOctopus:
     def test_get_data_raises_source_connection_error_on_request_exception(self, sample_settings):
         """get_data raises SourceConnectionError when the HTTP request fails."""
         settings = _octopus_settings(sample_settings)
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(
@@ -207,7 +207,7 @@ class TestOctopus:
         """get_data authenticates with api_key as basic auth username."""
         settings = _octopus_settings(sample_settings)
         consumption_response = {"results": [{"consumption": 0.5}]}
-        with patch("toinflux.influx.load_settings") as mock_load_settings:
+        with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = settings
             handler = Octopus(source="octopus")
             with patch.object(handler.session, "get", side_effect=_mock_get([consumption_response])) as mock_get:
@@ -306,13 +306,13 @@ def _rates_handler(sample_settings, **section):
     settings["octopus"].update(
         {"product_code": "AGILE-24-10-01", "tariff_code": "E-1R-AGILE-24-10-01-C", "rates_ahead": True, **section}
     )
-    with patch("toinflux.influx.load_settings", return_value=settings):
+    with patch("johomu.influx.load_settings", return_value=settings):
         return Octopus(source="octopus")
 
 
 def _fetch(handler, *answers):
     get = MagicMock(side_effect=_mock_get(list(answers)))
-    with patch.object(handler.session, "get", get), patch("toinflux.octopus.time.time", return_value=NOW):
+    with patch.object(handler.session, "get", get), patch("johomu.octopus.time.time", return_value=NOW):
         return handler.get_forecast(), get
 
 
@@ -327,7 +327,7 @@ class TestRatesAhead:
     def test_off_by_default_asks_nothing(self, sample_settings):
         settings = _octopus_settings(sample_settings)
         settings["octopus"].update({"product_code": "P", "tariff_code": "T"})
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Octopus(source="octopus")
         points, get = _fetch(handler)
         assert points == []
@@ -453,7 +453,7 @@ class TestRatesAhead:
     def test_an_unreachable_api_names_the_tariff(self, sample_settings):
         handler = _rates_handler(sample_settings)
         failing = MagicMock(side_effect=requests.exceptions.ConnectionError("Connection refused"))
-        with patch.object(handler.session, "get", failing), patch("toinflux.octopus.time.time", return_value=NOW):
+        with patch.object(handler.session, "get", failing), patch("johomu.octopus.time.time", return_value=NOW):
             with pytest.raises(SourceConnectionError) as caught:
                 handler.get_forecast()
         message = str(caught.value)
@@ -484,11 +484,11 @@ class TestRatesAhead:
         import logging
         import types
 
-        from sendtoinflux import collect_forecast
+        from johomu.cli import collect_forecast
 
         handler = _rates_handler(sample_settings)
         empty = {"count": 0, "next": None, "previous": None, "results": []}
-        with patch.object(handler, "send_forecast") as sent, patch("toinflux.octopus.time.time", return_value=NOW):
+        with patch.object(handler, "send_forecast") as sent, patch("johomu.octopus.time.time", return_value=NOW):
             with patch.object(handler.session, "get", side_effect=_mock_get([empty, empty])):
                 with caplog.at_level(logging.WARNING):
                     collect_forecast(types.SimpleNamespace(print=False), handler)
@@ -509,7 +509,7 @@ class TestRatesAhead:
         assert sent == [("octopus_rates,source=octopus_energy ", {"unit_rate_p_per_kwh": 41.87}, SLOT)]
 
     def test_lead_time_forecasts_stay_refused(self):
-        from toinflux.influx import forecast_field_parts
+        from johomu.influx import forecast_field_parts
 
         assert forecast_field_parts(Octopus, "unit_rate_p_per_kwh_forecast_3h") is None
         assert Octopus.forecast_lead_hours_for({"forecast_hours": [3]}) == []
@@ -575,7 +575,7 @@ def _account(*answers):
 def _handler(sample_settings, **section):
     settings = _octopus_settings(sample_settings)
     settings["octopus"].update({"api_key": "sk_live_distinctive_key_value", **section})
-    with patch("toinflux.influx.load_settings", return_value=settings):
+    with patch("johomu.influx.load_settings", return_value=settings):
         return Octopus(source="octopus")
 
 
@@ -632,16 +632,16 @@ class TestTariffDiscovery:
         now = time.time()
         with (
             patch.object(handler.session, "post", post),
-            patch("toinflux.octopus.time.monotonic", return_value=1000.0),
-            patch("toinflux.octopus.time.time", return_value=now),
+            patch("johomu.octopus.time.monotonic", return_value=1000.0),
+            patch("johomu.octopus.time.time", return_value=now),
         ):
             handler.tariff()
             assert handler.tariff() == IOG
         assert len(calls) == 3
         with (
             patch.object(handler.session, "post", post),
-            patch("toinflux.octopus.time.monotonic", return_value=1000.0 + 6 * 3600),
-            patch("toinflux.octopus.time.time", return_value=now + 6 * 3600),
+            patch("johomu.octopus.time.monotonic", return_value=1000.0 + 6 * 3600),
+            patch("johomu.octopus.time.time", return_value=now + 6 * 3600),
         ):
             assert handler.tariff() == ("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L"), "a switch of tariff is seen"
 
@@ -765,7 +765,7 @@ def test_a_tariff_with_no_current_rate_is_said_again_daily_not_hourly(sample_set
     """A standing state of the tariff, said often enough that its ending is noticed."""
     import logging
 
-    from toinflux.general import RepeatingProblem
+    from johomu.general import RepeatingProblem
 
     handler = _handler(sample_settings)
     now = [0.0]
@@ -794,9 +794,9 @@ class TestAFailedRefresh:
             TOKEN, VIEWER, _agreements(_agreement(*IOG)), requests.exceptions.ConnectionError("refresh refused")
         )
         with patch.object(handler.session, "post", post):
-            with patch("toinflux.octopus.time.monotonic", return_value=1000.0):
+            with patch("johomu.octopus.time.monotonic", return_value=1000.0):
                 first = handler.tariff()
-            with patch("toinflux.octopus.time.monotonic", return_value=1000.0 + 6 * 3600):
+            with patch("johomu.octopus.time.monotonic", return_value=1000.0 + 6 * 3600):
                 second = handler.tariff()
         return first, second, calls
 
@@ -821,7 +821,7 @@ class TestAFailedRefresh:
         post, calls = _account(TOKEN, VIEWER, _agreements(_agreement("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L")))
         with (
             patch.object(handler.session, "post", post),
-            patch("toinflux.octopus.time.monotonic", return_value=1000.0 + 6 * 3600 + 1800),
+            patch("johomu.octopus.time.monotonic", return_value=1000.0 + 6 * 3600 + 1800),
         ):
             assert handler.tariff() == ("AGILE-24-10-01", "E-1R-AGILE-24-10-01-L")
         assert len(calls) == 3
@@ -953,7 +953,7 @@ def _dispatch_handler(sample_settings, **section):
 
 
 def _collect(handler, post, now=NIGHT):
-    with patch.object(handler.session, "post", post), patch("toinflux.octopus.time.time", return_value=now):
+    with patch.object(handler.session, "post", post), patch("johomu.octopus.time.time", return_value=now):
         return handler.get_side_points()
 
 
@@ -1193,10 +1193,10 @@ class TestAFailedPoll:
         boundary = NIGHT // 1800 * 1800 + 1800
         clock = [boundary - 10]
         # The retry's pause carries the clock over the half-hour boundary.
-        monkeypatch.setattr("toinflux.octopus._pause", lambda seconds: clock.__setitem__(0, boundary + 25))
+        monkeypatch.setattr("johomu.octopus._pause", lambda seconds: clock.__setitem__(0, boundary + 25))
         with (
             patch.object(handler.session, "post", post),
-            patch("toinflux.octopus.time.time", side_effect=lambda: clock[0]),
+            patch("johomu.octopus.time.time", side_effect=lambda: clock[0]),
         ):
             points = handler.get_side_points()
         assert min(_current(points)) == boundary

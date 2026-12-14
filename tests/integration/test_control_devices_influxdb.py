@@ -14,9 +14,9 @@ other integration tests (``pytest -m integration``).
 import pytest
 
 from tests.harness.installation import Installation
-from toinflux.control_record import ControlRecord
-from toinflux.mcp_controls import _control_devices_result
-from toinflux.staging import DeviceWindow
+from johomu.control_record import ControlRecord
+from johomu.mcp_controls import _control_devices_result
+from johomu.staging import DeviceWindow
 
 pytestmark = pytest.mark.integration
 

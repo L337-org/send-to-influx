@@ -18,12 +18,12 @@ from types import SimpleNamespace
 import pytest
 
 from tests.harness.installation import Installation, conservatory
-from toinflux.control_record import ACTIVE, FAIL_SAFE, ControlRecord
-from toinflux.controls import model_parameters
-from toinflux.mcp_controls import _fit_model_result
-from toinflux.openmeteo import OpenMeteo
-from toinflux.plant_model import PlantModel
-from toinflux.staging import DeviceWindow
+from johomu.control_record import ACTIVE, FAIL_SAFE, ControlRecord
+from johomu.controls import model_parameters
+from johomu.mcp_controls import _fit_model_result
+from johomu.openmeteo import OpenMeteo
+from johomu.plant_model import PlantModel
+from johomu.staging import DeviceWindow
 
 pytestmark = pytest.mark.integration
 

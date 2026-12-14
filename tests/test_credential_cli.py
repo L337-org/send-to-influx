@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.credential_cli (send-to-influx-set-credential)."""
+"""Unit tests for johomu.credential_cli (send-to-influx-set-credential)."""
 
 import argparse
 from pathlib import Path
@@ -10,9 +10,9 @@ import logging
 import pytest
 import requests
 import yaml
-from toinflux import credential_cli
-from toinflux.credentials import CREDENTIAL_FIELDS, placeholder_for, sentinel_for
-from toinflux.credential_cli import (
+from johomu import credential_cli
+from johomu.credentials import CREDENTIAL_FIELDS, placeholder_for, sentinel_for
+from johomu.credential_cli import (
     CredentialCliError,
     _atomic_write,
     _cmd_enable_source,
@@ -33,8 +33,8 @@ from toinflux.credential_cli import (
     _validate_storage_name,
     main,
 )
-from toinflux.exceptions import ConfigError
-from toinflux.process import CommandResult, ProcessError
+from johomu.exceptions import ConfigError
+from johomu.process import CommandResult, ProcessError
 
 
 def command_result(stdout=b"", stderr=b"", returncode=0):
@@ -76,19 +76,19 @@ class TestParseSystemdCredsVersion:
 
 class TestRequireSystemdCreds:
     def test_raises_specific_message_when_binary_missing(self):
-        with patch("toinflux.credential_cli.run_command", side_effect=ConfigError("not found on PATH")):
+        with patch("johomu.credential_cli.run_command", side_effect=ConfigError("not found on PATH")):
             with pytest.raises(CredentialCliError, match="systemd-creds not found"):
                 _require_systemd_creds()
 
     def test_raises_specific_message_when_version_too_old(self):
         result = command_result(stdout=b"systemd 249 (249.11-0ubuntu3.20)\n")
-        with patch("toinflux.credential_cli.run_command", return_value=result):
+        with patch("johomu.credential_cli.run_command", return_value=result):
             with pytest.raises(CredentialCliError, match="requires systemd >= 250"):
                 _require_systemd_creds()
 
     def test_passes_when_version_new_enough(self):
         result = command_result(stdout=b"systemd 257 (257.13-1~deb13u1)\n")
-        with patch("toinflux.credential_cli.run_command", return_value=result):
+        with patch("johomu.credential_cli.run_command", return_value=result):
             _require_systemd_creds()  # does not raise
 
 
@@ -199,7 +199,7 @@ class TestEncryptCredential:
                 f.write("ciphertext")
             return command_result()
 
-        with patch("toinflux.credential_cli.run_command", side_effect=fake_run):
+        with patch("johomu.credential_cli.run_command", side_effect=fake_run):
             _encrypt_credential("influx-token", "a-real-secret", credstore_dir=str(credstore_dir))
 
         mode = stat_module.S_IMODE(os.stat(credstore_dir).st_mode)
@@ -221,7 +221,7 @@ class TestEncryptCredential:
                 f.write("ciphertext")
             return command_result()
 
-        with patch("toinflux.credential_cli.run_command", side_effect=fake_run):
+        with patch("johomu.credential_cli.run_command", side_effect=fake_run):
             _encrypt_credential("influx-token", "a-real-secret", credstore_dir=str(credstore_dir))
 
         mode = stat_module.S_IMODE(os.stat(credstore_dir).st_mode)
@@ -250,7 +250,7 @@ class TestDecryptCredential:
         credstore.mkdir()
         (credstore / "influx-token.cred").write_text("ciphertext")
 
-        with patch("toinflux.credential_cli.run_command", return_value=command_result(stdout=b"  spaced-secret  \n")):
+        with patch("johomu.credential_cli.run_command", return_value=command_result(stdout=b"  spaced-secret  \n")):
             assert _decrypt_credential("influx-token", credstore_dir=str(credstore)) == "  spaced-secret  "
 
     def test_raises_when_credential_missing(self, tmp_path):
@@ -271,7 +271,7 @@ class TestDecryptCredential:
         credstore.mkdir()
         (credstore / "influx-token.cred").write_text("ciphertext")
 
-        with patch("toinflux.credential_cli.run_command", return_value=command_result(stdout=b"secret")) as run:
+        with patch("johomu.credential_cli.run_command", return_value=command_result(stdout=b"secret")) as run:
             _decrypt_credential("influx-token", credstore_dir=str(credstore))
         assert run.call_args[0][0] == [
             "systemd-creds",
@@ -291,7 +291,7 @@ class TestDecryptCredential:
         (credstore / "influx-token.cred").write_text("ciphertext")
 
         with patch(
-            "toinflux.credential_cli.run_command", return_value=command_result(stdout=b"\xff\xfe not valid utf-8")
+            "johomu.credential_cli.run_command", return_value=command_result(stdout=b"\xff\xfe not valid utf-8")
         ):
             with pytest.raises(CredentialCliError, match="not valid UTF-8"):
                 _decrypt_credential("influx-token", credstore_dir=str(credstore))
@@ -455,7 +455,7 @@ class TestRewriteSettingsField:
     def test_write_failure_raises_credential_cli_error_not_oserror(self, tmp_path):
         content = 'influx:\n  token: "old_value"\n'
         path = self._write(tmp_path, content)
-        with patch("toinflux.credential_cli._atomic_write", side_effect=OSError("disk full")):
+        with patch("johomu.credential_cli._atomic_write", side_effect=OSError("disk full")):
             with pytest.raises(CredentialCliError, match="could not write"):
                 _rewrite_settings_field(path, "influx", "token", "new_value")
 
@@ -549,7 +549,7 @@ class TestCmdSet:
                 return command_result()
             return command_result()
 
-        with patch("toinflux.credential_cli.run_command", side_effect=fake_run):
+        with patch("johomu.credential_cli.run_command", side_effect=fake_run):
             _cmd_set("influx-token", str(settings_path))
 
         assert len(encrypt_calls) == 1
@@ -587,7 +587,7 @@ class TestCmdSet:
                 return command_result()
             return command_result()
 
-        with patch("toinflux.credential_cli.run_command", side_effect=fake_run):
+        with patch("johomu.credential_cli.run_command", side_effect=fake_run):
             _cmd_set("hue-user2", str(settings_path))
 
         text = settings_path.read_text()
@@ -617,7 +617,7 @@ class TestCmdSet:
                 (credstore / "influx-token.cred").write_text("ciphertext")
             return command_result()
 
-        with patch("toinflux.credential_cli.run_command", side_effect=fake_run):
+        with patch("johomu.credential_cli.run_command", side_effect=fake_run):
             _cmd_set("influx-token", str(settings_path))
 
         result_lines = settings_path.read_text().splitlines()
@@ -652,7 +652,7 @@ class TestCmdSet:
                 (credstore / "influx-token.cred").write_text("ciphertext")
             return command_result()
 
-        with patch("toinflux.credential_cli.run_command", side_effect=fake_run):
+        with patch("johomu.credential_cli.run_command", side_effect=fake_run):
             with pytest.raises(CredentialCliError, match="was encrypted and stored in systemd-creds"):
                 _cmd_set("influx-token", str(settings_path))
 
@@ -675,7 +675,7 @@ class TestCmdRemove:
         monkeypatch.setattr(credential_cli, "CREDSTORE_DIR", str(credstore))
         monkeypatch.setattr(credential_cli, "DROPIN_PATH", str(dropin))
 
-        with patch("toinflux.credential_cli.run_command", return_value=command_result()):
+        with patch("johomu.credential_cli.run_command", return_value=command_result()):
             _cmd_remove("influx-token", str(settings_path))
 
         assert not (credstore / "influx-token.cred").exists()
@@ -701,7 +701,7 @@ class TestCmdRemove:
         monkeypatch.setattr(credential_cli, "CREDSTORE_DIR", str(credstore))
         monkeypatch.setattr(credential_cli, "DROPIN_PATH", str(tmp_path / "dropin.conf"))
 
-        with patch("toinflux.credential_cli.run_command", return_value=command_result()):
+        with patch("johomu.credential_cli.run_command", return_value=command_result()):
             _cmd_remove("hue-user2", str(settings_path))
 
         assert not (credstore / "hue-user2.cred").exists()
@@ -728,7 +728,7 @@ class TestCmdRemove:
 
         os.chmod(credstore, 0o500)  # read+execute only, no write
         try:
-            with patch("toinflux.credential_cli.run_command", return_value=command_result()):
+            with patch("johomu.credential_cli.run_command", return_value=command_result()):
                 with pytest.raises(CredentialCliError, match="could not remove"):
                     _cmd_remove("influx-token", str(settings_path))
         finally:
@@ -749,7 +749,7 @@ class TestCmdRemove:
         monkeypatch.setattr(credential_cli, "CREDSTORE_DIR", str(credstore))
         monkeypatch.setattr(credential_cli, "DROPIN_PATH", str(dropin))
 
-        with patch("toinflux.credential_cli.run_command", return_value=command_result()):
+        with patch("johomu.credential_cli.run_command", return_value=command_result()):
             _cmd_remove("influx-token", str(settings_path))
 
         out = capsys.readouterr().out
@@ -775,7 +775,7 @@ class TestCmdRemove:
         monkeypatch.setattr(credential_cli, "CREDSTORE_DIR", str(credstore))
         monkeypatch.setattr(credential_cli, "DROPIN_PATH", str(dropin))
 
-        with patch("toinflux.credential_cli.run_command") as run:
+        with patch("johomu.credential_cli.run_command") as run:
             with pytest.raises(CredentialCliError, match="could not safely rewrite"):
                 _cmd_remove("influx-token", str(settings_path))
             run.assert_not_called()  # never reached _regenerate_dropin/_reload_systemd
@@ -847,7 +847,7 @@ class TestExampleSettingsSupportsV2Install:
         """Empty token must stay falsy - otherwise a fresh v1-only install (which
         never touches influx.token) would be misclassified as v2 by
         is_v2 = bool(influx.get("token")), both in validate_settings() and in the
-        real runtime auth dispatch in toinflux/influx.py."""
+        real runtime auth dispatch in johomu/influx.py."""
         with open(self.EXAMPLE_SETTINGS_PATH, encoding="utf8") as f:
             settings = yaml.safe_load(f)
         assert bool(settings["influx"]["token"]) is False
@@ -1112,7 +1112,7 @@ class TestEnsureInfluxStorage:
         post_result.raise_for_status.return_value = None
 
         with (
-            patch("toinflux.credential_cli.run_command", side_effect=fake_run),
+            patch("johomu.credential_cli.run_command", side_effect=fake_run),
             patch("requests.post", return_value=post_result) as post,
         ):
             _cmd_ensure_influx_storage("speedtest_db", str(settings_path))
@@ -1135,7 +1135,7 @@ class TestEnsureInfluxStorage:
         post_result.raise_for_status.return_value = None
 
         with (
-            patch("toinflux.credential_cli.run_command") as run,
+            patch("johomu.credential_cli.run_command") as run,
             patch("requests.post", return_value=post_result) as post,
         ):
             _cmd_ensure_influx_storage("speedtest_db", str(settings_path))
@@ -1159,7 +1159,7 @@ class TestEnsureInfluxStorage:
         post_result = MagicMock(status_code=200)
         post_result.raise_for_status.return_value = None
 
-        with patch("toinflux.credential_cli.run_command", return_value=command_result(stdout=b"real-password\n")):
+        with patch("johomu.credential_cli.run_command", return_value=command_result(stdout=b"real-password\n")):
             with patch("requests.post", return_value=post_result) as post:
                 _cmd_ensure_influx_storage("speedtest_db", str(settings_path))
 
@@ -1210,7 +1210,7 @@ class TestEnsureInfluxStorage:
         list_resp.raise_for_status.return_value = None
         list_resp.json.return_value = {"buckets": [{"name": "speedtest_db"}]}
 
-        with patch("toinflux.credential_cli.run_command", return_value=command_result(stdout=b"real-token\n")):
+        with patch("johomu.credential_cli.run_command", return_value=command_result(stdout=b"real-token\n")):
             with patch("requests.get", return_value=list_resp) as get, patch("requests.post") as post:
                 _cmd_ensure_influx_storage("speedtest_db", str(settings_path))
 
@@ -1239,7 +1239,7 @@ class TestEnsureInfluxStorage:
         create_resp = MagicMock(status_code=200)
         create_resp.raise_for_status.return_value = None
 
-        with patch("toinflux.credential_cli.run_command") as run:
+        with patch("johomu.credential_cli.run_command") as run:
             with patch("requests.get", side_effect=fake_get), patch("requests.post", return_value=create_resp) as post:
                 _cmd_ensure_influx_storage("speedtest_db", str(settings_path))
 
@@ -1248,7 +1248,7 @@ class TestEnsureInfluxStorage:
         assert kwargs["headers"]["Authorization"] == "Token plaintoken"
 
     def test_v1_insecure_true_disables_tls_verification(self, tmp_path, monkeypatch):
-        """influx.insecure must be honoured here exactly like toinflux/influx.py's
+        """influx.insecure must be honoured here exactly like johomu/influx.py's
         own sender does (verify=not insecure) - otherwise auto-creation fails
         against precisely the self-signed setups insecure: true exists for, even
         though the normal write path works fine."""
@@ -1263,7 +1263,7 @@ class TestEnsureInfluxStorage:
         post_result = MagicMock(status_code=200)
         post_result.raise_for_status.return_value = None
 
-        with patch("toinflux.credential_cli.run_command"), patch("requests.post", return_value=post_result) as post:
+        with patch("johomu.credential_cli.run_command"), patch("requests.post", return_value=post_result) as post:
             _cmd_ensure_influx_storage("speedtest_db", str(settings_path))
 
         _, kwargs = post.call_args
@@ -1279,7 +1279,7 @@ class TestEnsureInfluxStorage:
         post_result = MagicMock(status_code=200)
         post_result.raise_for_status.return_value = None
 
-        with patch("toinflux.credential_cli.run_command"), patch("requests.post", return_value=post_result) as post:
+        with patch("johomu.credential_cli.run_command"), patch("requests.post", return_value=post_result) as post:
             _cmd_ensure_influx_storage("speedtest_db", str(settings_path))
 
         _, kwargs = post.call_args
@@ -1308,7 +1308,7 @@ class TestEnsureInfluxStorage:
         create_resp = MagicMock(status_code=200)
         create_resp.raise_for_status.return_value = None
 
-        with patch("toinflux.credential_cli.run_command"):
+        with patch("johomu.credential_cli.run_command"):
             with (
                 patch("requests.get", side_effect=fake_get) as get,
                 patch("requests.post", return_value=create_resp) as post,
@@ -1355,7 +1355,7 @@ class TestMain:
         original = settings_path.read_text()
 
         monkeypatch.setattr("os.geteuid", lambda: 1000)
-        with patch("toinflux.credential_cli.run_command") as run:
+        with patch("johomu.credential_cli.run_command") as run:
             code = main(["influx-token", "--settings", str(settings_path)])
 
         assert code == 1
@@ -1409,7 +1409,7 @@ class TestMain:
 
     def test_non_root_ensure_influx_storage_does_not_run(self, tmp_path, monkeypatch):
         monkeypatch.setattr("os.geteuid", lambda: 1000)
-        with patch("toinflux.credential_cli.run_command") as run:
+        with patch("johomu.credential_cli.run_command") as run:
             code = main(["--ensure-influx-storage", "hue_db"])
         assert code == 1
         run.assert_not_called()
@@ -1600,12 +1600,12 @@ class TestEveryFailureArrivesAsCredentialCliError:
     """
 
     def test_a_hung_version_check_is_reported_not_raised_raw(self):
-        with patch("toinflux.credential_cli.run_command", side_effect=ProcessError("killed after 10s")):
+        with patch("johomu.credential_cli.run_command", side_effect=ProcessError("killed after 10s")):
             with pytest.raises(CredentialCliError, match="systemd-creds version"):
                 _require_systemd_creds()
 
     def test_a_hung_encrypt_is_reported_not_raised_raw(self, tmp_path):
-        with patch("toinflux.credential_cli.run_command", side_effect=ProcessError("killed after 30s")):
+        with patch("johomu.credential_cli.run_command", side_effect=ProcessError("killed after 30s")):
             with pytest.raises(CredentialCliError, match="influx-token"):
                 _encrypt_credential("influx-token", "a-secret", credstore_dir=str(tmp_path / "credstore"))
 
@@ -1613,7 +1613,7 @@ class TestEveryFailureArrivesAsCredentialCliError:
         credstore = tmp_path / "credstore"
         credstore.mkdir()
         (credstore / "influx-token.cred").write_text("ciphertext")
-        with patch("toinflux.credential_cli.run_command", side_effect=ProcessError("killed after 30s")):
+        with patch("johomu.credential_cli.run_command", side_effect=ProcessError("killed after 30s")):
             with pytest.raises(CredentialCliError, match="influx-token"):
                 _decrypt_credential("influx-token", credstore_dir=str(credstore))
 
@@ -1627,7 +1627,7 @@ class TestEveryFailureArrivesAsCredentialCliError:
         truncated = CommandResult(
             argv=["/usr/bin/systemd-creds"], returncode=0, stdout=b"partial", stderr=b"", stdout_truncated=True
         )
-        with patch("toinflux.credential_cli.run_command", return_value=truncated):
+        with patch("johomu.credential_cli.run_command", return_value=truncated):
             with pytest.raises(CredentialCliError, match="truncated"):
                 _decrypt_credential("influx-token", credstore_dir=str(credstore))
 
@@ -1641,7 +1641,7 @@ class TestSpawnFailuresAlsoArriveAsCredentialCliError:
     """
 
     def test_an_unexecutable_systemd_creds_is_reported_on_encrypt(self, tmp_path):
-        with patch("toinflux.credential_cli.run_command", side_effect=ConfigError("not found on PATH")):
+        with patch("johomu.credential_cli.run_command", side_effect=ConfigError("not found on PATH")):
             with pytest.raises(CredentialCliError, match="influx-token"):
                 _encrypt_credential("influx-token", "a-secret", credstore_dir=str(tmp_path / "credstore"))
 
@@ -1649,7 +1649,7 @@ class TestSpawnFailuresAlsoArriveAsCredentialCliError:
         credstore = tmp_path / "credstore"
         credstore.mkdir()
         (credstore / "influx-token.cred").write_text("ciphertext")
-        with patch("toinflux.credential_cli.run_command", side_effect=ConfigError("not found on PATH")):
+        with patch("johomu.credential_cli.run_command", side_effect=ConfigError("not found on PATH")):
             with pytest.raises(CredentialCliError, match="influx-token"):
                 _decrypt_credential("influx-token", credstore_dir=str(credstore))
 
@@ -1699,8 +1699,8 @@ class TestReloadingSystemdReportsFailureSafely:
             list: the emitted records
         """
         result = SimpleNamespace(ok=False, returncode=1, stderr_text=stderr_text, stdout_text="")
-        with patch("toinflux.credential_cli.os.path.isdir", return_value=True):
-            with patch("toinflux.credential_cli.run_command", return_value=result):
+        with patch("johomu.credential_cli.os.path.isdir", return_value=True):
+            with patch("johomu.credential_cli.run_command", return_value=result):
                 with caplog.at_level(logging.WARNING):
                     credential_cli._reload_systemd()
         return caplog.records
@@ -1769,9 +1769,22 @@ class TestSystemdCredsOutputCannotForgeADiagnostic:
         store.mkdir()
         (store / "mcp_password.cred").write_bytes(b"")
         store = str(store)
-        with patch("toinflux.credential_cli.run_command", return_value=self._failing(self.FORGED)):
+        with patch("johomu.credential_cli.run_command", return_value=self._failing(self.FORGED)):
             with pytest.raises(credential_cli.CredentialCliError) as raised:
                 call(store)
         message = str(raised.value)
         assert "\n" not in message, f"the output reached the operator as {message.count(chr(10)) + 1} lines"
         assert "cyclotron-8811" in message, "escaping must not cost the diagnostic, and this must be the right failure"
+
+
+class TestUsageNamesTheCommandAsInvoked:
+    """Usage names whichever command was run, not one fixed name: both are installed."""
+
+    @pytest.mark.parametrize(
+        "argv0", ["/usr/sbin/send-to-influx-set-credential", "/opt/x/venv/bin/johomu-set-credential"]
+    )
+    def test_usage_names_the_command_it_was_run_as(self, monkeypatch, argv0):
+        import sys
+
+        monkeypatch.setattr(sys, "argv", [argv0])
+        assert credential_cli._build_parser().format_usage().startswith(f"usage: {Path(argv0).name} ")

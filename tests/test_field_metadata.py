@@ -43,10 +43,10 @@ import re
 
 import pytest
 
-from toinflux.control_record import PLAN_SOURCE, RECORD_SOURCE, ControlRecord, PlanRecord
-from toinflux.general import known_sources, side_sources, source_class
-from toinflux.mcp_read import FIELD_KINDS
-from toinflux.philipshue import (
+from johomu.control_record import PLAN_SOURCE, RECORD_SOURCE, ControlRecord, PlanRecord
+from johomu.general import known_sources, side_sources, source_class
+from johomu.mcp_read import FIELD_KINDS
+from johomu.philipshue import (
     HUE_DEFAULT_TEMPERATURE_UNIT,
     HUE_DEVICE_CLASSES,
     HUE_TEMPERATURE_UNITS,

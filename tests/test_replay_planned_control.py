@@ -643,9 +643,9 @@ def test_the_same_field_at_the_same_moment_is_the_same_value_live_in_a_plan_and_
     import contextlib
 
     from tests.test_lookup import NOW, _stored
-    from toinflux import control_process
-    from toinflux.lookahead import Lookahead
-    from toinflux.lookup import value_at
+    from johomu import control_process
+    from johomu.lookahead import Lookahead
+    from johomu.lookup import value_at
 
     plant = small_room(floor=18.0)
     series = _stored()

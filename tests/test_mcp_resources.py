@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.mcp_resources (read resources: the documentation
+"""Unit tests for johomu.mcp_resources (read resources: the documentation
 reference, and per-source schema and current-state resources)."""
 
 from unittest.mock import MagicMock, patch
@@ -8,8 +8,8 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, UnexpectedResourceError
 
-from toinflux.exceptions import SourceConnectionError, ToolParamError
-from toinflux.mcp_resources import register_resources
+from johomu.exceptions import SourceConnectionError, ToolParamError
+from johomu.mcp_resources import register_resources
 
 
 def _server():
@@ -56,7 +56,7 @@ class TestRegisterResources:
     def test_state_resource_reads_current_state(self):
         server = _server()
         register_resources(server, _settings(), None)
-        with patch("toinflux.mcp_common.get_class", return_value=_live_handler()):
+        with patch("johomu.mcp_common.get_class", return_value=_live_handler()):
             contents = anyio.run(server.read_resource, "state://zappi")
         assert isinstance(contents, list), contents
         text = contents[0].content
@@ -66,7 +66,7 @@ class TestRegisterResources:
     def test_documentation_resource_reads_markdown(self):
         server = _server()
         register_resources(server, _settings(), None)
-        with patch("toinflux.mcp_common.get_class", return_value=_live_handler()):
+        with patch("johomu.mcp_common.get_class", return_value=_live_handler()):
             contents = anyio.run(server.read_resource, "docs://reference")
         assert isinstance(contents, list) and isinstance(contents[0].content, str), contents
         assert "data reference" in contents[0].content
@@ -94,7 +94,7 @@ class TestResourceFailures:
         server = _server()
         register_resources(server, _settings(), None)
         with patch(
-            "toinflux.mcp_resources.current_state_result",
+            "johomu.mcp_resources.current_state_result",
             side_effect=SourceConnectionError("InfluxDB read failed (latest point): timed out"),
         ):
             with pytest.raises(ResourceError) as excinfo:
@@ -105,7 +105,7 @@ class TestResourceFailures:
         server = _server()
         register_resources(server, _settings(), None)
         with patch(
-            "toinflux.mcp_resources.list_fields_result",
+            "johomu.mcp_resources.list_fields_result",
             side_effect=ToolParamError("source 'zappi' is not usable: no serial configured"),
         ):
             with pytest.raises(ResourceError) as excinfo:
@@ -119,7 +119,7 @@ class TestResourceFailures:
         # every time InfluxDB blinks, and nothing in the payload would show it.
         server = _server()
         register_resources(server, _settings(), None)
-        with patch("toinflux.mcp_resources.current_state_result", side_effect=SourceConnectionError("down")):
+        with patch("johomu.mcp_resources.current_state_result", side_effect=SourceConnectionError("down")):
             with pytest.raises(ResourceError) as excinfo:
                 anyio.run(server.read_resource, "state://zappi")
         assert not isinstance(excinfo.value, UnexpectedResourceError)
@@ -131,7 +131,7 @@ class TestResourceFailures:
         server = _server()
         register_resources(server, _settings(), None)
         with patch(
-            "toinflux.mcp_resources.current_state_result",
+            "johomu.mcp_resources.current_state_result",
             side_effect=AttributeError("'NoneType' object has no attribute 'lower'"),
         ):
             with pytest.raises(UnexpectedResourceError) as excinfo:
@@ -143,7 +143,7 @@ class TestResourceFailures:
         # _register_source_resources(), so it is the one that can be missed.
         server = _server()
         register_resources(server, _settings(), None)
-        with patch("toinflux.mcp_resources.build_documentation", side_effect=ToolParamError("no sources configured")):
+        with patch("johomu.mcp_resources.build_documentation", side_effect=ToolParamError("no sources configured")):
             with pytest.raises(ResourceError) as excinfo:
                 anyio.run(server.read_resource, "docs://reference")
         assert "no sources configured" in str(excinfo.value)
@@ -158,11 +158,9 @@ class TestResourceFailures:
         """
         import pathlib
 
-        text = (pathlib.Path(__file__).resolve().parent.parent / "toinflux/mcp_resources.py").read_text(
-            encoding="utf-8"
-        )
+        text = (pathlib.Path(__file__).resolve().parent.parent / "johomu/mcp_resources.py").read_text(encoding="utf-8")
         assert "@server.resource(" not in text, (
-            "toinflux/mcp_resources.py registers a resource directly with @server.resource - use "
+            "johomu/mcp_resources.py registers a resource directly with @server.resource - use "
             "@_register_resource(server, ...) so an anticipated failure keeps its message"
         )
 

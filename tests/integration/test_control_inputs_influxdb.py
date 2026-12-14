@@ -15,10 +15,10 @@ import pytest
 import requests
 
 from tests.harness.installation import Installation
-from toinflux.exceptions import SourceConnectionError
-from toinflux.general import load_settings
-from toinflux.inputs import read_input
-from toinflux.openmeteo import OpenMeteo
+from johomu.exceptions import SourceConnectionError
+from johomu.general import load_settings
+from johomu.inputs import read_input
+from johomu.openmeteo import OpenMeteo
 
 pytestmark = pytest.mark.integration
 
@@ -109,7 +109,7 @@ def test_a_forecast_collected_hours_ago_reads_as_that_old(weather):
 def test_a_field_never_written_is_told_apart_from_one_with_no_recent_point(weather, monkeypatch):
     """Key discovery against the real server: a field written once, long ago, exists; a
     misspelling of it does not, and only that one is refused as probably misspelt."""
-    from toinflux.exceptions import NeverWrittenError
+    from johomu.exceptions import NeverWrittenError
 
     def unreachable(self):
         raise SourceConnectionError("Open-Meteo unreachable")

@@ -1,6 +1,6 @@
 """A stub Hue bridge: the subset of the CLIP v1 API this project actually speaks.
 
-Enough of a bridge that ``toinflux.philipshue.Hue`` cannot tell, which is the point - the
+Enough of a bridge that ``johomu.philipshue.Hue`` cannot tell, which is the point - the
 process under test uses its own handler, its own authentication and its own error mapping.
 It serves HTTPS with a generated self-signed certificate for the same reason a real bridge
 does, so the ``hue.insecure`` path is the path exercised.

@@ -1,8 +1,13 @@
-send-to-influx
-===========
+johomu
+======
 
-https://github.com/L337-org/send-to-influx
------------------------------------------
+https://github.com/L337-org/johomu
+----------------------------------
+
+**johomu** is a blend of the Japanese 情報 (_jōhō_, information or intelligence) and ホーム
+(_hōmu_, home), which share the "hō": information, intelligence and control for the home.  It was
+called send-to-influx until 8.0.0; [UPGRADING.md](UPGRADING.md#72-to-800) says what that changed
+for an existing install.
 
 Collect metrics from your smart-home and energy devices into InfluxDB, and then really take control!
 
@@ -84,7 +89,7 @@ hue:
 Each bridge is collected by its own worker, started `stagger_seconds` apart, with its own
 retry backoff - so a bridge that is switched off or unreachable delays only itself and the
 others keep recording. `send-to-influx --check-config` lists any problems - from a source
-checkout that is `sendtoinflux.py --check-config` - and a bridge whose username is missing is
+checkout that is `johomu --check-config` - and a bridge whose username is missing is
 reported and skipped rather than stopping the rest.
 
 The numbers are **labels, not an order**. They need not be consecutive, and nothing renumbers
@@ -248,7 +253,7 @@ Nuki Smart Lock (MQTT)
 
 Collects lock state and door-sensor state (plus battery and connectivity fields) from WiFi-connected
 Nuki smart locks via Nuki's local MQTT API (supported by the Smart Lock 3.0 Pro on firmware 3.5.12+
-and all newer WiFi models). send-to-influx holds a persistent subscription open and writes a point
+and all newer WiFi models). johomu holds a persistent subscription open and writes a point
 the **instant** a lock or door-sensor state changes, so a door opening and closing between polls is
 no longer missed. It also takes a full-state snapshot every `interval` seconds as a safety net (and
 to keep an idle lock's status heartbeat ticking); because Nuki publishes every state topic with the
@@ -288,7 +293,7 @@ Setting up Mosquitto on Debian/Ubuntu:
        password_file /etc/mosquitto/passwd
 
 3. Create two separate broker credentials - one for the lock (publisher) and one for
-   send-to-influx (subscriber). Don't reuse one login for both; separate credentials mean either
+   johomu (subscriber). Don't reuse one login for both; separate credentials mean either
    can be rotated or revoked independently:
 
        sudo mosquitto_passwd -c /etc/mosquitto/passwd nuki-lock
@@ -380,7 +385,7 @@ Running the script
   by other users
   - Fill in the values for your devices and InfluxDB
 - Install the runtime requirements with [uv](https://docs.astral.sh/uv/): `uv sync --no-dev`,
-  then run the script as `.venv/bin/python sendtoinflux.py`
+  then run the script as `.venv/bin/johomu`
   - Where a dependency publishes no wheel for your platform, uv builds it from source. If that
     build fails for want of Rust or OpenSSL, install them first (on macOS:
     `brew install rust openssl@3`).
@@ -394,16 +399,16 @@ Log output goes to **stderr** with timestamps and log level, e.g.:
     2026-06-29 14:23:01 WARNING  Source 'hue' failed: connection timeout. Restarting in 5 seconds (attempt 1).
 
 Diagnostics are on stderr so that stdout carries only the program's own output - `--dump` and
-`--print` JSON, and `--check-config`'s verdict. That is what lets you pipe them: `sendtoinflux.py
+`--print` JSON, and `--check-config`'s verdict. That is what lets you pipe them: `johomu
 --dump --source hue | jq` works even when a source fails, because the failure is reported on the
-other stream. **If you redirect logs to a file, redirect stderr**: `sendtoinflux.py 2> mylog`, or
+other stream. **If you redirect logs to a file, redirect stderr**: `johomu 2> mylog`, or
 `> mylog 2>&1` to capture both. Watching a terminal or a screen session needs no change, and
 neither does the packaged service - the journal captures both streams.
 
 On startup, an INFO line logs the version and which source(s) will run, so restarts are visible in
 the logs:
 
-    2026-06-29 14:23:00 INFO     Starting send-to-influx v1.0 (workers=hue@hue.example.com, zappi, speedtest)
+    2026-06-29 14:23:00 INFO     Starting johomu v8.0.0 (workers=hue@hue.example.com, zappi, speedtest)
 
 To also write logs to a file, add an optional `logfile` key to `settings.yaml`. The file is rotated
 automatically once it reaches `log_max_bytes` (default 10 MiB), keeping `log_backup_count` old
@@ -435,9 +440,9 @@ By default the script looks for `settings.yaml` in the project root. To use a se
 different location (e.g. `/etc/send-to-influx/settings.yaml` for a packaged install), pass
 `--settings <path>`:
 
-    sendtoinflux.py --settings /etc/send-to-influx/settings.yaml
+    johomu --settings /etc/send-to-influx/settings.yaml
 
-By default, `sendtoinflux.py` starts one worker per source listed in the `sources` setting. Each
+By default, `johomu` starts one worker per source listed in the `sources` setting. Each
 source runs in its own loop using its own `interval`.
 
 Worker start times are slightly staggered to avoid all collectors firing at exactly the same moment
@@ -529,18 +534,18 @@ Heartbeats are not written in `--print` mode, since that mode never sends anythi
 There are a few options that can be passed to the script and a couple of these can help you to debug
 and also to help you understand your data:
 
-- To run only one data source, use the 'source' option, e.g. `sendtoinflux.py --source zappi`.
-- To dump all the data from the Hue Bridge in order to see the names, etc., run `sendtoinflux.py
+- To run only one data source, use the 'source' option, e.g. `johomu --source zappi`.
+- To dump all the data from the Hue Bridge in order to see the names, etc., run `johomu
   --source hue --dump`
 and it will output all the data returned as json. When `sources` is configured in `settings.yaml`,
 `--dump` must be used together with `--source` so the script knows which source to dump.
-- To print the data rather than send it to InfluxDB, run `sendtoinflux.py --source hue --print` and
+- To print the data rather than send it to InfluxDB, run `johomu --source hue --print` and
   it will output the
 parsed data structure as json.
-- To check `settings.yaml` is valid without starting any collectors, run `sendtoinflux.py
+- To check `settings.yaml` is valid without starting any collectors, run `johomu
   --check-config`. It prints
 `Configuration OK` and exits 0, or exits 1 with details of what's wrong.
-- To print the installed version, run `sendtoinflux.py --version`.
+- To print the installed version, run `johomu --version`.
 
 Configuration options for multi-source mode:
 - `sources`: list of source names to run in parallel when `--source` is not provided
@@ -549,7 +554,7 @@ Configuration options for multi-source mode:
 
 Using the .deb package
 ----------------------
-Instead of a screen session, you can install send-to-influx as a systemd-managed service via a
+Instead of a screen session, you can install johomu as a systemd-managed service via a
 `.deb` package.
 
 ### Installing from the APT repo
@@ -560,7 +565,7 @@ Instead of a screen session, you can install send-to-influx as a systemd-managed
     sudo apt install send-to-influx
 
 The repo only keeps the last few releases' `.deb` files (older versions remain available on the
-[Releases page](https://github.com/L337-org/send-to-influx/releases)), and is maintained by
+[Releases page](https://github.com/L337-org/johomu/releases)), and is maintained by
 [L337-org/apt](https://github.com/L337-org/apt), which aggregates `.deb` release assets from
 L337-org projects' GitHub Releases (new releases appear there within the hour).
 
@@ -695,7 +700,7 @@ under the packaged systemd service.
 Remote MCP server
 -----------------
 
-send-to-influx can optionally run a remote [MCP](https://modelcontextprotocol.io/) server inside the
+johomu can optionally run a remote [MCP](https://modelcontextprotocol.io/) server inside the
 same process, so an MCP client - Claude Desktop or Claude Mobile, or another - can ask
 natural-language questions about your devices via a custom connector. It is disabled unless **both**
 `user` and `password` are set in the `mcp:` settings block - credentials-present is the primary
@@ -854,10 +859,10 @@ Grafana's own dashboard tool to create it.
 
 Some prompts that work, in rough order of ambition:
 
-> Using send-to-influx and Grafana, create a dashboard called "Home" with a panel for each Nuki
+> Using johomu and Grafana, create a dashboard called "Home" with a panel for each Nuki
 > lock's state and battery level. Use `suggest_dashboard_panels` for the queries and panel settings.
 
-> What can you chart from my send-to-influx data? List the sources, then for the two or three most
+> What can you chart from my johomu data? List the sources, then for the two or three most
 > interesting ones show me what panels you would build and why, before creating anything.
 
 > Build me a Grafana dashboard relating conservatory temperature, the heater's state and solar
@@ -1029,10 +1034,10 @@ same constants, so a connected model composing a control is not guessing.
 
 Usage
 -----
->$ ./.venv/bin/python ./sendtoinflux.py --help  
->usage: sendtoinflux.py [-h] [--version] [--settings SETTINGS] [--check-config] [-v] [-d] [-p] [-s SOURCE]
+>$ ./.venv/bin/johomu --help  
+>usage: johomu [-h] [--version] [--settings SETTINGS] [--check-config] [-v] [-d] [-p] [-s SOURCE] [--control CONTROL] [--heartbeat-fd HEARTBEAT_FD]
 >
->Send Hue Data to InfluxDB
+>Collect from smart-home and energy devices into InfluxDB, run control loops and serve MCP
 >
 >options:  
 > &emsp; -h, --help            show this help message and exit  
@@ -1046,7 +1051,7 @@ Usage
 > &emsp;                       'sources' list are started. If no sources are configured, the process logs that plainly and exits.  
 > &emsp; --control CONTROL     run one stored control as this process, rather than collecting. One process per control; the supervisor starts these, and an
 > &emsp;                       operator rarely does  
-> &emsp; --heartbeat-fd FD     an inherited pipe to beat down once per cycle, so a supervisor can tell a slow control from a dead one. Set by the supervisor
+> &emsp; --heartbeat-fd HEARTBEAT_FD  an inherited pipe to beat down once per cycle, so a supervisor can tell a slow control from a dead one. Set by the supervisor
 > &emsp;                       when it starts a control
 
 ### Exit codes
@@ -1078,7 +1083,7 @@ conventions, the checklist for adding a new data source, and local development s
 
 Privacy and Security
 ---------------------
-`send-to-influx` sends no telemetry and has no author-operated backend - see
+`johomu` sends no telemetry and has no author-operated backend - see
 [PRIVACY.md](PRIVACY.md) for what data it does handle (yours, sent only to the InfluxDB and
 device/API endpoints you configure) and [SECURITY.md](SECURITY.md) for reporting a vulnerability
 and operational security notes (credential storage, TLS verification defaults).

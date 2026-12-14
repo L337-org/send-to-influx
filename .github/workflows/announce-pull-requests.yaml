@@ -13,6 +13,6 @@ jobs:
     name: Announce to Slack
     uses: L337-org/github-workflows/.github/workflows/slack-on-pull-request.yaml@v2
     with:
-      channel: '#send-to-influx'
+      channel: '#johomu'
     secrets:
       SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}

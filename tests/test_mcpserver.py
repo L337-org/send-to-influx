@@ -1,4 +1,4 @@
-"""Unit tests for toinflux.mcpserver (embedded MCP server: OAuth provider,
+"""Unit tests for johomu.mcpserver (embedded MCP server: OAuth provider,
 state persistence, login throttling, and the HTTP surface)."""
 
 import base64
@@ -18,16 +18,16 @@ from starlette.requests import Request
 import pytest
 from starlette.testclient import TestClient
 
-from toinflux.exceptions import ConfigError
-from toinflux import mcpserver
-from toinflux.mcpserver import (
+from johomu.exceptions import ConfigError
+from johomu import mcpserver
+from johomu.mcpserver import (
     ACCESS_TOKEN_TTL_SECONDS,
     LOGIN_FAILURE_LIMIT,
     LOGIN_TXN_TTL_SECONDS,
     MCP_HTTP_PATH,
     LoginThrottle,
     OAuthStateStore,
-    SendToInfluxOAuthProvider,
+    JohomuOAuthProvider,
     app_options,
     build_mcp_server,
     resolve_state_path,
@@ -119,7 +119,8 @@ def _authorize_to_login_txn(client, client_id, challenge, state="st4te"):
     )
     assert response.status_code in (302, 307), response.text
     location = response.headers["location"]
-    assert location.startswith(f"{MCP_PUBLIC_URL}/login?txn=")
+    # The public URL the client was pointed at, which is where the login page must be.
+    assert location.startswith(f"{str(client.base_url).rstrip('/')}/login?txn=")
     return parse_qs(urlparse(location).query)["txn"][0]
 
 
@@ -153,6 +154,43 @@ def _full_token_flow(client):
     )
     assert response.status_code == 200, response.text
     return client_id, response.json()
+
+
+def _initialize(client, access_token):
+    """Send an MCP initialize with a bearer token and return the response and its message.
+
+    Args:
+        client (TestClient): the client to send it through
+        access_token (str): the bearer token
+
+    Returns:
+        tuple: (the response, the JSON-RPC message, or None when the request was refused)
+    """
+    response = client.post(
+        "/mcp",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        },
+    )
+    if response.status_code != 200:
+        return response, None
+    # The reply arrives as JSON or as one server-sent event, depending on what the SDK picks.
+    body = response.text
+    if body.lstrip().startswith("{"):
+        return response, json.loads(body)
+    return response, json.loads(next(line[5:] for line in body.splitlines() if line.startswith("data:")))
 
 
 class TestOAuthStateStore:
@@ -258,7 +296,7 @@ class TestLoginThrottle:
         throttle = LoginThrottle(limit=1, lockout_seconds=100)
         throttle.record_failure("1.2.3.4")
         assert throttle.locked_out("1.2.3.4") > 0
-        with patch("toinflux.mcpserver.time.time", return_value=time.time() + 101):
+        with patch("johomu.mcpserver.time.time", return_value=time.time() + 101):
             assert throttle.locked_out("1.2.3.4") == 0
 
 
@@ -339,7 +377,7 @@ class TestResolveStatePath:
         does not quietly pass when run as root - which it would, since root ignores the mode.
         """
         store = OAuthStateStore(str(tmp_path / "mcp-oauth-state.json"))
-        with patch("toinflux.mcpserver.os.open", side_effect=PermissionError(13, "Permission denied")):
+        with patch("johomu.mcpserver.os.open", side_effect=PermissionError(13, "Permission denied")):
             with caplog.at_level(logging.ERROR):
                 store.save()  # must not raise
         messages = [r.getMessage() for r in caplog.records]
@@ -379,7 +417,7 @@ class TestServerThreadLifecycle:
     def test_config_error_stops_the_thread(self):
         # A ConfigError from build_mcp_server is fatal-not-retryable, so the worker
         # returns and the thread exits rather than looping forever.
-        with patch("toinflux.mcpserver.build_mcp_server", side_effect=ConfigError("bad")) as build:
+        with patch("johomu.mcpserver.build_mcp_server", side_effect=ConfigError("bad")) as build:
             thread = start_mcp_server_thread(self.THREAD_SETTINGS, None)
             thread.join(timeout=5)
         assert not thread.is_alive()
@@ -393,10 +431,10 @@ class TestServerThreadLifecycle:
         # real delay (and no flakiness).
         with (
             patch(
-                "toinflux.mcpserver.build_mcp_server",
+                "johomu.mcpserver.build_mcp_server",
                 side_effect=[RuntimeError("crash"), ConfigError("give up")],
             ) as build,
-            patch("toinflux.mcpserver.SERVER_RESTART_SECONDS", 0),
+            patch("johomu.mcpserver.SERVER_RESTART_SECONDS", 0),
         ):
             thread = start_mcp_server_thread(self.THREAD_SETTINGS, None)
             thread.join(timeout=5)
@@ -443,6 +481,14 @@ class TestHttpSurface:
             },
         )
         assert response.status_code == 200, response.text
+
+    def test_it_gives_its_name_as_johomu(self, http_client):
+        """The name a client is told at initialize, which a client shows its user."""
+        _client_id, tokens = _full_token_flow(http_client)
+        response, message = _initialize(http_client, tokens["access_token"])
+        assert response.status_code == 200, response.text
+        assert message is not None
+        assert message["result"]["serverInfo"]["name"] == "johomu"
 
     def test_login_with_unknown_txn_rejected(self, http_client):
         assert http_client.get("/login", params={"txn": "nope"}).status_code == 400
@@ -568,7 +614,7 @@ class TestProviderInternals:
 
     @pytest.fixture
     def provider(self, tmp_path):
-        return SendToInfluxOAuthProvider(
+        return JohomuOAuthProvider(
             public_url=MCP_PUBLIC_URL,
             expected_user=MCP_USER,
             expected_password=MCP_PASSWORD,
@@ -644,7 +690,7 @@ class TestProviderInternals:
         assert any("malformed MCP OAuth client entry" in record.message for record in caplog.records)
 
     def test_malformed_refresh_entry_is_dropped_not_raised(self, provider, caplog):
-        from toinflux.mcpserver import _hash_token
+        from johomu.mcpserver import _hash_token
 
         provider.state.refresh_tokens[_hash_token("tok1")] = {"scopes": []}  # no client_id
         provider.state.refresh_tokens[_hash_token("tok2")] = "not-a-dict"
@@ -823,7 +869,7 @@ class TestPreviousReleaseStateFile:
             json.dumps({"clients": {"abc-123": self.CLIENT_RECORD_1_28_1}, "refresh_tokens": {}}),
             encoding="utf8",
         )
-        provider = SendToInfluxOAuthProvider(
+        provider = JohomuOAuthProvider(
             public_url=MCP_PUBLIC_URL,
             expected_user=MCP_USER,
             expected_password=MCP_PASSWORD,
@@ -854,7 +900,7 @@ class TestTokensAreBoundToThisResource:
         """Return the SDK's bearer backend wired the way the server wires it.
 
         Args:
-            provider (SendToInfluxOAuthProvider): the provider under test
+            provider (JohomuOAuthProvider): the provider under test
 
         Returns:
             BearerAuthBackend: the backend, validating against this server's resource
@@ -873,7 +919,7 @@ class TestTokensAreBoundToThisResource:
         """Mint a token pair the way the token endpoint does.
 
         Args:
-            provider (SendToInfluxOAuthProvider): the provider under test
+            provider (JohomuOAuthProvider): the provider under test
 
         Returns:
             OAuthToken: the issued pair
@@ -890,9 +936,9 @@ class TestTokensAreBoundToThisResource:
         """Yield a provider bound to this server's own resource.
 
         Yields:
-            SendToInfluxOAuthProvider: the provider
+            JohomuOAuthProvider: the provider
         """
-        yield SendToInfluxOAuthProvider(
+        yield JohomuOAuthProvider(
             public_url=MCP_PUBLIC_URL,
             expected_user=MCP_USER,
             expected_password=MCP_PASSWORD,
@@ -958,7 +1004,7 @@ class TestTokensAreBoundToThisResource:
         second one here and hoping it matches.
         """
         built = {}
-        real = mcpserver.SendToInfluxOAuthProvider
+        real = mcpserver.JohomuOAuthProvider
 
         def capture(**kwargs):
             """Build the provider and keep it.
@@ -967,12 +1013,37 @@ class TestTokensAreBoundToThisResource:
                 **kwargs: passed straight through
 
             Returns:
-                SendToInfluxOAuthProvider: the provider the server will use
+                JohomuOAuthProvider: the provider the server will use
             """
             built["provider"] = real(**kwargs)
             return built["provider"]
 
-        monkeypatch.setattr(mcpserver, "SendToInfluxOAuthProvider", capture)
+        monkeypatch.setattr(mcpserver, "JohomuOAuthProvider", capture)
         server = build_mcp_server(mcp_settings)
         assert server.settings.auth is not None
         assert str(server.settings.auth.resource_server_url) == str(built["provider"].resource_server_url)
+
+
+class TestMovingToANewPublicUrl:
+    """An installation whose reverse proxy now serves it at a different address.
+
+    Renaming the project is a reason an operator may move the MCP server to a new hostname. The
+    credential has to survive that: after the restart a settings change needs, the same user and
+    password sign a client in at the new address and reach the server.
+    """
+
+    NEW_PUBLIC_URL = "https://johomu.example.org"
+
+    def test_the_same_credential_signs_in_at_the_new_address(self, mcp_settings):
+        old = build_mcp_server(mcp_settings)
+        with TestClient(old.streamable_http_app(**app_options(mcp_settings)), base_url=MCP_PUBLIC_URL) as client:
+            _full_token_flow(client)
+
+        moved = {"mcp": {**mcp_settings["mcp"], "public_url": self.NEW_PUBLIC_URL}}
+        server = build_mcp_server(moved)
+        with TestClient(server.streamable_http_app(**app_options(moved)), base_url=self.NEW_PUBLIC_URL) as client:
+            _client_id, tokens = _full_token_flow(client)
+            response, message = _initialize(client, tokens["access_token"])
+            assert response.status_code == 200, response.text
+            assert message is not None
+            assert message["result"]["serverInfo"]["name"] == "johomu"

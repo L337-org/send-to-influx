@@ -21,9 +21,9 @@ from unittest.mock import patch
 
 import pytest
 
-from toinflux.influx import _format_field_value
-from toinflux.nuki import KNOWN_STATE_FIELDS, STATE_VALUE_FIELDS, Nuki
-from toinflux.writer import InfluxWriter
+from johomu.influx import _format_field_value
+from johomu.nuki import KNOWN_STATE_FIELDS, STATE_VALUE_FIELDS, Nuki
+from johomu.writer import InfluxWriter
 
 
 def _load_migration():
@@ -313,7 +313,7 @@ class TestTagEscaping:
     def test_agrees_with_the_collector(self):
         """The migration's tag escaping must match the collector's, or a lock whose name
         needs escaping would migrate into a different series from its own new points."""
-        from toinflux.influx import escape_key_or_tag_value
+        from johomu.influx import escape_key_or_tag_value
 
         for name in ("Side Gate Lock", "Kitchen,Hall", "a=b", "back\\slash"):
             assert migration.escape_tag(name) == escape_key_or_tag_value(name)
@@ -473,7 +473,7 @@ class TestEquivalenceWithTheCollector:
             "mqtt": {"broker_host": "mqtt.example.com"},
             "nuki": {"db": "test", "interval": 300},
         }
-        with patch("toinflux.influx.load_settings", return_value=settings):
+        with patch("johomu.influx.load_settings", return_value=settings):
             handler = Nuki("nuki")
         written = []
         with patch.object(

@@ -1,11 +1,11 @@
 # Data Units Reference
 
 This document lists the fields collected by each source and the units they are reported in.
-It reflects what the API returns; `send-to-influx` does not convert or rescale any values
+It reflects what the API returns; `johomu` does not convert or rescale any values
 unless explicitly noted below.
 
 The optional MCP server's read tools surface these units and coded-value meanings to Claude
-(see each source class's `MCP_FIELD_METADATA` in `toinflux/`). The two are kept in step by
+(see each source class's `MCP_FIELD_METADATA` in `johomu/`). The two are kept in step by
 `tests/test_field_metadata.py` rather than by anyone remembering: it fails if a declared field is
 missing from this file, or if the unit or a coded value here disagrees with the metadata. The check
 is one-way, since this file legitimately documents things that are not field keys - Hue's rows are
@@ -42,7 +42,7 @@ one point per device, tagged `host` and `device`, with a single string field `cl
 bridge's own type (`ZLLTemperature`, `On/Off plug-in unit` and so on). It exists because Hue's field
 keys are your device names, so no static table can say that `Conservatory_Temperature_Sensor` is a
 temperature in °C - the bridge knows, and this records it. The MCP server reads it to give those
-fields a unit; `HUE_DEVICE_CLASSES` in `toinflux/philipshue.py` maps a class to the rows above, and
+fields a unit; `HUE_DEVICE_CLASSES` in `johomu/philipshue.py` maps a class to the rows above, and
 a test holds the two in step.
 
 It is a separate measurement, so nothing that queries `hue` sees it and no existing dashboard is

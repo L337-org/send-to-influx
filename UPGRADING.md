@@ -1,8 +1,46 @@
-# Upgrading send-to-influx
+# Upgrading johomu
 
 Version-specific steps needed when moving between releases. Anything not listed here upgrades
 with no action: `settings.yaml` is never rewritten by an upgrade, and new configuration is
 optional with a safe default.
+
+## 7.2 to 8.0.0
+
+### Releases are numbered MAJOR.MINOR.PATCH and tagged with a v
+
+The release after 7.2 is 8.0.0, and its tag is `v8.0.0`.  Releases up to 7.2 were tagged with
+the bare two-part version, such as `7.2`.  Nothing on an installed system needs to change: the
+APT repository serves the new release as usual, and Debian orders `8.0.0` after `7.2`.  Update
+anything of your own that names a release by its tag, such as a download URL or a script that
+picks the newest tag by its shape.
+
+### The command is `johomu`; a source checkout must re-sync and use it
+
+The Python package and its commands are renamed to `johomu` and `johomu-set-credential`.  The
+packaged `.deb` needs nothing: `send-to-influx` and `send-to-influx-set-credential` are still
+installed, and the service still runs them.
+
+A source checkout does need a step.  `sendtoinflux.py` no longer exists, and a virtual
+environment not re-synced since the update still holds a `send-to-influx` command that imports
+it, so whatever starts the checkout fails at once.  After updating, run `uv sync`, then start it
+as `.venv/bin/johomu` (or `.venv/bin/python -m johomu`) with the same options as before.
+
+### The startup log line names `johomu`
+
+The line logged when the service starts reads `Starting johomu v8.0.0 (workers=...)` where it
+read `Starting send-to-influx v7.2 (workers=...)`.  If your own monitoring matches that line, match the
+new text.  The service, its journal identifier and its log file keep their names.
+
+### The MCP server gives its name as `johomu`
+
+The server's name, which it sends a client when it connects (`serverInfo.name`), is now
+`johomu`.  A connector you added keeps working with no action: its address, the login and the
+credential are unchanged.
+
+Moving the server to a new address, such as a johomu hostname, is optional.  If you do, set
+`mcp.public_url` to the new address, have the reverse proxy serve it (see the example in
+[Remote MCP server](README.md#remote-mcp-server)), and point the connector at the new URL.  The client
+signs in there with the same `mcp.user` and `mcp.password`.
 
 ## 7.1 to 7.2
 
