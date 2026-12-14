@@ -13,12 +13,13 @@
 # (warning-only) until you opt in - see SECURITY.md.
 enforce_permissions: true
 
-# Optional log file path; if omitted, logs go to stdout only.
+# Optional log file path; if omitted, logs go to stderr only.
 # The file is rotated automatically once it reaches log_max_bytes.
-# If running under the packaged systemd service, only /etc/send-to-influx/ is writable by
-# default (e.g. "/etc/send-to-influx/send-to-influx.log") - see the README's "Running as a
-# systemd service" section before pointing this at /var/log or anywhere else.
-# logfile: "/var/log/send-to-influx.log"
+# The packaged service needs none of this: it already logs to /var/log/johomu.log through
+# rsyslog.  If you set it there anyway, only /var/lib/johomu/ is writable by the service (e.g.
+# "/var/lib/johomu/johomu.log"), and never /var/log/johomu.log itself - see the README's
+# "Running the script" section.
+# logfile: "/var/log/johomu.log"
 # log_max_bytes: 10485760
 # log_backup_count: 3
 
@@ -37,7 +38,7 @@ influx:
   # both blank (as shipped) for v1 - an empty token is falsy, so it's correctly
   # ignored rather than mistaken for real v2 config. token/org are shipped here as
   # real, empty keys rather than commented out specifically so the packaged
-  # install's debconf flow (send-to-influx-set-credential --set-field/the dedicated
+  # install's debconf flow (johomu-set-credential --set-field/the dedicated
   # credential subcommand) can write into them directly - a commented-out line
   # isn't a YAML key at all, so those tools have nothing to rewrite.
   token: ""
@@ -91,15 +92,15 @@ mcp:
   # Resource-owner login for the OAuth authorise page. Leave both blank to keep the
   # MCP server disabled. (Real, empty keys - like influx.token/org above - so the
   # packaged install's debconf flow has YAML keys to write into. password can be
-  # stored via 'send-to-influx-set-credential mcp-password' on the packaged install.)
+  # stored via 'johomu-set-credential mcp-password' on the packaged install.)
   user: ""
   password: ""
   # Where OAuth client registrations/refresh tokens persist across restarts.
-  # Defaults to /var/lib/send-to-influx/mcp-oauth-state.json on the packaged systemd
+  # Defaults to /var/lib/johomu/mcp-oauth-state.json on the packaged systemd
   # install (the unit's StateDirectory=, owned by the service user), and to
   # mcp-oauth-state.json next to this settings file when run by hand, where whoever
   # started the process can write there. Set this only to override both.
-  # state_file: "/var/lib/send-to-influx/mcp-oauth-state.json"
+  # state_file: "/var/lib/johomu/mcp-oauth-state.json"
 
 # Unattended control loops: one process per stored control, each holding something at a
 # target by switching devices. Off unless switched on here, because a control actuates
@@ -110,7 +111,7 @@ mcp:
 # governing both would force anyone wanting the first to accept the second.
 #
 # The controls themselves are not configured here: each is its own YAML document under the
-# state directory (/var/lib/send-to-influx/controls on the packaged install), created and
+# state directory (/var/lib/johomu/controls on the packaged install), created and
 # edited by the running service or by an MCP client on its behalf. See the README's
 # "Control loops" section.
 controls:

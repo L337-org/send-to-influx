@@ -280,12 +280,12 @@ Full detail: [architecture/runtime.md](architecture/runtime.md).
 ### Packaging
 
 `packaging/deb/build-deb.sh` builds an `Architecture: all` `.deb` bundling a venv under
-`/opt/send-to-influx`, with a systemd unit and debconf-driven configuration. Secrets can optionally
+`/opt/johomu`, with a systemd unit and debconf-driven configuration. Secrets can optionally
 move into `systemd-creds`.
 
-- **`/etc/send-to-influx/settings.yaml` is deliberately not a dpkg conffile** - maintainer scripts
+- **`/etc/johomu/settings.yaml` is deliberately not a dpkg conffile** - maintainer scripts
   write to it, and Debian Policy 10.7.3 forbids the combination. The example ships to
-  `/usr/share/send-to-influx/` and is copied in only if absent. Upgrades never touch the live file.
+  `/usr/share/johomu/` and is copied in only if absent. Upgrades never touch the live file.
 - **A new settings section must be `--ensure-section`ed by `postinst` before any field is written or
   the source enabled.** `settings.yaml` is written once at install time, so a section added by a later
   release does not exist on existing installs: `--set-field` fails, the source still gets enabled, and
@@ -294,15 +294,23 @@ move into `systemd-creds`.
   essential.** `dpkg-reconfigure` also runs `preinst` as `upgrade <version>`, indistinguishable by
   arguments alone, but with no unpack following - so without the guard a reconfigure destroys the
   installation. It stops a running service before the deletion and leaves
-  `/run/send-to-influx.restart-after-upgrade` for `postinst`, which starts the service again from that
+  `/run/johomu.restart-after-upgrade` for `postinst`, which starts the service again from that
   marker rather than from the service's state at the time.
 - **Clear a consumed debconf password with `db_set <question> ""`, never `db_unregister`** - the latter
   deletes the seen flag and causes blank re-prompts on every upgrade.
 - **Auto-enable a source only when every required field actually resolved.** "Was it ticked" is not
   enough.
-- **The OAuth state file lives in the systemd `StateDirectory`, not `/etc`.** `/etc/send-to-influx`
+- **The OAuth state file lives in the systemd `StateDirectory`, not `/etc`.** `/etc/johomu`
   stays root-owned; the service user must never get write access to the directory holding
   `settings.yaml` and the credential store.
+- **The collector settings, `collectors.yaml`, live in the `StateDirectory` too, and root writes
+  there only as the service user** (`runuser -u johomu`): the directory is the service's, so a path
+  in it may be a symlink it planted.  Which file a setting belongs in is `johomu/settings_split.py`.
+- **An install made under the old name, `send-to-influx`, is copied across, never moved.**  The
+  empty `send-to-influx` package built beside johomu brings johomu in on an ordinary upgrade;
+  johomu's `postinst` copies the old configuration (split by `johomu/migrate_settings.py`),
+  credentials and state, so going back to 7.2 finds them untouched.  Anything a future release
+  adds under the old paths has to be added to that copy and to the old package's purge.
 
 Full detail, including the debconf flow and the credential CLI:
 [architecture/packaging.md](architecture/packaging.md).
@@ -326,7 +334,7 @@ a worker that can never succeed, the other retries forever. Both directions are 
 | Code | Meaning |
 |------|---------|
 | 0 | Normal exit |
-| 1 | A condition needing manual intervention that never resolves by waiting: fatal `ConfigError`, or "nothing to collect". `packaging/send-to-influx.service` marks this `RestartPreventExitStatus`, so the packaged service is not respawned instead of crash-looping. |
+| 1 | A condition needing manual intervention that never resolves by waiting: fatal `ConfigError`, or "nothing to collect". `packaging/johomu.service` marks this `RestartPreventExitStatus`, so the packaged service is not respawned instead of crash-looping. |
 | 2 | `SourceConnectionError` in `--dump` mode only - there is no worker loop to retry a one-shot dump. Continuous mode always retries with backoff instead of exiting. |
 
 ### Testing conventions

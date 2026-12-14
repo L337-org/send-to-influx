@@ -231,7 +231,7 @@ ever running a test.
 
 ## Keep the OAuth state in the systemd `StateDirectory`, not `/etc`
 
-The service runs as `send-to-influx` while `postinst` leaves `/etc/send-to-influx` root-owned 755,
+The service runs as `johomu` while `postinst` leaves `/etc/johomu` root-owned 755,
 so `save()` can create neither the state file nor the `.tmp` its atomic write needs beside it.
 Persistence then degrades to nothing with only a logged `PermissionError`, and because access tokens
 are in-memory anyway the sole symptom is a connected MCP client re-authorising after **every**
@@ -249,11 +249,9 @@ are declared, so only the first is taken. An explicit `mcp.state_file` still win
 
 **Move the state rather than opening up `/etc`.** Giving the service user write access to the
 directory holding `settings.yaml` and the credential store is the wrong trade. The packaging suite
-asserts `/etc/send-to-influx` stayed root-owned as well as that the service user *can* write the
-state directory, probed as that user since root could write either way. `postinst` migrates an
-existing file across, because an install predating the removal of the old `chown -R` may have a
-working one; `postrm` removes the directory on purge, because systemd only does so on
-`systemctl clean`.
+asserts `/etc/johomu` stayed root-owned as well as that the service user *can* write the
+state directory, probed as that user since root could write either way. `postrm` removes the
+directory on purge, because systemd only does so on `systemctl clean`.
 
 ## Packaging (debconf + systemd)
 
@@ -286,7 +284,7 @@ hardening set: `ProtectKernel*`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INE
 `MemoryDenyWriteExecute` and a hand-rolled narrower syscall filter are deliberately omitted as
 Python-fragile.
 
-The OAuth state file lives in `StateDirectory=send-to-influx` (`/var/lib/send-to-influx`, 0700,
+The OAuth state file lives in `StateDirectory=johomu` (`/var/lib/johomu`, 0700,
 service-owned) and there is deliberately **no** `ReadWritePaths` at all: the daemon writes nothing
 under `/etc`, so `ProtectSystem=strict` leaves the whole of it read-only to the service.
 

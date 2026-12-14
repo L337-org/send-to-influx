@@ -46,7 +46,7 @@ assistant repeatedly handing you YAML instead of installing it, this switch is w
 Where they live
 ---------------
 
-One YAML document per control, under the state directory - `/var/lib/send-to-influx/controls`
+One YAML document per control, under the state directory - `/var/lib/johomu/controls`
 on a packaged install, beside `settings.yaml` in a source checkout. They are written by the
 running service, and by an MCP client on its behalf where `mcp_write` permits it, though
 hand-editing works and `--check-config` will tell you if you got it wrong.

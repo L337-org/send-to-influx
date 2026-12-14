@@ -23,7 +23,7 @@ being deliberate about are credential storage and TLS verification:
   security boundary, and risked the file being created less securely than `settings.yaml` itself. See
   `architecture/packaging.md`'s "Rejected: environment-variable secrets" for the full reasoning.
 - **`systemd-creds` for the packaged install**: on a systemd host (`systemd >= 250`),
-  `send-to-influx-set-credential <name>` moves a credential out of `settings.yaml` and into
+  `johomu-set-credential <name>` moves a credential out of `settings.yaml` and into
   `systemd-creds` - TPM-bound or host-derived encryption at rest, decrypted only into a restricted,
   in-memory location for the service's lifetime, a real security boundary rather than an
   organizational one. See the README's "Storing secrets in systemd-creds" section and
@@ -64,18 +64,19 @@ being deliberate about are credential storage and TLS verification:
 - **Hue bridge token in logs written before 5.2**: the Hue CLIP v1 API carries its whitelist token in
   the URL path, and `requests` includes the request URL in its exception messages. Versions before 5.2
   logged that message verbatim, so **any log recording a Hue connection failure contains the bridge
-  token** - in the journal, in `/var/log/send-to-influx.log` on a packaged install, in rotated copies,
+  token** - in the journal, in `/var/log/johomu.log` on a packaged install, in rotated copies,
   and anywhere those logs were shipped or attached to a bug report. The same message was also returned
   to connected MCP clients as a tool error. From 5.2 the token is replaced with `<redacted>` before the
   message is logged or raised, with the rest of the error preserved so failures stay diagnosable. If
   you ran an earlier version and your logs may have been read, copied or shared, treat the token as
   exposed: delete that whitelist user on the bridge, generate a new one, and store it with
-  `send-to-influx-set-credential hue-user`. Revoking on the bridge is what actually ends the exposure -
+  `johomu-set-credential hue-user`. Revoking on the bridge is what actually ends the exposure -
   rotating the stored copy alone does not.
 - **Packaged (`.deb`/systemd) deployments** run as a dedicated unprivileged system user with
   `NoNewPrivileges=true` and `ProtectSystem=strict` (mounts the filesystem read-only except for
-  paths explicitly listed). `/etc/send-to-influx` is the only path granted read-write access via
-  `ReadWritePaths=` - see `packaging/send-to-influx.service`.
+  paths explicitly listed). The only path it can write is its own state directory,
+  `/var/lib/johomu` (`StateDirectory=`); `/etc/johomu`, where the fixed settings and the
+  credentials live, stays read-only to it - see `packaging/johomu.service`.
 
 If you find a gap in any of the above (e.g. a credential that ends up somewhere it shouldn't,
 such as logs), please report it via the private flow above rather than a public issue.

@@ -430,7 +430,7 @@ The token sits in the URL path, and `requests` puts the request URL into its exc
 both `Max retries exceeded with url: /api/<token>` and
 `503 Server Error ... for url: https://host/api/<token>/...`, confirmed by reproduction. So pass
 every Hue error through `Hue._redact()` before raising it. Without it one unreachable
-bridge wrote the token to the journal and `/var/log/send-to-influx.log` via the worker loop's
+bridge wrote the token to the journal and `/var/log/johomu.log` via the worker loop's
 `Source '%s' failed` line, and handed it to any connected MCP client, since a
 `SourceConnectionError` from a tool is returned to the caller.
 
@@ -566,7 +566,7 @@ held by `test_a_refusal_is_charged_once_per_attempt_however_many_points_arrive`.
 
 ## The Nuki device-tag migration
 
-`scripts/migrate-nuki-device-tag.py`, shipped to `/usr/share/send-to-influx/` and documented in
+`scripts/migrate-nuki-device-tag.py`, shipped to `/usr/share/johomu/` and documented in
 `UPGRADING.md`. Points that cost real debugging:
 
 - **It cannot be InfluxQL.** There is no UPDATE; `SELECT ... INTO` preserves existing tags via
@@ -579,7 +579,7 @@ held by `test_a_refusal_is_charged_once_per_attempt_however_many_points_arrive`.
   which would have destroyed the migration's own output.
 - **It reads no credentials on any install type.** A fallback to `settings.yaml` where it happens to
   be readable would make the safeguard depend on how you installed. It needs `requests`, which the
-  package keeps in its venv, so the documented invocation is `/opt/send-to-influx/venv/bin/python3` -
+  package keeps in its venv, so the documented invocation is `/opt/johomu/venv/bin/python3` -
   a bare `python3` fails where `python3-requests` is absent.
 - **Its value formatter duplicates `_format_field_value()` and must stay identical.** It emitted the
   `i` integer suffix at first; a field's type is fixed by its first write, so that established these

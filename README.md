@@ -88,7 +88,7 @@ hue:
 
 Each bridge is collected by its own worker, started `stagger_seconds` apart, with its own
 retry backoff - so a bridge that is switched off or unreachable delays only itself and the
-others keep recording. `send-to-influx --check-config` lists any problems - from a source
+others keep recording. `johomu --check-config` lists any problems - from a source
 checkout that is `johomu --check-config` - and a bridge whose username is missing is
 reported and skipped rather than stopping the rest.
 
@@ -118,26 +118,26 @@ SELECT last("ok") FROM "collector_status" WHERE "source" = 'hue' GROUP BY "sourc
 #### Adding an additional Hue bridge
 
 1. Pick any unused number `N`. Set the address:
-   `sudo send-to-influx-set-credential --set-field hue.hostN <address>`
+   `sudo johomu-set-credential --set-field hue.hostN <address>`
 2. Generate a username on **that** bridge, following
    [the Hue instructions](https://developers.meethue.com/develop/get-started-2/) - press the
    link button on the bridge you are adding, not on one you already use.
-3. Store it: `sudo send-to-influx-set-credential hue-userN`
+3. Store it: `sudo johomu-set-credential hue-userN`
    (on a plain source checkout, put the username in `hue.userN` in `settings.yaml` instead).
-4. `send-to-influx --check-config`, then restart the service.
+4. `johomu --check-config`, then restart the service.
 
 Existing bridges are untouched throughout - no username needs re-entering.
 
 `--check-config` run by hand cannot see credentials stored with
-`send-to-influx-set-credential`: systemd only mounts them for the service itself, so a stored
+`johomu-set-credential`: systemd only mounts them for the service itself, so a stored
 username reads as "not set" there. The check says so when that applies, and the collector will
-still find it - `systemctl status send-to-influx` shows what the service itself sees.
+still find it - `systemctl status johomu` shows what the service itself sees.
 
 #### Removing a Hue bridge
 
-1. `sudo send-to-influx-set-credential hue-userN --remove`
-2. Clear the address: `sudo send-to-influx-set-credential --set-field hue.hostN ""`
-3. `send-to-influx --check-config`, then restart the service.
+1. `sudo johomu-set-credential hue-userN --remove`
+2. Clear the address: `sudo johomu-set-credential --set-field hue.hostN ""`
+3. `johomu --check-config`, then restart the service.
 
 Do both steps before restarting: between them the bridge has an address but no username,
 which `--check-config` reports and the collector skips. Leave the number unused rather than
@@ -147,10 +147,10 @@ in InfluxDB under its own `host` tag - it is not deleted.
 #### Replacing a Hue bridge
 
 1. Point the slot at the new bridge:
-   `sudo send-to-influx-set-credential --set-field hue.hostN <new address>`
-2. Generate a username on the new bridge, then `sudo send-to-influx-set-credential hue-userN`.
+   `sudo johomu-set-credential --set-field hue.hostN <new address>`
+2. Generate a username on the new bridge, then `sudo johomu-set-credential hue-userN`.
    This overwrites the stored username; there is no need to remove it first.
-3. `send-to-influx --check-config`, then restart the service.
+3. `johomu --check-config`, then restart the service.
 
 Three things worth knowing, none of them obvious:
 
@@ -230,7 +230,7 @@ when the collector starts and whenever it changes, and its current unit rate col
 consumption. `product_code` and `tariff_code` are needed only where that lookup cannot work, such
 as an account holding no single active import tariff for the MPAN. They are used only until the
 account has answered once, and a warning says so if they name a different tariff from the
-account's. `example_settings.yaml` lists where to find the codes.
+account's. `example_collectors.yaml` lists where to find the codes.
 
 Set `rates_ahead: true` to also record every unit rate Octopus has published ahead, one point per
 half-hour, in its own `octopus_rates` measurement: as far ahead as Octopus has published, at most
@@ -321,13 +321,13 @@ Setting up Mosquitto on Debian/Ubuntu:
    This should immediately print every retained state topic for the lock.
 
 Then fill in the shared `mqtt:` block in `settings.yaml` with the `sendtoinflux` credential and add
-`nuki` to `sources:`. On the packaged install the broker password can be moved into `systemd-creds`
-with `send-to-influx-set-credential mqtt-password`, like any other credential.
+`nuki` to `sources:` in `collectors.yaml`. On the packaged install the broker password can be moved into `systemd-creds`
+with `johomu-set-credential mqtt-password`, like any other credential.
 
 If your broker permits anonymous access, you can instead leave `username` and `password` blank -
 the two-credential setup above is the recommended default, not a requirement. To switch an
 already-authenticated install to anonymous later, blank `mqtt.username` in `settings.yaml` and run
-`sudo send-to-influx-set-credential mqtt-password --remove`. The install prompts can't do it, since
+`sudo johomu-set-credential mqtt-password --remove`. The install prompts can't do it, since
 a blank answer there means "keep the current value".
 
 Speedtest
@@ -380,9 +380,10 @@ https://github.com/sivel/speedtest-cli
 
 Running the script
 ------------------
-- copy example_settings.yaml to settings.yaml
-  - Change the permissions of the file, e.g. `chmod 600 settings.yaml`, so that it's not readable 
-  by other users
+- copy example_settings.yaml to settings.yaml, and example_collectors.yaml to collectors.yaml
+  beside it (see [Settings files](#settings-files))
+  - Change the permissions of settings.yaml, e.g. `chmod 600 settings.yaml`, so that it's not
+  readable by other users
   - Fill in the values for your devices and InfluxDB
 - Install the runtime requirements with [uv](https://docs.astral.sh/uv/): `uv sync --no-dev`,
   then run the script as `.venv/bin/johomu`
@@ -414,7 +415,7 @@ To also write logs to a file, add an optional `logfile` key to `settings.yaml`. 
 automatically once it reaches `log_max_bytes` (default 10 MiB), keeping `log_backup_count` old
 copies (default 3):
 
-    logfile: "/var/log/send-to-influx.log"
+    logfile: "/var/log/johomu.log"
     # log_max_bytes: 10485760
     # log_backup_count: 3
 
@@ -423,10 +424,10 @@ package ships its own separate mechanism for a dedicated logfile, described belo
 service's messages out of the shared `daemon.log`/`syslog` entirely rather than adding a second copy
 alongside it. Setting `logfile` yourself on a packaged install is possible (the packaged service's
 `ProtectSystem=strict` sandboxing means `/var/log/...` isn't writable by it directly, so point it at
-a path under `/var/lib/send-to-influx/` - the directory systemd creates for the service and the one
+a path under `/var/lib/johomu/` - the directory systemd creates for the service and the one
 it can write - or add your own path to `ReadWritePaths=` (or a `LogsDirectory=`) in
-`packaging/send-to-influx.service` and rebuild) - but don't point it at
-`/var/log/send-to-influx.log` itself, since that's the same file the packaging-level mechanism below
+`packaging/johomu.service` and rebuild) - but don't point it at
+`/var/log/johomu.log` itself, since that's the same file the packaging-level mechanism below
 already writes to, and you'd end up with two independent writers to one file.
 
 The log level defaults to `INFO`. Set an optional `loglevel` key in `settings.yaml` (e.g. `DEBUG`,
@@ -437,10 +438,39 @@ URL carries the bridge's application key:
     loglevel: "INFO"
 
 By default the script looks for `settings.yaml` in the project root. To use a settings file at a
-different location (e.g. `/etc/send-to-influx/settings.yaml` for a packaged install), pass
+different location (e.g. `/etc/johomu/settings.yaml` for a packaged install), pass
 `--settings <path>`:
 
-    johomu --settings /etc/send-to-influx/settings.yaml
+    johomu --settings /etc/johomu/settings.yaml
+
+### Settings files
+
+The configuration is in two files, because they are changed by different people with different
+rights:
+
+- **`settings.yaml`, the fixed settings**: where the data goes and with what credentials, the
+  devices' addresses, the MCP server's own settings, logging, and every setting that allows
+  something to be changed rather than only read (the Hue lights, the controls, a speed test on
+  demand).  Only an administrator changes these: on a packaged install the file is
+  `/etc/johomu/settings.yaml`, which the service cannot write.
+- **`collectors.yaml`, the collector settings**: which sources run (`sources:`), how often and
+  into which database each collects, which fields and devices it reads, and the device and meter
+  identifiers.  These change nothing outside johomu, so the service may change them itself.  On a
+  packaged install the file is `/var/lib/johomu/collectors.yaml`, in the service's own state
+  directory; in a source checkout it sits beside `settings.yaml`.
+
+A section can have settings in both files, such as `hue:`, whose `host` is fixed and whose
+`interval` is a collector setting.  `example_settings.yaml` and `example_collectors.yaml` show
+each setting in the file it belongs in.  A setting in the wrong file is refused at startup and by
+`--check-config`, naming the file it belongs in; a setting the rule does not know is a fixed
+setting.
+
+Where the collector settings live follows the state directory: under systemd it is the unit's
+`StateDirectory` (`/var/lib/johomu`), and anywhere else it is the directory `settings.yaml` is in.
+So to check a packaged install's configuration by hand, give the state directory as the unit
+does:
+
+    sudo STATE_DIRECTORY=/var/lib/johomu johomu --settings /etc/johomu/settings.yaml --check-config
 
 By default, `johomu` starts one worker per source listed in the `sources` setting. Each
 source runs in its own loop using its own `interval`.
@@ -503,7 +533,7 @@ themselves by waiting, so under the packaged systemd service they are not retrie
 codes" and "After installing" below.
 
 Collection never waits on InfluxDB. Each point is written to a buffer on disk first - in the state
-directory, `/var/lib/send-to-influx/spool` on the packaged install - and sent from there by a thread
+directory, `/var/lib/johomu/spool` on the packaged install - and sent from there by a thread
 of its own, so a slow or unreachable InfluxDB costs neither a collector its interval nor a control
 its cycle. Points wait on disk through an outage of any length, including restarts, kills and power
 cuts, and are sent oldest first once InfluxDB is back - with one exception: a control deleted while
@@ -537,7 +567,7 @@ and also to help you understand your data:
 - To run only one data source, use the 'source' option, e.g. `johomu --source zappi`.
 - To dump all the data from the Hue Bridge in order to see the names, etc., run `johomu
   --source hue --dump`
-and it will output all the data returned as json. When `sources` is configured in `settings.yaml`,
+and it will output all the data returned as json. When `sources` is configured in `collectors.yaml`,
 `--dump` must be used together with `--source` so the script knows which source to dump.
 - To print the data rather than send it to InfluxDB, run `johomu --source hue --print` and
   it will output the
@@ -562,7 +592,7 @@ Instead of a screen session, you can install johomu as a systemd-managed service
     curl -fsSL https://apt.l337.org/send-to-influx.gpg | sudo tee /usr/share/keyrings/send-to-influx.gpg >/dev/null
     echo "deb [signed-by=/usr/share/keyrings/send-to-influx.gpg] https://apt.l337.org/ ./" | sudo tee /etc/apt/sources.list.d/send-to-influx.list
     sudo apt update
-    sudo apt install send-to-influx
+    sudo apt install johomu
 
 The repo only keeps the last few releases' `.deb` files (older versions remain available on the
 [Releases page](https://github.com/L337-org/johomu/releases)), and is maintained by
@@ -572,7 +602,7 @@ L337-org projects' GitHub Releases (new releases appear there within the hour).
 ### Building it yourself
 
     packaging/deb/build-deb.sh
-    sudo dpkg -i send-to-influx_*.deb
+    sudo dpkg -i johomu_*.deb
 
 The package is architecture-independent (`all`) - the app and its dependencies are pure Python,
 and any optional compiled accelerators (e.g. PyYAML's) are stripped from the bundled venv at build
@@ -581,7 +611,8 @@ time in favour of their pure-Python fallbacks - so it can be built on any Debian
 installs the exact dependency versions in `uv.lock`) and installed on any Debian/Ubuntu
 architecture, including arm64 (e.g. Raspberry Pi). CI builds the package once, as a release does,
 installs it on an arm64 runner on every push/PR and runs `packaging/deb/test-packaging.sh` against
-it - a scenario suite covering upgrade over the latest published release, a fresh debconf-seeded
+it - a scenario suite covering the hand-over from the last release under the old name (and going
+back to it), upgrade over the latest published release, a fresh debconf-seeded
 install, plain-upgrade silence over a hand-edited config, restart-on-upgrade of a running service,
 `dpkg-reconfigure` semantics, question visibility at debconf's default priority, and purge - as
 well as catching a future dependency change that would make a compiled extension load-bearing
@@ -606,10 +637,16 @@ ever gets close to 3.30).
 Either way, the package installs (but does not start) the service, since it needs configuration
 first:
 
-- Edit `/etc/send-to-influx/settings.yaml` (created from `example_settings.yaml` the first time the
+- Edit `/etc/johomu/settings.yaml` (created from `example_settings.yaml` the first time the
   package is installed, and never touched by upgrades - only a fresh install or your own edits, or
-  the debconf/`send-to-influx-set-credential` flows described below, ever write to it).
-- Then enable and start it: `systemctl enable --now send-to-influx`
+  the debconf/`johomu-set-credential` flows described below, ever write to it).
+- Edit `/var/lib/johomu/collectors.yaml` (created from `example_collectors.yaml` in the same way)
+  to choose the sources in `sources:` and how they collect - see [Settings files](#settings-files).
+- Then enable and start it: `systemctl enable --now johomu`
+
+An install made under the old name, `send-to-influx`, needs none of this: the upgrade to 8.0.0
+copies its configuration, credentials and state to johomu and leaves the originals where they were.
+[UPGRADING.md](UPGRADING.md#72-to-800) has the details and how to go back.
 
 On upgrades, a *running* service is stopped before its code is replaced and started again on the
 new version once the upgrade completes - upgrades are often unattended (cron/apt timers), where a
@@ -617,21 +654,21 @@ new version once the upgrade completes - upgrades are often unattended (cron/apt
 keep running until the next reboot. A stopped service is left stopped; an upgrade never starts one
 you stopped.
 
-The shipped `settings.yaml` starts with `sources:` empty, so starting the service before editing it
+The shipped `collectors.yaml` starts with `sources:` empty, so starting the service before editing it
 exits immediately rather than silently running nothing useful - see "Exit codes" above. That exit
 is deliberately not retried by systemd (`RestartPreventExitStatus` in the unit), along with a fatal
 configuration error: both require an edit and a restart, and neither resolves itself by waiting, so
 there's no point bouncing the service every few seconds until you do.
 
-Logs go to the journal (`journalctl -u send-to-influx -f`). Under systemd the timestamp is left
+Logs go to the journal (`journalctl -u johomu -f`). Under systemd the timestamp is left
 to the journal rather than written twice: the service detects `$JOURNAL_STREAM` and drops its own,
-so a line reads `LEVEL message` and journalctl, syslog and `/var/log/send-to-influx.log` each stamp
+so a line reads `LEVEL message` and journalctl, syslog and `/var/log/johomu.log` each stamp
 it themselves. Run by hand, or with stderr redirected to a file, the timestamp stays. Journald also
 forwards to syslog as usual, and the package ships rsyslog and
-logrotate config (`/etc/rsyslog.d/49-send-to-influx.conf`, `/etc/logrotate.d/send-to-influx`,
+logrotate config (`/etc/rsyslog.d/49-johomu.conf`, `/etc/logrotate.d/johomu`,
 `Recommends:`, not `Depends:` - the service works via the journal alone either way) that redirects
 this service's messages out of the shared `daemon.log`/`syslog` into their own
-`/var/log/send-to-influx.log`. Nothing needs configuring for this; the redirect is on by default
+`/var/log/johomu.log`. Nothing needs configuring for this; the redirect is on by default
 whenever rsyslog is installed, and daily rotation (kept for 7 days) - the same pattern used by
 packages like haproxy - additionally needs logrotate, which runs it automatically once installed;
 without logrotate the file is still written correctly, just not rotated. Edit either file directly
@@ -646,12 +683,12 @@ just want to move an existing InfluxDB credential into `systemd-creds` without t
 else), then a checklist of which data sources you want to configure now, then - only for the ones
 you pick - the fields needed to actually reach that source's API (credentials plus things like a Hue
 bridge hostname or an Octopus meter number; tuning settings like intervals keep their shipped
-defaults and can be adjusted in `settings.yaml` afterwards). You're also asked, with a default of
+defaults and can be adjusted in `collectors.yaml` afterwards). You're also asked, with a default of
 "no", whether to enable the [remote MCP server](#remote-mcp-server) - answer yes and it collects the
 public URL, login username and password for it (the password goes into `systemd-creds` like any
 other). A plain package *upgrade* never prompts and never applies debconf answers: your
 `settings.yaml` and credentials are only ever written by a fresh install's prompts or by an explicit
-`sudo dpkg-reconfigure send-to-influx`, which re-runs the same flow at any time. Secrets you enter
+`sudo dpkg-reconfigure johomu`, which re-runs the same flow at any time. Secrets you enter
 are moved into `systemd-creds` (see below) and never written into `settings.yaml` in plaintext.
 Debconf itself briefly holds what you type in its own separate, `chmod 600` password store while
 `postinst` runs, then clears each password-type answer back to the empty string immediately after
@@ -662,14 +699,14 @@ normal, same as any other package's debconf answers - with one exception: the In
 user/organisation answer is cleared like the secrets are, since for a v1 install it's the InfluxDB
 username, which is treated as a credential everywhere else. If every required field for a source was
 answered *and* your InfluxDB connection details resolved successfully, it's automatically added to
-`sources:` in `settings.yaml` and the InfluxDB database/bucket it needs is created for you where
+`sources:` in `collectors.yaml` and the InfluxDB database/bucket it needs is created for you where
 possible - a source with everything else filled in still won't be enabled if InfluxDB itself
 couldn't be reached or authenticated. When you revisit the prompts with `dpkg-reconfigure`, a secret
 left blank counts as provided if it's already stored in `systemd-creds`, so adding a new source
 never requires re-entering credentials that are already migrated.
 
 You can leave every question blank and configure `settings.yaml` by hand instead - nothing here is
-required. Re-run `sudo dpkg-reconfigure send-to-influx` at any time to change your answers; secret
+required. Re-run `sudo dpkg-reconfigure johomu` at any time to change your answers; secret
 prompts always come back blank on a reconfigure (debconf's own UI convention for password-type
 questions - it doesn't redisplay a previous answer), so leaving one blank keeps whatever's already
 stored rather than clearing it.
@@ -682,14 +719,14 @@ install (requires `systemd >= 250`), you can instead move them into
 [systemd-creds](https://systemd.io/CREDENTIALS/) - encrypted at rest with a TPM-bound or
 host-derived key, decrypted only into a restricted, in-memory location for the service's lifetime:
 
-    sudo send-to-influx-set-credential influx-token
-    sudo send-to-influx-set-credential --list
+    sudo johomu-set-credential influx-token
+    sudo johomu-set-credential --list
 
-Run `send-to-influx-set-credential --list` to see the full set of available credential names. Each
+Run `johomu-set-credential --list` to see the full set of available credential names. Each
 `set` call prompts for the value (or reads it from stdin if piped, e.g. `echo -n "$TOKEN" | sudo
-send-to-influx-set-credential influx-token`) and replaces the plaintext value in `settings.yaml`
+johomu-set-credential influx-token`) and replaces the plaintext value in `settings.yaml`
 with a note that it's now managed elsewhere - the file stays readable for the rest of its content,
-but that field is never used from it again. Use `send-to-influx-set-credential <name> --remove` to
+but that field is never used from it again. Use `johomu-set-credential <name> --remove` to
 remove a credential from systemd-creds again - note this resets the `settings.yaml` field to its
 placeholder rather than restoring the secret (the encrypted value is destroyed, not decrypted back
 into the file), so re-enter the value by hand afterwards if you still need it.
@@ -731,9 +768,9 @@ Key points:
   client's OAuth **Client ID blank** - the server uses dynamic client registration, and filling one
   in makes the client skip registration so `/authorize` rejects it. Failed logins are throttled and
   logged. On the packaged install the password can be stored in systemd-creds:
-  `sudo send-to-influx-set-credential mcp-password`.
+  `sudo johomu-set-credential mcp-password`.
 - **Connections survive restarts.** OAuth client registrations and refresh tokens are persisted
-  (hashed) in `mcp-oauth-state.json` - under `/var/lib/send-to-influx` on the packaged systemd
+  (hashed) in `mcp-oauth-state.json` - under `/var/lib/johomu` on the packaged systemd
   install, or next to the settings file when run by hand (override with `mcp.state_file`), so
   package upgrades and reboots don't make the client re-authenticate.
 - **Read-only by default.** Device-control tools are opt-in per collector and aren't registered at
@@ -1000,7 +1037,7 @@ model create, change and delete controls, effective without a restart - a bigger
 acting. With it off, a model can still read your controls and compose one for you to save by
 hand; it just cannot save it itself.
 
-Each control is its own YAML document under the state directory (`/var/lib/send-to-influx/controls`
+Each control is its own YAML document under the state directory (`/var/lib/johomu/controls`
 on the packaged install), not part of `settings.yaml`: they are created and edited by the running
 service rather than by hand.
 
@@ -1074,7 +1111,7 @@ behaviour - it is described in [UPGRADING.md](UPGRADING.md), per version, with w
 affects so you can skip the ones that do not apply. Read the sections for every version between
 the one you run and the one you are moving to. On a packaged install a copy of those
 instructions, and the data migration 5.3 supplies for Nuki users, are at
-`/usr/share/send-to-influx/`.
+`/usr/share/johomu/`.
 
 Contributing
 ------------

@@ -140,7 +140,7 @@ through it rather than inferring the shape from an existing source.
    the second. `tests/test_settings_split.py` fails on a key in the wrong example, and on a collector
    setting the example does not mention. Any credential field also needs an entry in
    `CREDENTIAL_FIELDS` and `PLACEHOLDER_VALUES` (`johomu/credentials.py`); that alone makes
-   `send-to-influx-set-credential <name>` work, because the machinery is fully table-driven.
+   `johomu-set-credential <name>` work, because the machinery is fully table-driven.
 6. **`tests/test_newsource.py`** - unit tests using mocks, no real config or network, reusing the
    fixtures in `tests/conftest.py`.
 
@@ -215,7 +215,7 @@ Most sources are read-only and skip this.
 Mechanical, not a judgment call: every rule below is an existing tested convention.
 
 19. Add the source's name to the `sources-to-configure` multiselect `Choices` in
-    `packaging/deb/send-to-influx.templates`, **appending at the end**. The question-visibility
+    `packaging/deb/johomu.templates`, **appending at the end**. The question-visibility
     scenario in `test-packaging.sh` selects sources by position number, so inserting mid-list silently
     retargets those tests.
 20. Credential, identity and connection fields get conditional questions (templates plus a
@@ -223,7 +223,7 @@ Mechanical, not a judgment call: every rule below is an existing tested conventi
     threshold is `high`, so anything lower is silently skipped on a normal install. Tuning fields
     (`interval`, `db`, `timeout`, `fields` lists) are **never** prompted for.
 21. Secrets are `Type: password` templates. `postinst` migrates them via
-    `send-to-influx-set-credential` and clears the stored answer with `db_set ""` immediately after
+    `johomu-set-credential` and clears the stored answer with `db_set ""` immediately after
     `db_get` - never `db_unregister`, which deletes the seen flag and causes blank re-prompts on every
     upgrade. Add every credential-bearing answer to the final unconditional sweep loop too.
 22. A *shared* infrastructure block (like `mqtt:`) is asked once, gated on any source needing it being
