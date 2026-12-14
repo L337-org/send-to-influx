@@ -461,11 +461,11 @@ def test_the_declared_licence_agrees_across_the_project():
     )
 
 
-def test_releases_are_numbered_and_tagged_as_the_organisation_does():
+def test_releases_are_numbered_major_minor_patch_and_tagged_with_a_v():
     """The version is MAJOR.MINOR.PATCH and a release is tagged with a v before it.
 
-    That is the form every other repository in the organisation uses, as v8.0.0 for 8.0.0;
-    this one used a bare two-part version, such as 7.2, up to 7.2. The two halves live apart -
+    As v8.0.0 for 8.0.0, the shared release preflight's default form; this repository used a
+    bare two-part version, such as 7.2, up to 7.2. The two halves live apart -
     the version in pyproject.toml, the prefix in the release workflow's preflight - and the
     preflight refuses a published release whose tag is not the prefix followed by the version,
     so a two-part version or a dropped prefix would first be found when a release failed.
@@ -487,8 +487,9 @@ def test_releases_are_numbered_and_tagged_as_the_organisation_does():
         f"expected one release-preflight step in release.yaml, found {len(preflights)}; this test "
         "reads its tag-prefix, so it needs updating if the preflight moved or was split"
     )
-    # Absent means the action's own default, which is also v.
-    prefix = preflights[0].get("with", {}).get("tag-prefix", "v")
+    # Required rather than defaulted: the action's own default lives in another repository, and
+    # this test should depend only on what this one says.
+    prefix = preflights[0].get("with", {}).get("tag-prefix")
     assert prefix == "v", f"release.yaml's preflight passes tag-prefix {prefix!r}; releases are tagged v{declared}"
 
 
