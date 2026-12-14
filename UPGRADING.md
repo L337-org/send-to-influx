@@ -27,16 +27,14 @@ as `.venv/bin/johomu` (or `.venv/bin/python -m johomu`) with the same options as
 
 ### The MCP server gives its name as `johomu`
 
-An MCP client is told the server's name when it connects, and it is now `johomu`.  A connector
-you added keeps working with no action: its address, the login and the credential are unchanged.
-The name a client shows for the connector is the one you gave it when adding it, so rename it
-there if you like.
+The server's name, which it sends a client when it connects (`serverInfo.name`), is now
+`johomu`.  A connector you added keeps working with no action: its address, the login and the
+credential are unchanged.
 
 Moving the server to a new address, such as a johomu hostname, is optional.  If you do, set
-`mcp.public_url` to the new address, update the reverse proxy to serve it (its `server_name`, in
-the README's example), and point the connector at the new URL.  The client then signs in once
-more with the same `mcp.user` and `mcp.password`; a token issued at the old address is refused at
-the new one, because each token is bound to the address it was issued for.
+`mcp.public_url` to the new address, have the reverse proxy serve it (see the example in
+[Remote MCP server](README.md#remote-mcp-server)), and point the connector at the new URL.  The client
+signs in there with the same `mcp.user` and `mcp.password`.
 
 ## 7.1 to 7.2
 

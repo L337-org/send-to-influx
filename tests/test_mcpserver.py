@@ -1027,10 +1027,9 @@ class TestTokensAreBoundToThisResource:
 class TestMovingToANewPublicUrl:
     """An installation whose reverse proxy now serves it at a different address.
 
-    Renaming the project is a reason an operator may move the MCP server to a new hostname, and
-    the credential has to survive that: the same user and password sign a client in at the new
-    address. A token issued at the old address is refused there, because it is bound to the old
-    resource, so a client authorises once more rather than carrying on silently.
+    Renaming the project is a reason an operator may move the MCP server to a new hostname. The
+    credential has to survive that: after the restart a settings change needs, the same user and
+    password sign a client in at the new address and reach the server.
     """
 
     NEW_PUBLIC_URL = "https://johomu.example.org"
@@ -1038,14 +1037,11 @@ class TestMovingToANewPublicUrl:
     def test_the_same_credential_signs_in_at_the_new_address(self, mcp_settings):
         old = build_mcp_server(mcp_settings)
         with TestClient(old.streamable_http_app(**app_options(mcp_settings)), base_url=MCP_PUBLIC_URL) as client:
-            _client_id, old_tokens = _full_token_flow(client)
+            _full_token_flow(client)
 
         moved = {"mcp": {**mcp_settings["mcp"], "public_url": self.NEW_PUBLIC_URL}}
         server = build_mcp_server(moved)
         with TestClient(server.streamable_http_app(**app_options(moved)), base_url=self.NEW_PUBLIC_URL) as client:
-            refused, _message = _initialize(client, old_tokens["access_token"])
-            assert refused.status_code == 401
-
             _client_id, tokens = _full_token_flow(client)
             response, message = _initialize(client, tokens["access_token"])
             assert response.status_code == 200, response.text
