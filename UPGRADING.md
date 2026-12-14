@@ -4,6 +4,16 @@ Version-specific steps needed when moving between releases. Anything not listed 
 with no action: `settings.yaml` is never rewritten by an upgrade, and new configuration is
 optional with a safe default.
 
+## 7.2 to 8.0.0
+
+### Releases are numbered MAJOR.MINOR.PATCH and tagged with a v
+
+The release after 7.2 is 8.0.0, and its tag is `v8.0.0`.  Releases up to 7.2 were tagged with
+the bare two-part version, such as `7.2`.  Nothing on an installed system needs to change: the
+APT repository serves the new release as usual, and Debian orders `8.0.0` after `7.2`.  Update
+anything of your own that names a release by its tag, such as a download URL or a script that
+picks the newest tag by its shape.
+
 ## 7.1 to 7.2
 
 ### Python 3.10 is no longer supported
