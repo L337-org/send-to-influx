@@ -1,4 +1,4 @@
-"""Remote MCP server embedded in the send-to-influx process.
+"""Remote MCP server embedded in the johomu process.
 
 Runs a Streamable-HTTP MCP server (via the official ``mcp`` SDK) inside its own
 daemon thread, so Claude Desktop/Mobile can ask about collected device data. The
@@ -74,7 +74,7 @@ SERVER_RESTART_SECONDS = 30
 MCP_HTTP_PATH = "/mcp"
 
 _LOGIN_FORM_TEMPLATE = """<!DOCTYPE html>
-<html><head><title>send-to-influx MCP login</title>
+<html><head><title>johomu MCP login</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 body {{ font-family: system-ui, sans-serif; display: flex; justify-content: center; margin-top: 10vh; }}
@@ -83,7 +83,7 @@ input {{ padding: 0.4em; }}
 .error {{ color: #b00020; }}
 </style></head><body>
 <form method="post" action="/login" autocomplete="off">
-<h2>send-to-influx</h2>
+<h2>johomu</h2>
 {error}
 <input type="hidden" name="txn" value="{txn}">
 <label>Username <input type="text" name="username" autofocus></label>
@@ -497,10 +497,10 @@ def build_mcp_server(settings, settings_file=None, supervisor=None):
     )
 
     server = MCPServer(
-        name="send-to-influx",
+        name="johomu",
         instructions=(
             "Query the current and historical state of the smart-home and energy devices "
-            "this send-to-influx installation collects data from, and the history of its "
+            "this johomu installation collects data from, and the history of its "
             "control loops."
         ),
         # Structurally short of the protocol's exchange_identity_assertion only: the SDK refuses that

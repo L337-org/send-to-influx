@@ -25,6 +25,17 @@ environment not re-synced since the update still holds a `send-to-influx` comman
 it, so whatever starts the checkout fails at once.  After updating, run `uv sync`, then start it
 as `.venv/bin/johomu` (or `.venv/bin/python -m johomu`) with the same options as before.
 
+### The MCP server gives its name as `johomu`
+
+The server's name, which it sends a client when it connects (`serverInfo.name`), is now
+`johomu`.  A connector you added keeps working with no action: its address, the login and the
+credential are unchanged.
+
+Moving the server to a new address, such as a johomu hostname, is optional.  If you do, set
+`mcp.public_url` to the new address, have the reverse proxy serve it (see the example in
+[Remote MCP server](README.md#remote-mcp-server)), and point the connector at the new URL.  The client
+signs in there with the same `mcp.user` and `mcp.password`.
+
 ## 7.1 to 7.2
 
 ### Python 3.10 is no longer supported

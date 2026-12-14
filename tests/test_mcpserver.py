@@ -119,7 +119,8 @@ def _authorize_to_login_txn(client, client_id, challenge, state="st4te"):
     )
     assert response.status_code in (302, 307), response.text
     location = response.headers["location"]
-    assert location.startswith(f"{MCP_PUBLIC_URL}/login?txn=")
+    # The public URL the client was pointed at, which is where the login page must be.
+    assert location.startswith(f"{str(client.base_url).rstrip('/')}/login?txn=")
     return parse_qs(urlparse(location).query)["txn"][0]
 
 
@@ -153,6 +154,43 @@ def _full_token_flow(client):
     )
     assert response.status_code == 200, response.text
     return client_id, response.json()
+
+
+def _initialize(client, access_token):
+    """Send an MCP initialize with a bearer token and return the response and its message.
+
+    Args:
+        client (TestClient): the client to send it through
+        access_token (str): the bearer token
+
+    Returns:
+        tuple: (the response, the JSON-RPC message, or None when the request was refused)
+    """
+    response = client.post(
+        "/mcp",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        },
+    )
+    if response.status_code != 200:
+        return response, None
+    # The reply arrives as JSON or as one server-sent event, depending on what the SDK picks.
+    body = response.text
+    if body.lstrip().startswith("{"):
+        return response, json.loads(body)
+    return response, json.loads(next(line[5:] for line in body.splitlines() if line.startswith("data:")))
 
 
 class TestOAuthStateStore:
@@ -443,6 +481,14 @@ class TestHttpSurface:
             },
         )
         assert response.status_code == 200, response.text
+
+    def test_it_gives_its_name_as_johomu(self, http_client):
+        """The name a client is told at initialize, which a client shows its user."""
+        _client_id, tokens = _full_token_flow(http_client)
+        response, message = _initialize(http_client, tokens["access_token"])
+        assert response.status_code == 200, response.text
+        assert message is not None
+        assert message["result"]["serverInfo"]["name"] == "johomu"
 
     def test_login_with_unknown_txn_rejected(self, http_client):
         assert http_client.get("/login", params={"txn": "nope"}).status_code == 400
@@ -976,3 +1022,28 @@ class TestTokensAreBoundToThisResource:
         server = build_mcp_server(mcp_settings)
         assert server.settings.auth is not None
         assert str(server.settings.auth.resource_server_url) == str(built["provider"].resource_server_url)
+
+
+class TestMovingToANewPublicUrl:
+    """An installation whose reverse proxy now serves it at a different address.
+
+    Renaming the project is a reason an operator may move the MCP server to a new hostname. The
+    credential has to survive that: after the restart a settings change needs, the same user and
+    password sign a client in at the new address and reach the server.
+    """
+
+    NEW_PUBLIC_URL = "https://johomu.example.org"
+
+    def test_the_same_credential_signs_in_at_the_new_address(self, mcp_settings):
+        old = build_mcp_server(mcp_settings)
+        with TestClient(old.streamable_http_app(**app_options(mcp_settings)), base_url=MCP_PUBLIC_URL) as client:
+            _full_token_flow(client)
+
+        moved = {"mcp": {**mcp_settings["mcp"], "public_url": self.NEW_PUBLIC_URL}}
+        server = build_mcp_server(moved)
+        with TestClient(server.streamable_http_app(**app_options(moved)), base_url=self.NEW_PUBLIC_URL) as client:
+            _client_id, tokens = _full_token_flow(client)
+            response, message = _initialize(client, tokens["access_token"])
+            assert response.status_code == 200, response.text
+            assert message is not None
+            assert message["result"]["serverInfo"]["name"] == "johomu"

@@ -1813,7 +1813,7 @@ def build_documentation(settings, settings_file):
         str: the Markdown document
     """
     lines = [
-        "# send-to-influx data reference",
+        "# johomu data reference",
         "",
         "What each configured source reports, and what its values mean. Each field gives its unit "
         "where it has one and how it may be aggregated: a gauge is an instantaneous reading (never "
