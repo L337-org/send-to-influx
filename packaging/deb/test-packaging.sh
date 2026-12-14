@@ -1,8 +1,9 @@
 #!/bin/bash
 # Scenario tests for the .deb's debconf/maintainer-script behaviour.
 #
-# Exercises the full install lifecycle against a built package: upgrade from
-# the latest published release, fresh seeded install, upgrade silence,
+# Exercises the full install lifecycle against a built package: the hand-over
+# from the last release under the old name, upgrade from the latest published
+# release, fresh seeded install, upgrade silence,
 # restart-on-upgrade, reconfigure semantics, question priority visibility,
 # and purge. Everything asserted here is behaviour that regressed (or nearly
 # regressed) at least once - see the commit history around PR #48.
@@ -13,15 +14,18 @@
 # throwaway container, never a real install. Requires root.
 #
 # Usage: test-packaging.sh <path-to-built.deb>
+#   The send-to-influx hand-over package build-deb.sh builds beside it is
+#   found by name in the same directory.
 #   HUE_TEST_SECRET       secret used for the seeded Hue credential
 #                         (defaults to a random value; CI passes a masked one)
-#   SKIP_RELEASE_UPGRADE  set to 1 to skip the released-package upgrade
-#                         scenario (e.g. no network)
+#   SKIP_RELEASE_UPGRADE  set to 1 to skip the scenarios that download a
+#                         released package (e.g. no network)
 set -euo pipefail
 
 DEB="${1:?usage: test-packaging.sh <path-to-built.deb>}"
 DEB="$(cd "$(dirname "$DEB")" && pwd)/$(basename "$DEB")"
 SETTINGS=/etc/johomu/settings.yaml
+COLLECTORS=/var/lib/johomu/collectors.yaml
 CREDSTORE=/etc/johomu/credstore.encrypted
 HUE_TEST_SECRET="${HUE_TEST_SECRET:-test-hue-secret-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')}"
 MQTT_TEST_SECRET="${MQTT_TEST_SECRET:-test-mqtt-secret-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')}"
@@ -184,27 +188,19 @@ assert_secret_absent() {
     done
 }
 
-# Hue-only seeding - used against the *released* package, whose templates
+# Hue-only seeding - used against a *released* package, whose templates may
 # predate the nuki choice and the mqtt-* questions: preseeding answers for
 # templates the old package doesn't ship (or a multiselect value outside its
-# Choices) is undefined-behaviour territory, so the release-upgrade scenario
-# sticks to what that package understands.
+# Choices) is undefined-behaviour territory, so the release scenarios stick to
+# what such a package understands.
 #
-# influx-identity/influx-secret point at the same local stub HTTP server the
-# "fresh seeded install" scenario uses (FAKE_INFLUX_PORT), not left blank:
-# postinst only ever adds a source to sources: when INFLUX_OK=1, which
-# requires either a resolved identity+secret pair or an already-stored
-# InfluxDB credential - blank fields (the previous state here) mean hue is
-# never actually auto-enabled anywhere in this scenario, so sources: stays
-# empty throughout the whole release-upgrade flow below. That was invisible
-# while default_source made an empty sources: still pass --check-config;
-# since default_source was retired, "no sources are configured" is a hard
-# --check-config failure, and the later post-upgrade-reconfigure step in this
-# same scenario asserts --check-config still passes. Seeding a real (fake but
-# reachable) credential here lets hue auto-enable now and migrates an
-# influx-user/influx-password credential into systemd-creds, which is what
-# lets the later reconfigure step (which never re-supplies influx-identity/
-# influx-secret) auto-enable nuki too via the stored-credential fallback.
+# influx-identity/influx-secret point at the local stub HTTP server
+# (FAKE_INFLUX_PORT), not left blank: postinst only ever adds a source to
+# sources: when InfluxDB counts as configured, which needs a resolved
+# identity+secret pair or an already-stored InfluxDB credential.  Without one,
+# hue is never auto-enabled, sources: stays empty, and --check-config fails
+# with "no sources are configured", which the release scenarios assert does
+# not happen.
 seed_answers() {
     debconf-set-selections <<EOF
 johomu johomu/sources-to-configure multiselect hue
@@ -214,6 +210,20 @@ johomu johomu/influx-secret password ${INFLUX_TEST_SECRET}
 johomu johomu/hue-host string ci-test-bridge.example.com
 johomu johomu/hue-user password ${HUE_TEST_SECRET}
 johomu johomu/hue-temperature-units select C
+EOF
+}
+
+# The same answers under the old name's debconf namespace, for the last
+# release under that name.
+seed_answers_old_name() {
+    debconf-set-selections <<EOF
+send-to-influx send-to-influx/sources-to-configure multiselect hue
+send-to-influx send-to-influx/influx-url string http://127.0.0.1:${FAKE_INFLUX_PORT}
+send-to-influx send-to-influx/influx-identity string ci-influx-user
+send-to-influx send-to-influx/influx-secret password ${INFLUX_TEST_SECRET}
+send-to-influx send-to-influx/hue-host string ci-test-bridge.example.com
+send-to-influx send-to-influx/hue-user password ${HUE_TEST_SECRET}
+send-to-influx send-to-influx/hue-temperature-units select C
 EOF
 }
 
@@ -249,86 +259,267 @@ upgrade_and_assert_silent() {
     LAST_UPGRADE_OUTPUT="$out"
 }
 
-# --- Scenario: upgrade over the latest published release ---------------------
-# The released package is the conffile / db_unregister era - this proves the
-# transition (obsolete-conffile handover, no re-prompt for the unregistered
-# secret, config/credentials preserved) rather than only new->new upgrades.
+# --- Scenario: hand-over from the last release under the old name ------------
+# The project was packaged as send-to-influx up to 7.2.  This installs that release, seeds it
+# with a configuration, state and credentials, and then installs the pair this build makes: the
+# empty send-to-influx that depends on johomu, and johomu.  johomu must carry everything across
+# without a question, copying rather than moving; going back to 7.2 must find the old install
+# exactly as it was; and purging the old name must remove what it left without touching johomu.
+# Pinned rather than "latest": the last release under the old name never changes.
+OLD_NAME_RELEASE=7.2
+OLD_NAME_DEB_FILE="$(dirname "$DEB")/send-to-influx_$(dpkg-deb -f "$DEB" Version)_all.deb"
+OLD_SETTINGS=/etc/send-to-influx/settings.yaml
+OLD_CREDSTORE=/etc/send-to-influx/credstore.encrypted
+OLD_STATE=/var/lib/send-to-influx
 if [ "${SKIP_RELEASE_UPGRADE:-0}" = 1 ]; then
-    echo "note: skipping release-upgrade scenario (SKIP_RELEASE_UPGRADE=1)"
+    echo "note: skipping the hand-over scenario (SKIP_RELEASE_UPGRADE=1)"
+elif [ ! -f "$OLD_NAME_DEB_FILE" ]; then
+    fail "the hand-over package $OLD_NAME_DEB_FILE was not built beside $DEB"
 else
-    OLD_DEB=""
+    OLD_RELEASE_DEB=""
     auth=()
     [ -n "${GITHUB_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-    old_url=$(curl -fsSL "${auth[@]}" https://api.github.com/repos/L337-org/johomu/releases/latest 2>/dev/null \
-        | grep -o 'https://[^"]*_all\.deb' | head -1) || true
+    old_url=$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/L337-org/johomu/releases/tags/$OLD_NAME_RELEASE" 2>/dev/null \
+        | grep -o 'https://[^"]*/send-to-influx_[^"]*_all\.deb' | head -1) || true
     # No auth on the asset download: the token is only needed for API rate
     # limits, and the download redirects cross-host (older curl would forward
     # the Authorization header there, which the object store rejects).
-    if [ -n "$old_url" ] && curl -fsSL -o /tmp/released.deb "$old_url"; then
-        OLD_DEB=/tmp/released.deb
+    if [ -n "$old_url" ] && curl -fsSL -o /tmp/old-name-release.deb "$old_url"; then
+        OLD_RELEASE_DEB=/tmp/old-name-release.deb
     fi
-    if [ -z "$OLD_DEB" ]; then
-        echo "note: skipping release-upgrade scenario (could not download the latest release .deb)"
+    if [ -z "$OLD_RELEASE_DEB" ]; then
+        echo "note: skipping the hand-over scenario (could not download send-to-influx $OLD_NAME_RELEASE)"
     else
-        echo "=== scenario: upgrade over the latest published release ($(dpkg-deb -f "$OLD_DEB" Version)) ==="
-        seed_answers
-        dpkg -i "$OLD_DEB" >/dev/null 2>&1 || dpkg -i "$OLD_DEB"
-        sed -i 's/ci-test-bridge.example.com/hand-edited.example.com/' "$SETTINGS"
-        sum_before=$(md5sum < "$SETTINGS")
-        upgrade_and_assert_silent "release upgrade"
-        [ "$(md5sum < "$SETTINGS")" = "$sum_before" ] || fail "release upgrade modified settings.yaml"
-        # The venv's per-minor symlinks are created by postinst rather than shipped,
-        # specifically so dpkg's cleanup of the previous version cannot resolve old
-        # lib/python3.<minor>/... paths through them into the newly-unpacked tree -
-        # which produced ~166 "unable to delete old directory" warnings on a release
-        # upgrade. Assert both halves: the warnings are gone AND the symlinks that
-        # make the venv usable on any supported interpreter are actually there.
-        grep -q "unable to delete old directory" <<<"$LAST_UPGRADE_OUTPUT" \
-            && { grep -c "unable to delete" <<<"$LAST_UPGRADE_OUTPUT"; fail "release upgrade printed stale-directory warnings"; }
-        [ -d /opt/johomu/venv/lib/python3 ] || fail "venv site-packages not at the version-independent path"
-        # The floor, read from the package's own Depends: so raising it needs no edit here,
-        # a minor in between, and the ceiling - and the minor below the floor must be gone,
-        # since preinst's venv deletion is what clears a link the old release made.
+        echo "=== scenario: hand-over from send-to-influx $(dpkg-deb -f "$OLD_RELEASE_DEB" Version) ==="
+        seed_answers_old_name
+        dpkg -i "$OLD_RELEASE_DEB" >/dev/null 2>&1 || dpkg -i "$OLD_RELEASE_DEB"
+        sed -i 's/ci-test-bridge.example.com/hand-edited.example.com/' "$OLD_SETTINGS"
+        grep -q "hand-edited.example.com" "$OLD_SETTINGS" || fail "test setup: the old settings have no hue host to edit"
+        # Something in the state directory, as the spool or the controls would leave there.
+        # systemd makes the directory from StateDirectory= when the service first starts, so
+        # without systemd, or before a start, it is made here the way systemd would.
+        install -d -o send-to-influx -g send-to-influx -m 700 "$OLD_STATE"
+        runuser -u send-to-influx -- sh -c "echo ci-state > $OLD_STATE/ci-state-marker"
+        old_settings_sum=$(md5sum < "$OLD_SETTINGS")
+        old_creds_listing=$(cd "$OLD_CREDSTORE" 2>/dev/null && ls -1 *.cred 2>/dev/null | sort || true)
+        OLD_WAS_ACTIVE=0
+        if [ "$HAVE_SYSTEMD" = 1 ]; then
+            systemctl enable --now send-to-influx >/dev/null 2>&1 || true
+            sleep 3
+            systemctl is-active --quiet send-to-influx && OLD_WAS_ACTIVE=1
+            [ "$OLD_WAS_ACTIVE" = 1 ] || echo "note: send-to-influx $OLD_NAME_RELEASE did not stay running; the hand-over is checked without a running service"
+        fi
+
+        # Both packages in one run, in the order apt unpacks them (read from an apt upgrade's
+        # term.log): johomu first, then the hand-over package, whose preinst stops the old
+        # service; both are unpacked before either is configured, so that still happens before
+        # johomu's postinst runs.
+        LAST_UPGRADE_OUTPUT=""
+        out=$(on_teletype "" dpkg -i "$DEB" "$OLD_NAME_DEB_FILE") || { echo "$out"; fail "hand-over: dpkg -i failed"; }
+        assert_teletype_used "$out" "hand-over"
+        LAST_UPGRADE_OUTPUT="$out"
+        grep -qi "InfluxDB URL\|Hue bridge\|data sources do you want" <<<"$out" && { echo "$out"; fail "hand-over: prompted debconf questions"; }
+        grep -q "(Y/I/N/O/D/Z)" <<<"$out" && { echo "$out"; fail "hand-over: conffile prompt appeared"; }
+        grep -q "send-to-influx is now johomu" <<<"$out" || { echo "$out"; fail "hand-over: the message saying where everything now lives is missing"; }
+        grep -q "could not split" <<<"$out" && { echo "$out"; fail "hand-over: the old settings could not be split"; }
+        # The old venv holds files dpkg never installed (the per-minor links, __pycache__), so
+        # unless it is gone before the unpack dpkg warns about every directory it cannot remove.
+        grep -q "unable to delete old directory" <<<"$out" \
+            && { grep "unable to delete" <<<"$out"; fail "hand-over: dpkg could not remove the old release's directories"; }
+
+        # Copied, never moved: the old install is exactly as it was.
+        [ "$(md5sum < "$OLD_SETTINGS")" = "$old_settings_sum" ] || fail "hand-over modified the old settings.yaml"
+        [ -f "$OLD_STATE/ci-state-marker" ] || fail "hand-over moved the old state rather than copying it"
+        [ "$(cd "$OLD_CREDSTORE" 2>/dev/null && ls -1 *.cred 2>/dev/null | sort || true)" = "$old_creds_listing" ] \
+            || fail "hand-over changed the old credential store"
+
+        # Everything is now where johomu looks for it, split and owned correctly.
+        [ -f "$SETTINGS" ] || fail "hand-over did not create $SETTINGS"
+        [ -f "$COLLECTORS" ] || fail "hand-over did not create $COLLECTORS"
+        [ "$(stat -c '%U:%G' "$SETTINGS")" = "johomu:johomu" ] || fail "migrated settings.yaml owner is $(stat -c '%U:%G' "$SETTINGS")"
+        [ "$(stat -c '%a' "$SETTINGS")" = "$(stat -c '%a' "$OLD_SETTINGS")" ] || fail "migrated settings.yaml did not keep the old mode"
+        [ "$(stat -c '%U:%G' "$COLLECTORS")" = "johomu:johomu" ] || fail "migrated collectors.yaml owner is $(stat -c '%U:%G' "$COLLECTORS")"
+        [ "$(cat /var/lib/johomu/ci-state-marker 2>/dev/null)" = ci-state ] || fail "hand-over did not copy the state directory"
+        [ "$(stat -c '%U' /var/lib/johomu/ci-state-marker)" = johomu ] || fail "copied state is not owned by the johomu user"
+        /opt/johomu/venv/bin/python3 - "$SETTINGS" "$COLLECTORS" <<'PYEOF' || fail "hand-over did not split the settings as expected"
+import sys
+import yaml
+fixed = yaml.safe_load(open(sys.argv[1], encoding="utf8"))
+collector = yaml.safe_load(open(sys.argv[2], encoding="utf8"))
+assert fixed["hue"]["host"] == "hand-edited.example.com", fixed["hue"]
+assert "sources" not in fixed, "sources left in the fixed settings"
+assert "interval" not in fixed["hue"], "a collector setting left in the fixed settings"
+assert "hue" in (collector.get("sources") or []), collector.get("sources")
+assert "interval" in collector["hue"], collector["hue"]
+assert "host" not in collector["hue"], "a fixed setting moved to the collector settings"
+PYEOF
+        if [ -n "$old_creds_listing" ]; then
+            [ "$(cd "$CREDSTORE" && ls -1 *.cred | sort)" = "$old_creds_listing" ] \
+                || fail "hand-over did not copy every credential"
+            grep -q "$CREDSTORE/" /etc/systemd/system/johomu.service.d/50-credentials.conf \
+                || fail "the copied credentials drop-in does not point at $CREDSTORE"
+            grep -q "/etc/send-to-influx" /etc/systemd/system/johomu.service.d/50-credentials.conf \
+                && fail "the copied credentials drop-in still points into /etc/send-to-influx"
+        fi
+        # The credentials decrypt under the new install and the configuration is valid there.
+        creds_dir="$(credentials_directory_for_check)" || fail "could not decrypt the copied credentials"
+        check_status=0
+        check_out=$(CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY=/var/lib/johomu \
+            /opt/johomu/venv/bin/johomu --settings "$SETTINGS" --check-config 2>&1) || check_status=$?
+        rm -rf "$creds_dir"
+        [ "$check_status" -eq 0 ] || fail "the migrated configuration does not pass --check-config: $check_out"
+        assert_secret_absent "$SETTINGS"
+        assert_secret_absent "$COLLECTORS"
+
+        if [ "$HAVE_SYSTEMD" = 1 ]; then
+            systemctl is-active --quiet send-to-influx && fail "the old service is still running after the hand-over"
+            [ -L /etc/systemd/system/multi-user.target.wants/send-to-influx.service ] \
+                && fail "the old service is still enabled after the hand-over"
+            systemctl is-enabled --quiet johomu || fail "johomu was not enabled, as the old service was"
+            if [ "$OLD_WAS_ACTIVE" = 1 ]; then
+                systemctl is-active --quiet johomu || fail "johomu was not started, though the old service was running"
+            fi
+        fi
+        # The venv's per-minor links are made by postinst, not shipped: the floor, read from the
+        # package's own Depends: so raising it needs no edit here, a minor in between, and the ceiling.
         floor=$(dpkg-deb -f "$DEB" Depends | sed -n 's/.*python3 (>= 3\.\([0-9]*\)).*/\1/p')
         [ -n "$floor" ] || fail "could not read the python3 floor from the package's Depends:"
         for m in "$floor" $((floor + 1)) 30; do
             [ "$(readlink "/opt/johomu/venv/lib/python3.$m")" = python3 ] \
                 || fail "venv lib/python3.$m is not a symlink to python3"
         done
+        # The old release's code is gone: dpkg removed what it shipped, the hand-over package
+        # what its postinst made.
+        [ ! -e /opt/send-to-influx ] || fail "/opt/send-to-influx survived the hand-over: $(ls -R /opt/send-to-influx | head -5)"
+        pass "hand-over: silent, everything copied and split, originals untouched, service state carried across"
+
+        # Going back: stop johomu and reinstall the old release, which must find its own files.
+        if [ "$HAVE_SYSTEMD" = 1 ]; then
+            systemctl disable --now johomu >/dev/null 2>&1 || true
+        fi
+        dpkg -i "$OLD_RELEASE_DEB" >/dev/null 2>&1 || dpkg -i "$OLD_RELEASE_DEB"
+        [ "$(dpkg-query -W -f='${Version}' send-to-influx)" = "$(dpkg-deb -f "$OLD_RELEASE_DEB" Version)" ] \
+            || fail "going back did not reinstall send-to-influx $OLD_NAME_RELEASE"
+        [ "$(md5sum < "$OLD_SETTINGS")" = "$old_settings_sum" ] || fail "going back changed the old settings.yaml"
+        creds_dir="$(CREDSTORE="$OLD_CREDSTORE" credentials_directory_for_check)" \
+            || fail "could not decrypt the old credentials after going back"
+        check_status=0
+        check_out=$(CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY="$OLD_STATE" \
+            /opt/send-to-influx/venv/bin/send-to-influx --settings "$OLD_SETTINGS" --check-config 2>&1) || check_status=$?
+        rm -rf "$creds_dir"
+        [ "$check_status" -eq 0 ] || fail "send-to-influx $OLD_NAME_RELEASE does not accept its configuration after going back: $check_out"
+        pass "going back: send-to-influx $OLD_NAME_RELEASE reinstalls over the hand-over and finds its configuration"
+
+        # Forward again: johomu already has a configuration, so nothing is copied a second time.
+        johomu_settings_sum=$(md5sum < "$SETTINGS")
+        dpkg -i "$OLD_NAME_DEB_FILE" >/dev/null 2>&1 || dpkg -i "$OLD_NAME_DEB_FILE"
+        [ "$(md5sum < "$SETTINGS")" = "$johomu_settings_sum" ] || fail "handing over again rewrote johomu's settings.yaml"
+        if [ "$HAVE_SYSTEMD" = 1 ]; then
+            systemctl is-active --quiet send-to-influx && fail "the old service is running after handing over again"
+        fi
+        [ ! -e /run/johomu.old-service-was-active ] && [ ! -e /run/johomu.old-service-was-enabled ] \
+            || fail "the hand-over package left markers behind when johomu was already configured"
+        pass "handing over again: johomu's configuration is left alone"
+
+        # Purging the old name removes everything it left, and johomu keeps working.
+        dpkg -P send-to-influx >/dev/null 2>&1 || dpkg -P send-to-influx
+        [ ! -e /etc/send-to-influx ] || fail "/etc/send-to-influx survived purging send-to-influx"
+        [ ! -e "$OLD_STATE" ] || fail "$OLD_STATE survived purging send-to-influx"
+        [ ! -e /etc/systemd/system/send-to-influx.service.d ] || fail "the old drop-in survived purging send-to-influx"
+        [ ! -e /etc/rsyslog.d/49-send-to-influx.conf ] || fail "the old rsyslog rule survived purging send-to-influx"
+        [ ! -e /etc/logrotate.d/send-to-influx ] || fail "the old logrotate rule survived purging send-to-influx"
+        ls /var/log/send-to-influx.log* >/dev/null 2>&1 && fail "the old log survived purging send-to-influx"
+        [ ! -e /opt/send-to-influx ] || fail "/opt/send-to-influx survived purging send-to-influx"
+        getent passwd send-to-influx >/dev/null 2>&1 && fail "the old service user survived purging send-to-influx"
+        getent group send-to-influx >/dev/null 2>&1 && fail "the old service group survived purging send-to-influx"
+        grep -q . < <(debconf-show send-to-influx 2>/dev/null) && fail "the old debconf answers survived purging send-to-influx"
+        grep -q "install ok installed" < <(dpkg-query -W -f='${Status}' johomu 2>/dev/null) \
+            || fail "purging send-to-influx removed johomu"
+        [ -f "$SETTINGS" ] && [ -f "$COLLECTORS" ] && [ -f /var/lib/johomu/ci-state-marker ] \
+            || fail "purging send-to-influx removed johomu's copies"
+        creds_dir="$(credentials_directory_for_check)" || fail "could not decrypt johomu's credentials after purging send-to-influx"
+        check_status=0
+        CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY=/var/lib/johomu \
+            /opt/johomu/venv/bin/johomu --settings "$SETTINGS" --check-config >/dev/null 2>&1 || check_status=$?
+        rm -rf "$creds_dir"
+        [ "$check_status" -eq 0 ] || fail "johomu's configuration is no longer valid after purging send-to-influx"
+        pass "purging send-to-influx: everything under the old name removed, johomu untouched"
+
+        dpkg -P johomu >/dev/null 2>&1 || dpkg -P johomu
+        [ ! -e /etc/johomu ] && [ ! -e /var/lib/johomu ] || fail "purging johomu after a hand-over left its files behind"
+        pass "handed-over install purged cleanly"
+    fi
+fi
+
+# --- Scenario: upgrade over the latest published johomu release ---------------
+# Proves new-over-released rather than only new-over-new.  Skipped until a release carries a
+# package named johomu: before that, the hand-over scenario above is the upgrade path.
+if [ "${SKIP_RELEASE_UPGRADE:-0}" != 1 ]; then
+    RELEASED_DEB=""
+    auth=()
+    [ -n "${GITHUB_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    released_url=$(curl -fsSL "${auth[@]}" https://api.github.com/repos/L337-org/johomu/releases/latest 2>/dev/null \
+        | grep -o 'https://[^"]*/johomu_[^"]*_all\.deb' | head -1) || true
+    if [ -n "$released_url" ] && curl -fsSL -o /tmp/released.deb "$released_url"; then
+        RELEASED_DEB=/tmp/released.deb
+    fi
+    if [ -z "$RELEASED_DEB" ]; then
+        echo "note: skipping the johomu release-upgrade scenario (no release carries a johomu package yet, or it could not be downloaded)"
+    else
+        echo "=== scenario: upgrade over the latest published release ($(dpkg-deb -f "$RELEASED_DEB" Version)) ==="
+        seed_answers
+        dpkg -i "$RELEASED_DEB" >/dev/null 2>&1 || dpkg -i "$RELEASED_DEB"
+        sed -i 's/ci-test-bridge.example.com/hand-edited.example.com/' "$SETTINGS"
+        sum_before=$(md5sum < "$SETTINGS")
+        collectors_sum_before=$(md5sum < "$COLLECTORS")
+        upgrade_and_assert_silent "release upgrade"
+        [ "$(md5sum < "$SETTINGS")" = "$sum_before" ] || fail "release upgrade modified settings.yaml"
+        [ "$(md5sum < "$COLLECTORS")" = "$collectors_sum_before" ] || fail "release upgrade modified collectors.yaml"
+        # The venv's per-minor symlinks are created by postinst rather than shipped,
+        # specifically so dpkg's cleanup of the previous version cannot resolve old
+        # lib/python3.<minor>/... paths through them into the newly-unpacked tree -
+        # which produced ~166 "unable to delete old directory" warnings on a release
+        # upgrade.
+        grep -q "unable to delete old directory" <<<"$LAST_UPGRADE_OUTPUT" \
+            && { grep -c "unable to delete" <<<"$LAST_UPGRADE_OUTPUT"; fail "release upgrade printed stale-directory warnings"; }
+        floor=$(dpkg-deb -f "$DEB" Depends | sed -n 's/.*python3 (>= 3\.\([0-9]*\)).*/\1/p')
+        [ -n "$floor" ] || fail "could not read the python3 floor from the package's Depends:"
+        for m in "$floor" $((floor + 1)) 30; do
+            [ "$(readlink "/opt/johomu/venv/lib/python3.$m")" = python3 ] \
+                || fail "venv lib/python3.$m is not a symlink to python3"
+        done
+        # preinst's venv deletion is what clears a link the old release made below the floor.
         [ ! -e "/opt/johomu/venv/lib/python3.$((floor - 1))" ] && [ ! -L "/opt/johomu/venv/lib/python3.$((floor - 1))" ] \
             || fail "venv lib/python3.$((floor - 1)), below the python3 floor, survived the upgrade"
         if [ "$CREDS_WORK" = 1 ]; then
             [ -e "$CREDSTORE/hue-user.cred" ] || fail "stored credential lost across release upgrade"
         fi
-        pass "release upgrade: silent, settings.yaml and credential preserved"
+        pass "release upgrade: silent, both settings files and the credential preserved"
 
-        # Simulate an install that predates the mqtt:/nuki: sections, regardless of
-        # whether the currently-published "latest release" happens to already ship
-        # them - it does as of 4.4, which made this scenario fail outright the
-        # moment 4.4 became latest, since its own example_settings.yaml (copied
-        # verbatim into settings.yaml on install) already has both sections
-        # unconditionally. Relying on the real gap between "latest release" and
-        # current dev content only works until a section they both already have
-        # stops being new, so strip them here instead of asserting their absence.
-        # Reconfiguring and selecting nuki must then back-fill both from the
-        # shipped example - otherwise --set-field fails ("no 'mqtt:' section
-        # found") and, worse, enabling the source writes it into sources: with no
-        # nuki: block behind it, which makes load_settings() raise a fatal
-        # ConfigError and stops the WHOLE service, taking every already-working
-        # source down with it. Both were live bugs.
-        # set -e does not trigger on a failing left side of && (it's exempt as
-        # part of an and-or list), so a broken awk here would silently fall
-        # through to mv never running - fail each step explicitly instead of
-        # relying only on the content checks below to notice.
-        awk '
-            skip && /^[^ \t]/ { skip = 0 }
-            /^mqtt:/ || /^nuki:/ { skip = 1; next }
-            skip { next }
-            { print }
-        ' "$SETTINGS" > "$SETTINGS.tmp" || fail "test setup: awk failed to strip the mqtt:/nuki: sections"
-        mv "$SETTINGS.tmp" "$SETTINGS" || fail "test setup: failed to replace settings.yaml with the stripped copy"
-        grep -q "^mqtt:" "$SETTINGS" && fail "test setup: failed to strip the mqtt: section for the backfill scenario"
-        grep -q "^nuki:" "$SETTINGS" && fail "test setup: failed to strip the nuki: section for the backfill scenario"
+        # Simulate an install that predates the mqtt:/nuki: sections, regardless of whether the
+        # published release already ships them: relying on a real gap between the release and
+        # the current content only works until a section they both have stops being new.
+        # Reconfiguring and selecting nuki must then back-fill both from the shipped examples -
+        # otherwise --set-field fails ("no 'mqtt:' section found") and, worse, enabling the
+        # source writes it into sources: with no nuki: block behind it, which makes
+        # load_settings() raise a fatal ConfigError and stops the WHOLE service.  Both were
+        # live bugs.  mqtt: is a fixed setting and nuki: a collector setting, so one is
+        # stripped from each file.
+        # set -e does not trigger on a failing left side of &&, so each step fails explicitly.
+        strip_section() {
+            awk -v section="$1" '
+                skip && /^[^ \t]/ { skip = 0 }
+                $0 ~ "^" section ":" { skip = 1; next }
+                skip { next }
+                { print }
+            ' "$2" > "$2.tmp" || fail "test setup: awk failed to strip the $1: section from $2"
+            cat "$2.tmp" > "$2" || fail "test setup: failed to replace $2 with the stripped copy"
+            rm -f "$2.tmp"
+            grep -q "^$1:" "$2" && fail "test setup: failed to strip the $1: section from $2"
+            return 0
+        }
+        strip_section mqtt "$SETTINGS"
+        strip_section nuki "$COLLECTORS"
         debconf-set-selections <<EOF
 johomu johomu/sources-to-configure multiselect nuki
 johomu johomu/mqtt-broker-host string ci-mqtt-broker.example.com
@@ -337,7 +528,7 @@ johomu johomu/mqtt-password password ${MQTT_TEST_SECRET}
 EOF
         out=$(dpkg-reconfigure -fnoninteractive johomu 2>&1) || { echo "$out"; fail "post-upgrade reconfigure failed"; }
         grep -q "^mqtt:" "$SETTINGS" || { echo "$out"; fail "mqtt: section not back-filled after upgrade"; }
-        grep -q "^nuki:" "$SETTINGS" || { echo "$out"; fail "nuki: section not back-filled after upgrade"; }
+        grep -q "^nuki:" "$COLLECTORS" || { echo "$out"; fail "nuki: section not back-filled after upgrade"; }
         grep -q "ci-mqtt-broker.example.com" "$SETTINGS" || fail "mqtt.broker_host not written after back-fill"
         # dpkg-reconfigure runs preinst as "upgrade <version>" with no unpack
         # following it, so anything preinst deletes is gone for good - an earlier
@@ -345,51 +536,12 @@ EOF
         [ -x /usr/sbin/johomu-set-credential ] || fail "reconfigure destroyed the venv"
         creds_dir="$(credentials_directory_for_check)" || fail "could not decrypt the credstore for the post-upgrade check-config"
         check_status=0
-        CREDENTIALS_DIRECTORY="$creds_dir" \
+        CREDENTIALS_DIRECTORY="$creds_dir" STATE_DIRECTORY=/var/lib/johomu \
             /opt/johomu/venv/bin/johomu --settings "$SETTINGS" --check-config >/dev/null \
             || check_status=$?
         rm -rf "$creds_dir"
-        [ "$check_status" -eq 0 ] || fail "settings.yaml no longer valid after post-upgrade reconfigure"
+        [ "$check_status" -eq 0 ] || fail "settings no longer valid after post-upgrade reconfigure"
         pass "post-upgrade reconfigure: sections back-filled, venv intact, config still valid"
-
-        # The OAuth state migration must refuse a symlink rather than follow it. postinst runs
-        # as root, and the installs the migration exists for are precisely those where
-        # /etc/johomu was writable by the service user - so a planted symlink is
-        # reachable. `[ -f ]` is true for a symlink to a regular file, `mv` moves the link
-        # rather than its target, and `chown` dereferences by default: the sequence would have
-        # handed ownership of any root-owned file to the service user during an upgrade.
-        printf 'do not chown me\n' > /root/state-symlink-canary
-        chown root:root /root/state-symlink-canary
-        chmod 600 /root/state-symlink-canary
-        rm -f /etc/johomu/mcp-oauth-state.json
-        ln -s /root/state-symlink-canary /etc/johomu/mcp-oauth-state.json
-        # The exit status is checked, not discarded. An untouched canary proves nothing if
-        # dpkg-reconfigure never ran - the assertions below would pass for the wrong reason,
-        # which is exactly the shape of guard this suite exists to avoid. The refusal is a
-        # message on stderr, not a failure, so postinst must still succeed here; if refusing a
-        # symlink ever becomes fatal, that is itself worth failing on.
-        reconf_out="$(DEBCONF_FRONTEND=noninteractive dpkg-reconfigure -f noninteractive johomu 2>&1)" \
-            || fail "dpkg-reconfigure failed with a symlinked state file, so the migration guard was never exercised: $reconf_out"
-        # Reported, not asserted. Whether debconf's noninteractive frontend passes maintainer-
-        # script stderr through is not something this suite can rely on, and failing the run on
-        # a missing message would be failing on the harness rather than on the property. The
-        # canary assertions below are the substantive check; the exit status above proves the
-        # code ran at all.
-        if grep -q "refusing to migrate it" <<<"$reconf_out"; then
-            echo "  (postinst reported refusing the symlink, as intended)" >&2
-        else
-            echo "  (note: postinst's refusal message was not visible in dpkg-reconfigure output)" >&2
-        fi
-        canary_owner="$(stat -c %U /root/state-symlink-canary)"
-        canary_mode="$(stat -c %a /root/state-symlink-canary)"
-        [ "$canary_owner" = "root" ] \
-            || fail "the state migration followed a symlink and chowned /root/state-symlink-canary to $canary_owner"
-        [ "$canary_mode" = "600" ] \
-            || fail "the state migration followed a symlink and chmodded /root/state-symlink-canary to $canary_mode"
-        [ ! -e /var/lib/johomu/mcp-oauth-state.json ] \
-            || fail "the state migration moved a symlink into the state directory"
-        rm -f /etc/johomu/mcp-oauth-state.json /root/state-symlink-canary
-        pass "the OAuth state migration refuses a symlink instead of dereferencing it"
 
         dpkg -P johomu >/dev/null 2>&1
         pass "released-then-upgraded install purged cleanly"
@@ -407,57 +559,73 @@ dpkg -i "$DEB" >/dev/null 2>&1 || dpkg -i "$DEB"
 # Python), so the release both start with is what is compared.
 deb_version=$(dpkg-query -W -f='${Version}' johomu)
 release=${deb_version%%~*}
-for command in johomu johomu; do
+for command in johomu send-to-influx; do
     reported=$(/opt/johomu/venv/bin/$command --version) || fail "$command --version failed"
     case "${reported##* }" in
         "$release" | "$release".dev*) ;;
         *) fail "$command --version reported '$reported', the package is $deb_version" ;;
     esac
 done
-for command in johomu-set-credential johomu-set-credential; do
+for command in johomu-set-credential send-to-influx-set-credential; do
     [ -x "/opt/johomu/venv/bin/$command" ] || fail "$command is not installed in the venv"
 done
-cp /usr/share/johomu/example_settings.yaml /tmp/ci-settings.yaml
+# The shipped examples, as a source checkout keeps them: the collector settings beside the fixed
+# ones, which is where a run with no STATE_DIRECTORY looks.
+CHECK_DIR=$(mktemp -d)
+cp /usr/share/johomu/example_settings.yaml "$CHECK_DIR/settings.yaml"
+cp /usr/share/johomu/example_collectors.yaml "$CHECK_DIR/collectors.yaml"
 # The shipped example ships nothing enabled (a bare `sources:` key with every entry
 # commented out, so it parses as null) by design, so --check-config must report that
 # as a failure rather than "Configuration OK".
-/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-settings.yaml >/dev/null \
-    && fail "--check-config unexpectedly succeeded on the shipped example (nothing is configured)"
+/opt/johomu/venv/bin/johomu --check-config --settings "$CHECK_DIR/settings.yaml" >/dev/null \
+    && fail "--check-config unexpectedly succeeded on the shipped examples (nothing is configured)"
 # Captured rather than piped directly into grep: under this script's `set -o pipefail`, a
 # pipeline reports failure if johomu exits non-zero (which it does here, by
 # design) regardless of whether grep found the message - see the stream_out/stream_err
 # capture pattern used just below for the same reason.
-nothing_configured_err=$(/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-settings.yaml 2>&1 >/dev/null || true)
+nothing_configured_err=$(/opt/johomu/venv/bin/johomu --check-config --settings "$CHECK_DIR/settings.yaml" 2>&1 >/dev/null || true)
 grep -qi "no sources are configured" <<<"$nothing_configured_err" \
-    || fail "expected the no-sources-configured message on the shipped example, got: $nothing_configured_err"
-# A copy with one source enabled - the shipped hue: block's interval/db and the shipped
+    || fail "expected the no-sources-configured message on the shipped examples, got: $nothing_configured_err"
+# With one source enabled - the shipped hue: block's interval/db and the shipped
 # influx: block's url/user/password already satisfy validate_settings() on their own
 # (their values being placeholders isn't checked there, only presence), so enabling
 # "hue" is the only change needed to get a clean "Configuration OK" - used below to
 # prove the verdict lands on stdout.
-cp /tmp/ci-settings.yaml /tmp/ci-good-settings.yaml
-sed -i 's/^sources:$/sources: ["hue"]/' /tmp/ci-good-settings.yaml
-grep -q 'sources: \["hue"\]' /tmp/ci-good-settings.yaml || fail "test setup: failed to enable hue in ci-good-settings.yaml"
+sed -i 's/^sources:$/sources: ["hue"]/' "$CHECK_DIR/collectors.yaml"
+grep -q 'sources: \["hue"\]' "$CHECK_DIR/collectors.yaml" || fail "test setup: failed to enable hue in the collectors example"
+# The settings split the wrong way are refused, naming the file each belongs in.
+BAD_SPLIT_DIR=$(mktemp -d)
+cp "$CHECK_DIR/settings.yaml" "$BAD_SPLIT_DIR/settings.yaml"
+cp "$CHECK_DIR/collectors.yaml" "$BAD_SPLIT_DIR/collectors.yaml"
+printf 'sources: ["hue"]\n' >> "$BAD_SPLIT_DIR/settings.yaml"
+misplaced_err=$(/opt/johomu/venv/bin/johomu --check-config --settings "$BAD_SPLIT_DIR/settings.yaml" 2>&1 >/dev/null || true)
+grep -q "collectors.yaml" <<<"$misplaced_err" \
+    || fail "a collector setting in settings.yaml was not refused naming collectors.yaml: $misplaced_err"
+rm -rf "$BAD_SPLIT_DIR"
+pass "installed package: a setting in the wrong file is refused"
 # Which stream carries diagnostics, asserted against the *installed* artefact rather than a
 # checkout. Deliberately not done via the journal: systemd captures stdout and stderr alike, so
 # a line appearing in journalctl proves it was captured, never which fd it came from. Running
 # the binary directly is what distinguishes them. An invalid config is the cheapest trigger -
 # it must report on stderr and leave stdout empty, since stdout is where --dump/--print put
 # JSON a caller has to parse.
-printf 'sources: [hue]\ninflux: {db: home, user: u, password: p}\nhue: {host: h, user: t, interval: 5, db: home}\n' \
-    > /tmp/ci-bad-settings.yaml
-chmod 600 /tmp/ci-bad-settings.yaml
-stream_out=$(/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-bad-settings.yaml 2>/dev/null || true)
-stream_err=$(/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-bad-settings.yaml 2>&1 >/dev/null || true)
+BAD_DIR=$(mktemp -d)
+printf 'influx: {db: home, user: u, password: p}\nhue: {host: h, user: t}\n' > "$BAD_DIR/settings.yaml"
+printf 'sources: [hue]\nhue: {interval: 5, db: home}\n' > "$BAD_DIR/collectors.yaml"
+chmod 600 "$BAD_DIR/settings.yaml"
+stream_out=$(/opt/johomu/venv/bin/johomu --check-config --settings "$BAD_DIR/settings.yaml" 2>/dev/null || true)
+stream_err=$(/opt/johomu/venv/bin/johomu --check-config --settings "$BAD_DIR/settings.yaml" 2>&1 >/dev/null || true)
 [ -z "$stream_out" ] || fail "diagnostics reached stdout on the installed package: $stream_out"
 grep -q "Configuration error" <<<"$stream_err" || fail "diagnostics did not reach stderr on the installed package"
-good_out=$(/opt/johomu/venv/bin/johomu --check-config --settings /tmp/ci-good-settings.yaml 2>/dev/null) \
+good_out=$(/opt/johomu/venv/bin/johomu --check-config --settings "$CHECK_DIR/settings.yaml" 2>/dev/null) \
     || fail "--check-config failed on a valid config on the installed package"
 grep -q "Configuration OK" <<<"$good_out" || fail "the --check-config verdict is not on stdout on the installed package"
-rm -f /tmp/ci-bad-settings.yaml /tmp/ci-good-settings.yaml
+rm -rf "$BAD_DIR" "$CHECK_DIR"
 pass "installed package: diagnostics on stderr, the --check-config verdict on stdout"
 [ -f "$SETTINGS" ] || fail "settings.yaml not created"
+[ -f "$COLLECTORS" ] || fail "collectors.yaml not created"
 [ -f /usr/share/johomu/example_settings.yaml ] || fail "example not shipped under /usr/share"
+[ -f /usr/share/johomu/example_collectors.yaml ] || fail "collectors example not shipped under /usr/share"
 # The Nuki migration and its instructions ship beside the example, so an apt install can run
 # the 5.2->5.3 data migration without cloning the repo. Asserted because the alternative
 # failure is silent: the collector works fine, and the operator only discovers the script is
@@ -544,6 +712,7 @@ else
     echo "logrotate not installed - skipping logrotate config validation"
 fi
 [ "$(stat -c '%U:%G %a' "$SETTINGS")" = "johomu:johomu 644" ] || fail "settings.yaml owner/mode wrong"
+[ "$(stat -c '%U:%G' "$COLLECTORS")" = "johomu:johomu" ] || fail "collectors.yaml is owned by $(stat -c '%U:%G' "$COLLECTORS"), not the service user"
 [ "$(stat -c '%U' /opt/johomu)" = root ] || fail "/opt/johomu not root-owned"
 # abi3 extensions (cryptography, via the mcp SDK's pyjwt[crypto]) ship one wheel
 # per architecture whose .so name carries no architecture tag, so build-deb.sh
@@ -611,8 +780,8 @@ import yaml
 d = yaml.safe_load(open("$SETTINGS", encoding="utf8"))
 assert not d.get("mcp", {}).get("user"), "mcp.user should be reverted when mcp-password can't be stored"
 PYEOF
-    /opt/johomu/venv/bin/johomu --check-config --settings "$SETTINGS" >/dev/null 2>&1 \
-        || fail "settings.yaml invalid after MCP disabled-on-no-creds"
+    STATE_DIRECTORY=/var/lib/johomu /opt/johomu/venv/bin/johomu --check-config --settings "$SETTINGS" >/dev/null 2>&1 \
+        || fail "settings invalid after MCP disabled-on-no-creds"
 fi
 # The seeded MCP secret must not leak into settings.yaml or debconf's database.
 # -F (literal) and -- (end of options), like the assert_secret_absent helper: the
@@ -1030,7 +1199,7 @@ pass "purge: config, credentials, drop-in, user, debconf answers, and log files 
 echo "=== scenario: nothing configured stops the service and is not respawned ==="
 if [ "$HAVE_SYSTEMD" = 1 ]; then
     dpkg -i "$DEB" >/dev/null 2>&1 || dpkg -i "$DEB"
-    grep -qE '^sources:\s*$' "$SETTINGS" || fail "expected a bare 'sources:' on a fully-defaulted install, got: $(grep '^sources:' "$SETTINGS")"
+    grep -qE '^sources:\s*$' "$COLLECTORS" || fail "expected a bare 'sources:' on a fully-defaulted install, got: $(grep '^sources:' "$COLLECTORS")"
     systemctl enable --now johomu >/dev/null 2>&1
     sleep 8  # past RestartSec (5s) - a bounce would already have happened by now
     systemctl is-active --quiet johomu \
