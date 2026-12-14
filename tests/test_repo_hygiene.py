@@ -541,11 +541,11 @@ def test_every_command_the_installed_system_runs_is_declared():
 def test_releases_are_numbered_major_minor_patch_and_tagged_with_a_v():
     """The version is MAJOR.MINOR.PATCH and a release is tagged with a v before it.
 
-    As v8.0.0 for 8.0.0, the shared release preflight's default form; this repository used a
-    bare two-part version, such as 7.2, up to 7.2. The two halves live apart -
-    the version in pyproject.toml, the prefix in the release workflow's preflight - and the
-    preflight refuses a published release whose tag is not the prefix followed by the version,
-    so a two-part version or a dropped prefix would first be found when a release failed.
+    As v8.0.0 for 8.0.0; this repository used a bare two-part version, such as 7.2, up to 7.2.
+    The two halves live apart - the version in pyproject.toml, the prefix in the release
+    workflow's preflight - and the preflight refuses a published release whose tag is not the
+    prefix followed by the version, so a two-part version or a dropped prefix would first be
+    found when a release failed.
     """
     declared = _pyproject().get("project", {}).get("version")
     assert isinstance(declared, str), "could not find a string `version` in pyproject.toml"
@@ -2589,8 +2589,10 @@ def test_every_product_module_is_findable_from_the_contributor_docs():
         """
         if module in text:
             return True
-        stem = module.removesuffix(".py")
-        return any(f"{prefix}_*.py" in text or f"{prefix}*.py" in text for prefix in (stem.split("_")[0],))
+        prefix = module.removesuffix(".py").split("_")[0]
+        # A name starting with "_", such as __main__.py, has no prefix, and "*.py" would match
+        # any wildcard row in the document, so such a module must be named outright.
+        return bool(prefix) and (f"{prefix}_*.py" in text or f"{prefix}*.py" in text)
 
     modules = sorted(path.name for path in (REPO_ROOT / "johomu").glob("*.py") if path.name != "__init__.py")
     missing = {

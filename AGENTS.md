@@ -29,7 +29,7 @@ background.
 | any collector under `johomu/` (not the MCP modules) | [architecture/collectors.md](architecture/collectors.md) |
 | writing to InfluxDB: `johomu/writer.py`, or `DataHandler.send_data()` | [architecture/collectors.md](architecture/collectors.md), "Writing to InfluxDB" |
 | reading from InfluxDB, or any query construction | `johomu/influx.py`'s read half, and [architecture/collectors.md](architecture/collectors.md) |
-| `johomu/cli.py`, `johomu/general.py`, `johomu/process.py`, `johomu/controls.py`, `johomu/rules.py`, `johomu/logs.py` | [architecture/runtime.md](architecture/runtime.md) |
+| `johomu/cli.py`, `johomu/__main__.py`, `johomu/general.py`, `johomu/process.py`, `johomu/controls.py`, `johomu/rules.py`, `johomu/logs.py` | [architecture/runtime.md](architecture/runtime.md) |
 | the control loop: `johomu/supervision.py`, `control_process.py`, `controller.py`, `gating.py`, `schedule.py`, `staging.py`, `transitions.py`, `inputs.py`, `control_record.py`, `plant_model.py`, `planner.py`, `lookahead.py`, `lookup.py` | [CONTROLS.md](CONTROLS.md) for the document format, [architecture/runtime.md](architecture/runtime.md) for how it runs |
 | running an external command from anywhere | `johomu.process.run_command`, and [architecture/runtime.md](architecture/runtime.md) |
 | `packaging/`, `johomu/credentials.py`, `johomu/credential_cli.py`, or adding a settings section | [architecture/packaging.md](architecture/packaging.md) |

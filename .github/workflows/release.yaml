@@ -38,9 +38,8 @@ jobs:
         run: echo "version=$(grep -m1 '^version = ' pyproject.toml | sed -E 's/version = "(.*)"/\1/')" >>"$GITHUB_OUTPUT"
 
       # First, so nothing is tested or built for a release that should not have been published.
-      # Tags carry a v before the declared version, v8.0.0 for 8.0.0: the shared action's
-      # default, which its README gives as the form new repositories use.  Passed explicitly
-      # so this file alone says what a tag looks like.  Releases up to 7.2 tagged the bare
+      # Tags carry a v before the declared version, v8.0.0 for 8.0.0.  Passed explicitly so
+      # this file alone says what a tag looks like.  Releases up to 7.2 tagged the bare
       # version; this prefix applies from 8.0.0 on.
       - name: The release is this repository's, and its tag names the declared version
         uses: L337-org/github-workflows/actions/release-preflight@v2
