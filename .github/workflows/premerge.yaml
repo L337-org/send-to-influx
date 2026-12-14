@@ -413,20 +413,31 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: sudo -E bash packaging/deb/test-packaging.sh send-to-influx_*_all.deb
 
-  bookworm-verify:
-    # Same packaging scenario suite as arm64-verify, but inside a debian:12
-    # container - systemd 252, the oldest systemd-creds this package supports
-    # in practice (Raspberry Pi OS / Debian bookworm). The arm64 runner ships
-    # systemd 255+, which silently masks older-systemd behaviour differences:
-    # a real 4.1 regression (systemd-creds decrypt refusing un-named
-    # credentials, because only >= 254 strips the ".cred" suffix when deriving
-    # a name from the filename) passed CI and was only caught in the field on
-    # a bookworm Pi. No systemd is *running* in the container, so the
-    # restart-on-upgrade scenario self-skips - arm64-verify covers that; this
-    # job exists for the systemd-creds *tooling* version coverage.
+  debian-verify:
+    # Same packaging scenario suite as arm64-verify, but inside Debian
+    # containers. Debian 12 carries systemd 252, the oldest systemd-creds this
+    # package supports in practice (Raspberry Pi OS / Debian bookworm). The
+    # arm64 runner ships systemd 255+, which silently masks older-systemd
+    # behaviour differences: a real 4.1 regression (systemd-creds decrypt
+    # refusing un-named credentials, because only >= 254 strips the ".cred"
+    # suffix when deriving a name from the filename) passed CI and was only
+    # caught in the field on a bookworm Pi.  Debian 13 carries debconf 1.5.91,
+    # whose teletype frontend refuses a stdin that is not a terminal (1.5.82,
+    # in Debian 12, does not).  No systemd is *running* in a container, so
+    # the restart-on-upgrade scenario self-skips - arm64-verify covers that.
+    # A job's name: is the check name branch rulesets require, so renaming a
+    # label means updating the main ruleset in the same change.
     needs: deb-build
     runs-on: [ubuntu-latest]
-    name: Verify .deb on Debian 12 (systemd 252)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            label: Debian 12 (systemd 252)
+          - image: debian:13
+            label: Debian 13
+    name: Verify .deb on ${{ matrix.label }}
     timeout-minutes: 15
     steps:
       - name: Check out source repository
@@ -445,15 +456,16 @@ jobs:
           echo "::add-mask::$secret"
           echo "HUE_TEST_SECRET=$secret" >> "$GITHUB_ENV"
 
-      - name: Run the packaging scenario tests in a debian:12 container
+      - name: Run the packaging scenario tests in a ${{ matrix.image }} container
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          IMAGE: ${{ matrix.image }}
         run: |
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/src:ro" \
             -e HUE_TEST_SECRET \
             -e GITHUB_TOKEN \
-            debian:12 bash -ec '
+            "$IMAGE" bash -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -q >/dev/null
               apt-get install -yq python3 systemd adduser curl rsyslog logrotate >/dev/null
