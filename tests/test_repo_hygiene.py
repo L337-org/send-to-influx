@@ -347,6 +347,18 @@ def test_the_supported_python_floor_is_declared_consistently():
     )
 
 
+def test_the_dev_build_stamps_its_version_with_the_release_workflows_script():
+    """scripts/dev-build-deb.sh stamps through stamp-prerelease-version.py, not a copy of it.
+
+    The two once each carried their own rewrite of pyproject.toml and uv.lock; one place means
+    a change to the lock's layout is handled, and tested, once.
+    """
+    script = (REPO_ROOT / "scripts/dev-build-deb.sh").read_text(encoding="utf-8")
+    calls = re.findall(r"python3 \S*scripts/stamp-prerelease-version\.py\"? ", script)
+    assert len(calls) == 2, f"expected the native and container builds each to call the stamp script, found {calls}"
+    assert "re.subn" not in script, "dev-build-deb.sh rewrites the version itself again"
+
+
 # Tools the maintainer scripts run that are not Essential, and the package that provides each.
 # Only the tools listed here are checked: a script that starts running another one needs it
 # adding here as well as to the control file.  postrm is left out: on purge its dependencies may
