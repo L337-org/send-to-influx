@@ -227,6 +227,33 @@ def _workflow_jobs():
             yield relative, name, job
 
 
+def committed_text(relative):
+    """A file's text as the commit checked out holds it, not as the working copy does.
+
+    A pre-release's release run stamps its version into ``pyproject.toml`` and ``uv.lock``
+    before the suite runs, on purpose, so a test about the declared version reads the commit.
+    Outside a git checkout, a source tarball say, nothing has stamped it, and the working copy
+    is read instead.
+
+    Args:
+        relative (str): The file's path from the repository root.
+
+    Returns:
+        str: The file's text.
+    """
+    try:
+        shown = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "show", f"HEAD:{relative}"],
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return (REPO_ROOT / relative).read_text(encoding="utf-8")
+    return shown.stdout
+
+
 def _pyproject():
     """The parsed ``pyproject.toml``.
 
@@ -573,7 +600,8 @@ def test_releases_are_numbered_major_minor_patch_and_tagged_with_a_v():
     prefix followed by the version, so a two-part version or a dropped prefix would first be
     found when a release failed.
     """
-    declared = _pyproject().get("project", {}).get("version")
+    # From the commit: a pre-release's release run has stamped 8.0.0rc1 into the working copy.
+    declared = tomllib.loads(committed_text("pyproject.toml")).get("project", {}).get("version")
     assert isinstance(declared, str), "could not find a string `version` in pyproject.toml"
     assert re.fullmatch(r"\d+\.\d+\.\d+", declared), (
         f"pyproject.toml declares version {declared!r}; declare MAJOR.MINOR.PATCH, such as 8.0.0"
@@ -594,6 +622,35 @@ def test_releases_are_numbered_major_minor_patch_and_tagged_with_a_v():
     # this test should depend only on what this one says.
     prefix = preflights[0].get("with", {}).get("tag-prefix")
     assert prefix == "v", f"release.yaml's preflight passes tag-prefix {prefix!r}; releases are tagged v{declared}"
+
+
+def test_the_release_builds_a_pre_release_with_its_own_versions():
+    """A pre-release must be tested and packaged with the version its tag names.
+
+    pyproject.toml keeps the final version, and the build reads the package version from the
+    installed metadata, so without the stamp a pre-release would ship as the final version, and
+    without the override as 8.0.0rc1, which Debian orders after 8.0.0.  Neither shows until a
+    pre-release is published.
+    """
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8"))
+    (steps,) = [job["steps"] for job in workflow["jobs"].values() if "steps" in job]
+    names = [step.get("name", step.get("uses", "")) for step in steps]
+
+    preflight_action = "L337-org/github-workflows/actions/release-preflight@"
+    (preflight,) = [s for s in steps if str(s.get("uses", "")).startswith(preflight_action)]
+    assert preflight.get("id") == "preflight"
+
+    (stamp,) = [s for s in steps if "stamp-prerelease-version.py" in s.get("run", "")]
+    assert stamp.get("if") == "steps.preflight.outputs.stage != ''"
+    assert stamp.get("env") == {"PEP440_VERSION": "${{ steps.preflight.outputs.pep440-version }}"}
+    assert stamp["run"].endswith('"$PEP440_VERSION" .')
+    first_use_of_the_version = min(
+        names.index(name) for name in names if name in ("Install dependencies", "Run pytest", "Build .deb package")
+    )
+    assert names.index(preflight.get("name")) < names.index(stamp["name"]) < first_use_of_the_version
+
+    (build,) = [s for s in steps if "build-deb.sh" in s.get("run", "")]
+    assert build.get("env") == {"DEB_VERSION_OVERRIDE": "${{ steps.preflight.outputs.debian-version }}"}
 
 
 def test_the_docstring_exemption_matches_the_decorators_in_use():

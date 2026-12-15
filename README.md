@@ -641,6 +641,20 @@ The repo only keeps the last few releases' `.deb` files (older versions remain a
 [L337-org/apt](https://github.com/L337-org/apt), which aggregates `.deb` release assets from
 L337-org projects' GitHub Releases (new releases appear there within the hour).
 
+### Testing pre-releases
+
+Release candidates, and alpha and beta builds, are published to a separate testing repository,
+never to the one above.  To take them as well, add it beside the one above:
+
+    echo "deb [signed-by=/usr/share/keyrings/send-to-influx.gpg] https://apt.l337.org/testing/ ./" | sudo tee /etc/apt/sources.list.d/send-to-influx-testing.list
+    sudo apt update
+    sudo apt upgrade
+
+apt installs whichever version is newest across both: a pre-release while there is one, such as
+`8.0.0~rc1`, and the final release, `8.0.0`, once it is published, since a pre-release sorts below
+its final release.  Removing the line stops further pre-releases, but does not take back one
+already installed: it stays until a newer version replaces it.
+
 ### Building it yourself
 
     packaging/deb/build-deb.sh
