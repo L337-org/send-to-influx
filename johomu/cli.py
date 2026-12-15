@@ -9,6 +9,7 @@ import time
 import json
 import atexit
 import math
+import queue
 import signal
 import logging
 import argparse
@@ -22,7 +23,9 @@ from johomu.general import (
     COLLECT_AT_KEY,
     STANDING_REPEAT_SECONDS,
     RepeatingProblem,
+    close_session,
     enabled_sources,
+    known_sources,
     listed_sources,
     next_collection_time,
     render_values,
@@ -60,7 +63,7 @@ BACKOFF_MAX_SECONDS = 300
 # If a source's worker thread hasn't logged a successful cycle *or* a retried
 # failure (both already visible) in this long, it isn't merely slow - it's stuck.
 # A hung thread never reaches either branch, so this is the only signal a silent
-# stall produces; see run_multi_source()'s supervisor loop. The actual threshold
+# stall produces; see WorkerPool.supervise(). The actual threshold
 # used is the larger of this and STALL_INTERVAL_MULTIPLIER times the source's own
 # configured interval (see _stall_threshold_seconds) - a source legitimately
 # sleeps for its full interval between cycles, so a flat threshold shorter than
@@ -69,11 +72,10 @@ BACKOFF_MAX_SECONDS = 300
 STALL_WARNING_SECONDS = 900
 STALL_INTERVAL_MULTIPLIER = 3
 
-# Set by the signal handler to ask a streaming source's blocking loop to stop and
-# disconnect (see stream_source_data). Timer-driven sources don't consult it - they exit
-# via the SystemExit the handler raises - but a streaming source is blocked inside its
-# network loop, so it needs an explicit stop signal. How cleanly it then disconnects
-# differs between single- and multi-source mode; see signal_handler for the detail.
+# Set by the signal handler to ask the control supervisor, and a streaming source run on the
+# main thread by run_one_worker, to stop. A worker in the pool stops on its own WorkerControl
+# instead, which the pool sets for every worker as the SystemExit the handler raises unwinds
+# through WorkerPool.run; see signal_handler.
 SHUTDOWN = threading.Event()
 
 # The fixed part of how long to wait for the supervisor to stop: one poll interval to notice
@@ -81,6 +83,12 @@ SHUTDOWN = threading.Event()
 # because stop_all terminates and waits for each child in turn - this used to be the whole
 # bound, so an installation with two slow devices gave up part way through its own teardown.
 SUPERVISOR_JOIN_MARGIN_SECONDS = DEFAULT_POLL_SECONDS + 2.0
+
+# How long the pool waits, all told, for its workers to stop when the process does: long enough
+# for a streaming source to leave its network loop, which checks for a stop every
+# johomu.mqtt.LOOP_INTERVAL, and disconnect from the broker, rather than leaving the broker to
+# reap the session.
+WORKER_STOP_SECONDS = 5.0
 
 
 def print_source_data(source, data):
@@ -257,7 +265,7 @@ def stream_source_data(source, args, data_handler, should_stop, on_activity=None
         data_handler (johomu.mqtt.MqttDataHandler): the source's streaming DataHandler instance
         should_stop (threading.Event): set to end the stream and return
         on_activity (collections.abc.Callable or None): optional no-arg callback stamped on each write/tick, so the
-            multi-source stall watchdog sees a live stream making progress
+            pool's stall watchdog sees a live stream making progress
     """
     sink = _StreamSink(source, args, data_handler, on_activity)
     data_handler.stream_mqtt_messages(
@@ -521,6 +529,32 @@ def _next_update(data_handler, next_update, started, interval):
     return following
 
 
+def _rescheduled(data_handler, scheduled_at, started_at):
+    """Return when a rebuilt worker collects next, from its last collection and its new settings.
+
+    The new interval counted from the last collection, as though it had been in force all
+    along, but **never earlier than now**: a schedule left in the past would be caught up one
+    collection after another with no wait between them, a burst of exactly the off-schedule
+    collections a reload exists to avoid.  So a slot already passed is taken now, once, and a
+    time of day is the first one from now.
+
+    Args:
+        data_handler (DataHandler): the rebuilt handler, whose settings name the interval and
+            time of day
+        scheduled_at (float): when the last successful collection was scheduled
+        started_at (float): when it actually started
+
+    Returns:
+        float: the epoch time of the next collection
+    """
+    interval = data_handler.source_settings["interval"]
+    now = time.time()
+    at = _collect_at(data_handler)
+    if at is None:
+        return max(scheduled_at + interval, now)
+    return next_collection_time(max(started_at + interval, now), at)
+
+
 def _first_collection(label, data_handler, earliest):
     """Return when a source with a time of day collects first, and say so in the log.
 
@@ -574,8 +608,88 @@ def _should_stream(data_handler):
     return streams(data_handler)
 
 
-def create_source_worker(unit, source_start_delay, args, stopped_sources, last_activity=None):
+class WorkerControl:
+    """How a :class:`WorkerPool` tells one worker to pick up changed settings, or to stop.
+
+    One per worker, and shared with it.  The worker waits on :attr:`wake` rather than sleeping,
+    so either request reaches it during a wait of hours rather than at the end of one; a
+    collection already under way finishes first, on the settings it started with.
+    """
+
+    def __init__(self):
+        """Create a control with nothing requested."""
+        self._lock = threading.Lock()
+        self.wake = threading.Event()
+        self._rebuild = False
+        self._retired = False
+
+    def rebuild(self) -> None:
+        """Ask the worker to build its handler again from the settings as they now are."""
+        with self._lock:
+            self._rebuild = True
+            self.wake.set()
+
+    def retire(self) -> None:
+        """Ask the worker to stop for good."""
+        with self._lock:
+            self._retired = True
+            self.wake.set()
+
+    @property
+    def retired(self):
+        """bool: whether the worker has been asked to stop."""
+        return self._retired
+
+    def mark_stopped(self, stopped, unit) -> None:
+        """Add the worker's unit to the pool's stopped set, unless the worker has been retired.
+
+        Under the lock :meth:`retire` takes, so the pool's retire-then-discard cannot fall
+        between the check and the add and leave a stale mark for a later worker of that unit.
+
+        Args:
+            stopped (set): the pool's stopped units
+            unit (tuple): the worker's unit
+        """
+        with self._lock:
+            if not self._retired:
+                stopped.add(unit)
+
+    def take_rebuild(self):
+        """Return whether a rebuild was asked for, and clear the request.
+
+        Clears :attr:`wake` too, so the worker's next wait waits, unless it has been retired,
+        which nothing clears.
+
+        Returns:
+            bool: True where the worker should build its handler again
+        """
+        with self._lock:
+            if self._retired:
+                return False
+            requested = self._rebuild
+            self._rebuild = False
+            self.wake.clear()
+            return requested
+
+
+def _pause(control, seconds) -> None:
+    """Wait until a worker's next collection, or until its pool asks something of it.
+
+    Args:
+        control (WorkerControl): the worker's control
+        seconds (float): how long to wait at most
+    """
+    if seconds > 0:
+        control.wake.wait(seconds)
+
+
+def create_source_worker(unit, source_start_delay, args, stopped_sources, last_activity=None, control=None):
     """Create a worker function for continuous collection of one work unit, with retries.
+
+    **A rebuilt worker keeps its schedule.**  Its next collection is worked out from the last
+    one it made, with the new settings' interval and time of day, as though those had been in
+    force all along: a change is not a reason to collect off schedule, nor to lose the wait
+    already served.  One that has not collected yet keeps the start it was given.
 
     Args:
         unit (tuple): the ``(source, instance)`` work unit this worker serves - the same shape as
@@ -593,74 +707,181 @@ def create_source_worker(unit, source_start_delay, args, stopped_sources, last_a
             from one that's stopped making any progress at all - a thread stuck mid-instruction never reaches either
             branch, so this is the only signal a silent stall produces. None (the default) skips this bookkeeping - used
             by callers that don't need stall detection (e.g. tests exercising retry logic in isolation).
+        control (WorkerControl or None): how the pool asks this worker to rebuild or stop; None
+            gives it one of its own that nothing else holds
 
     Returns:
         callable: the worker function, ready to run on its own thread
     """
-    source, instance = unit
-    label = worker_label(source, instance)
+    return _SourceWorker(unit, source_start_delay, args, stopped_sources, last_activity, control)
 
-    def source_worker():
-        failure_count = 0
-        next_update = time.time() + source_start_delay
-        data_handler = None
-        if last_activity is not None:
+
+class _SourceWorker:
+    """One work unit's collection loop; see :func:`create_source_worker`.
+
+    Called to run, and every call starts from the beginning: the pool calls it again on a new
+    thread when the last one died, and whatever state that one held is not to be trusted.
+    """
+
+    def __init__(self, unit, source_start_delay, args, stopped_sources, last_activity, control):
+        """Hold what the loop needs; see :func:`create_source_worker` for each.
+
+        Args:
+            unit (tuple): the work unit
+            source_start_delay (int or float): seconds before the first cycle
+            args (argparse.Namespace): the parsed command line
+            stopped_sources (set): where to record giving up on a configuration problem
+            last_activity (dict or None): the watchdog's stamps, or None
+            control (WorkerControl or None): the pool's handle on this worker, or None
+        """
+        self.unit = unit
+        self.source, self.instance = unit
+        self.label = worker_label(*unit)
+        self.start_delay = source_start_delay
+        self.args = args
+        self.stopped_sources = stopped_sources
+        self.last_activity = last_activity
+        self.control = control if control is not None else WorkerControl()
+        self.handler = None
+        self.next_update = self.earliest = 0.0
+        self.failure_count = 0
+        # When the last successful collection was scheduled and when it started, which is what a
+        # rebuild schedules the next one from.
+        self.last_collection = None
+        self.scheduled = self.rebuilt = False
+
+    def __call__(self) -> None:
+        """Collect until retired, or until a configuration problem means it never can."""
+        self.handler = None
+        self.failure_count = 0
+        self.last_collection = None
+        self.scheduled = self.rebuilt = False
+        self.next_update = self.earliest = time.time() + self.start_delay
+        if self.last_activity is not None:
             # Stamp with the scheduled first-run time, not now: a large
             # stagger_seconds (or many workers) can make source_start_delay
             # itself exceed the stall threshold, which would otherwise flag a
             # worker as stalled while it's still in its intentional initial
             # delay, before it's ever had a chance to run.
-            last_activity[unit] = next_update
-        scheduled = False
-        while True:
+            self.last_activity[self.unit] = self.next_update
+        while not self.control.retired:
             try:
-                if data_handler is None:
-                    data_handler = johomu.get_class(source, args.settings, instance=instance)
-                    if not scheduled and _collect_at(data_handler) is not None:
-                        # The first collection waits for the time of day, not only the stagger:
-                        # a restart is not a reason to collect off schedule. Once only, because a
-                        # retry after a failure keeps its backoff rather than losing a whole slot.
-                        next_update = _first_collection(label, data_handler, next_update)
-                        _stamp_activity(last_activity, unit, until=next_update)
-                    scheduled = True
-                sleep_time = max(0, next_update - time.time())
-                time.sleep(sleep_time)
-                if _should_stream(data_handler):
-                    # Blocks until shutdown, streaming points as they arrive and running
-                    # the interval snapshot/heartbeat itself. It returns only on a clean
-                    # stop; a broker failure at startup raises and is handled by the
-                    # backoff branch below exactly like a failed poll.
-                    stream_source_data(
-                        source, args, data_handler, SHUTDOWN, on_activity=lambda: _stamp_activity(last_activity, unit)
-                    )
-                    return
-                started = time.time()
-                interval = collect_source_data(source, args, data_handler)
-                next_update = _next_update(data_handler, next_update, started, interval)
-                failure_count = 0
-                maybe_send_heartbeat(args, data_handler, source, ok=True, consecutive_failures=0)
-                _stamp_activity(last_activity, unit, until=None if _collect_at(data_handler) is None else next_update)
+                if self.handler is None:
+                    self._build()
+                _pause(self.control, max(0, self.next_update - time.time()))
+                if self.control.retired:
+                    break
+                if self.control.take_rebuild():
+                    self._drop_for_rebuild()
+                elif _should_stream(self.handler):
+                    if not self._stream():
+                        return
+                else:
+                    self._collect()
             except ConfigError as exc:
-                logging.critical("'%s' has a configuration problem and will not be retried: %r", label, exc)
-                maybe_send_heartbeat(args, data_handler, source, ok=False, consecutive_failures=failure_count + 1)
-                stopped_sources.add(unit)
+                self._give_up(exc)
                 return
             except Exception as exc:  # pylint: disable=broad-exception-caught
-                failure_count += 1
-                restart_delay = get_backoff_delay(failure_count)
-                logging.warning(
-                    "'%s' failed: %r. Restarting in %s seconds (attempt %s).",
-                    label,
-                    exc,
-                    restart_delay,
-                    failure_count,
-                )
-                maybe_send_heartbeat(args, data_handler, source, ok=False, consecutive_failures=failure_count)
-                data_handler = None
-                next_update = time.time() + restart_delay
-                _stamp_activity(last_activity, unit)
+                self._back_off(exc)
 
-    return source_worker
+    def _give_up(self, exc) -> None:
+        """Report a configuration problem, which no retry fixes, and mark the unit stopped.
+
+        Args:
+            exc (ConfigError): what is wrong
+        """
+        logging.critical("'%s' has a configuration problem and will not be retried: %r", self.label, exc)
+        maybe_send_heartbeat(
+            self.args, self.handler, self.source, ok=False, consecutive_failures=self.failure_count + 1
+        )
+        # Not where it has been retired: its unit belongs to the pool no longer, or to a new
+        # worker, whose state this must not decide.
+        self.control.mark_stopped(self.stopped_sources, self.unit)
+
+    def _build(self) -> None:
+        """Build the handler from the settings as they now are, and schedule from them."""
+        self.handler = johomu.get_class(self.source, self.args.settings, instance=self.instance)
+        if self.rebuilt and self.last_collection is not None:
+            self.next_update = _rescheduled(self.handler, *self.last_collection)
+            _stamp_activity(self.last_activity, self.unit, until=self.next_update)
+        elif not self.scheduled and _collect_at(self.handler) is not None:
+            # The first collection waits for the time of day, not only the stagger:
+            # a restart is not a reason to collect off schedule. Once only, because a
+            # retry after a failure keeps its backoff rather than losing a whole slot.
+            self.next_update = _first_collection(self.label, self.handler, self.next_update)
+            _stamp_activity(self.last_activity, self.unit, until=self.next_update)
+        self.scheduled = True
+        self.rebuilt = False
+
+    def _drop_for_rebuild(self) -> None:
+        """Let the handler go, so the next pass builds one from the changed settings."""
+        self._release_handler()
+        self.rebuilt = True
+        if self.last_collection is None:
+            # Not collected yet: back to the start it was given, and its first collection
+            # worked out again, in case the change gave it a time of day or took one away.
+            self.next_update = self.earliest
+            self.scheduled = False
+
+    def _stream(self):
+        """Stream until the pool asks something of this worker or the process stops.
+
+        Streams points as they arrive and runs the interval snapshot/heartbeat itself. A
+        broker failure at startup raises and is handled by the backoff branch exactly like a
+        failed poll.
+
+        Returns:
+            bool: True where the worker should carry on, with a handler built afresh
+        """
+        stream_source_data(
+            self.source,
+            self.args,
+            self.handler,
+            self.control.wake,
+            on_activity=lambda: _stamp_activity(self.last_activity, self.unit),
+        )
+        if self.control.retired or not self.control.take_rebuild():
+            return False
+        self._release_handler()
+        return True
+
+    def _release_handler(self) -> None:
+        """Close the handler's session and drop it."""
+        if self.handler is not None:
+            close_session(self.handler.session)
+        self.handler = None
+
+    def _collect(self) -> None:
+        """Collect once, and schedule the next."""
+        started = time.time()
+        interval = collect_source_data(self.source, self.args, self.handler)
+        self.last_collection = (self.next_update, started)
+        self.next_update = _next_update(self.handler, self.next_update, started, interval)
+        self.failure_count = 0
+        maybe_send_heartbeat(self.args, self.handler, self.source, ok=True, consecutive_failures=0)
+        _stamp_activity(
+            self.last_activity, self.unit, until=None if _collect_at(self.handler) is None else self.next_update
+        )
+
+    def _back_off(self, exc) -> None:
+        """Report a failed cycle and wait longer before the next, building the handler afresh.
+
+        Args:
+            exc (Exception): what went wrong
+        """
+        self.failure_count += 1
+        restart_delay = get_backoff_delay(self.failure_count)
+        logging.warning(
+            "'%s' failed: %r. Restarting in %s seconds (attempt %s).",
+            self.label,
+            exc,
+            restart_delay,
+            self.failure_count,
+        )
+        maybe_send_heartbeat(self.args, self.handler, self.source, ok=False, consecutive_failures=self.failure_count)
+        self.handler = None
+        self.next_update = time.time() + restart_delay
+        _stamp_activity(self.last_activity, self.unit)
 
 
 def spawn_source_thread(worker):
@@ -685,13 +906,12 @@ def signal_handler(sig, _frame):
         _frame (types.FrameType or None): the interrupted stack frame, unused
     """
     logging.info("Exiting on signal %s", sig)
-    # Ask any streaming source to break out of its network loop and disconnect. In
-    # single-source mode the loop runs on this (the main) thread, so the SystemExit
-    # raised below unwinds through stream_mqtt_messages' finally and disconnects
-    # cleanly. In multi-source mode the streams run on daemon threads and this
-    # sys.exit(0) exits the process straight away, so a worker may not observe SHUTDOWN
-    # before it's killed - the disconnect is best-effort there, and we lean on the
-    # broker's keepalive to reap the dropped session.
+    # Ask any streaming source to break out of its network loop and disconnect. Under
+    # run_one_worker the loop runs on this (the main) thread, so the SystemExit raised below
+    # unwinds through stream_mqtt_messages' finally and disconnects cleanly. Under the pool it
+    # unwinds through WorkerPool.run, which asks every worker to stop and waits up to
+    # WORKER_STOP_SECONDS for them, so a stream on a daemon thread disconnects too, rather
+    # than leaving the broker's keepalive to reap the session.
     SHUTDOWN.set()
     sys.exit(0)
 
@@ -1349,9 +1569,11 @@ def main() -> None:
             sys.exit(1)
         _dump_source_and_exit(units, args)
 
-    if len(units) == 1:
-        # One worker runs on this thread, which is what lets a streaming source shut down
-        # cleanly on a signal (see run_one_worker).
+    if args.source and len(units) == 1:
+        # A source named on the command line runs on this thread, so that a signal unwinds
+        # through a streaming source's finally and it disconnects. Everything from the sources:
+        # list goes to the pool, even one worker, because that is what can take on a second when
+        # the list changes.
         run_one_worker(units[0], args)
         return
     run_workers(units, args, settings.get("stagger_seconds", DEFAULT_STAGGER_SECONDS), settings)
@@ -1403,10 +1625,10 @@ def _dump_source_and_exit(units, args):
 def run_one_worker(unit, args) -> None:
     """Run a single work unit on this thread, in either print or send mode.
 
-    Used when exactly one worker is needed, which keeps the streaming path's clean
-    shutdown: a signal raises SystemExit on this thread and unwinds through the MQTT
-    transport's ``finally`` to disconnect properly, which the daemon-thread path can only
-    do best-effort. Several units go to ``run_workers()`` instead.
+    Used for a source named with ``--source`` that has one worker: a signal raises SystemExit
+    on this thread and unwinds through the MQTT transport's ``finally`` to disconnect.  Not
+    reloadable, since the command line chose what runs.
+    Everything else goes to ``run_workers()``, whose pool is.
 
     Args:
         unit (tuple): the ``(source, instance)`` work unit to run
@@ -1424,7 +1646,7 @@ def run_one_worker(unit, args) -> None:
             if data_handler is None:
                 data_handler = johomu.get_class(source, args.settings, instance=instance)
                 if not scheduled and _collect_at(data_handler) is not None:
-                    # As in the multi-source worker: the first collection waits for the time of
+                    # As in the pool's workers: the first collection waits for the time of
                     # day, and only the first, so a retry keeps its backoff.
                     next_update = _first_collection(label, data_handler, next_update)
                     time.sleep(max(0, next_update - time.time()))
@@ -1479,33 +1701,276 @@ def run_workers(units, args, stagger_seconds, settings=None):
         settings (dict or None): parsed settings dict, used to read each source's own ``interval`` for the stall
             watchdog's threshold; None (the default) falls back to STALL_WARNING_SECONDS for every worker
     """
+    pool = WorkerPool(units, args, stagger_seconds, settings)
+    pool.start()
+    pool.run()
+
+
+def _stagger_step(stagger_seconds):
+    """Return the delay between workers' starts, from the ``stagger_seconds`` setting.
+
+    Args:
+        stagger_seconds (object): the setting as written
+
+    Returns:
+        int: seconds, never negative; 0 for a value that is not a whole number, with a warning
+    """
     try:
         stagger_value = int(stagger_seconds)
     except (TypeError, ValueError):
         logging.warning("Invalid 'stagger_seconds' value '%s' in configuration; defaulting to 0.", stagger_seconds)
         stagger_value = 0
+    return max(0, stagger_value)
 
-    threads = []
-    workers = []
-    stopped_units = set()
-    last_activity = {}
-    stalled_units = set()
-    stagger_step = max(0, stagger_value)
-    for index, unit in enumerate(units):
-        start_delay = stagger_step * index
-        worker = create_source_worker(unit, start_delay, args, stopped_units, last_activity)
-        workers.append(worker)
-        threads.append(spawn_source_thread(worker))
 
-    while True:
-        for idx, thread in enumerate(threads):
-            if not thread.is_alive() and units[idx] not in stopped_units:
-                logging.warning(
-                    "'%s' worker stopped unexpectedly. Restarting worker thread.", worker_label(*units[idx])
-                )
-                threads[idx] = spawn_source_thread(workers[idx])
-        check_for_stalled_sources(units, stopped_units, last_activity, stalled_units, settings)
-        time.sleep(1)
+#: Top-level settings only the pool reads, so a change to them rebuilds no worker.
+_POOL_SETTINGS = frozenset({"sources", "stagger_seconds"})
+
+
+def _unit_settings(settings, source):
+    """Return the part of the settings a source's worker could depend on.
+
+    Everything except the other sources' sections and what only the pool reads.  Wider than
+    any one handler reads, deliberately: rebuilding a worker that did not need it costs a new
+    handler and keeps its schedule, where missing one that did leaves it on old settings.
+
+    Args:
+        settings (dict or None): the merged settings, or None where they are not known
+        source (str): the worker's source
+
+    Returns:
+        dict or None: the settings to compare, or None where they are not known
+    """
+    if settings is None:
+        return None
+    others = set(known_sources()) - {source}
+    return {key: value for key, value in settings.items() if key not in others and key not in _POOL_SETTINGS}
+
+
+class ReloadRequest:
+    """A request for a :class:`WorkerPool` to apply the settings as they now are, and its outcome."""
+
+    def __init__(self):
+        """Create a request that has not been applied yet."""
+        self.done = threading.Event()
+        self.outcome = None
+
+    def finish(self, outcome) -> None:
+        """Record what the reload did, and wake anyone waiting for it.
+
+        Args:
+            outcome (dict): see :meth:`WorkerPool.reload`
+        """
+        self.outcome = outcome
+        self.done.set()
+
+
+class WorkerPool:
+    """Run one worker per work unit, restart those that die, and apply changed settings.
+
+    One thread per unit, so a source with several instances (a multi-bridge Hue install)
+    gets one worker per bridge, each with its own backoff - an unreachable bridge delays
+    only itself. The stagger runs across the *expanded* list, so bridges are spread out
+    exactly as separate sources are, rather than all hitting their bridges at once.
+
+    **Changed settings are applied without restarting the process**, by :meth:`reload`, which
+    runs on the pool's own thread when :meth:`request_reload` asks for it.  A worker whose
+    settings did not change is left alone, timer and all; one whose did is rebuilt and keeps
+    its schedule; one whose source left the list stops, and one that joined it starts.
+    """
+
+    def __init__(self, units, args, stagger_seconds, settings=None):
+        """Create a pool for the given units without starting anything.
+
+        Args:
+            units (list): ``[(source, instance), ...]`` from ``expand_sources()``
+            args (argparse.Namespace): parsed CLI arguments
+            stagger_seconds (object): delay between worker start offsets, as the setting holds it
+            settings (dict or None): the merged settings the units came from, used for each
+                source's stall threshold and to tell which workers a reload changes; None falls
+                back to STALL_WARNING_SECONDS and treats every worker as changed
+        """
+        self.args = args
+        self.settings = settings
+        self.units = list(units)
+        self.stagger = _stagger_step(stagger_seconds)
+        self.stopped_units = set()
+        self.last_activity = {}
+        self.stalled_units = set()
+        # unit -> [control, worker function, thread]
+        self._workers = {}
+        self._requests = queue.SimpleQueue()
+
+    def start(self) -> None:
+        """Start every unit's worker, staggered."""
+        for index, unit in enumerate(self.units):
+            self._start(unit, self.stagger * index)
+
+    def _start(self, unit, delay) -> None:
+        """Start one unit's worker.
+
+        Args:
+            unit (tuple): the work unit
+            delay (float): seconds before its first collection
+        """
+        control = WorkerControl()
+        worker = create_source_worker(unit, delay, self.args, self.stopped_units, self.last_activity, control=control)
+        self._workers[unit] = [control, worker, spawn_source_thread(worker)]
+
+    def run(self) -> None:
+        """Supervise the workers until the process stops, then ask them all to stop."""
+        try:
+            while True:
+                self._apply_reload_requests()
+                self.supervise()
+                time.sleep(1)
+        finally:
+            self.stop()
+
+    def supervise(self) -> None:
+        """Restart a worker that died, and warn about one that stopped making progress.
+
+        A worker that gave up on a configuration problem is left stopped.  Where it was the only
+        one, the process exits 1: nothing is collecting, and waiting changes nothing.  A reload
+        does not bring that about: :meth:`reload` refuses settings under which nothing would be
+        collecting, and a worker it retires never marks its unit stopped.
+        """
+        for unit, entry in self._workers.items():
+            control, worker, thread = entry
+            if not thread.is_alive() and unit not in self.stopped_units and not control.retired:
+                logging.warning("'%s' worker stopped unexpectedly. Restarting worker thread.", worker_label(*unit))
+                entry[2] = spawn_source_thread(worker)
+        if len(self._workers) == 1 and set(self._workers) <= self.stopped_units:
+            sys.exit(1)
+        check_for_stalled_sources(self.units, self.stopped_units, self.last_activity, self.stalled_units, self.settings)
+
+    def request_reload(self):
+        """Ask the pool to apply the settings as they now are, on its next pass.
+
+        Safe from any thread.  The pool reads the settings itself, so a request carries
+        nothing, and several made before it gets to them are applied as one.
+
+        Returns:
+            ReloadRequest: the request, whose ``done`` is set once it has been applied or
+            refused, with its ``outcome`` set to what :meth:`reload` returned
+        """
+        request = ReloadRequest()
+        self._requests.put(request)
+        return request
+
+    def _apply_reload_requests(self) -> None:
+        """Apply every waiting request with one reload."""
+        waiting = []
+        while True:
+            try:
+                waiting.append(self._requests.get_nowait())
+            except queue.Empty:
+                break
+        if not waiting:
+            return
+        outcome = self.reload()
+        for request in waiting:
+            request.finish(outcome)
+
+    def reload(self):
+        """Read the settings again and bring the workers into line with them.
+
+        Returns rather than raises: a reload that cannot be applied leaves every worker as it
+        was, and the caller is told why in the result.
+
+        Returns:
+            dict: ``applied`` (bool); where applied, the labels of the workers ``started``,
+            ``rebuilt`` and ``stopped``; where not, ``error``, saying why
+        """
+        try:
+            # Quietly: load_settings logs a refusal at CRITICAL for startup, which exits on it,
+            # where here the service carries on and _refuse reports it once.
+            settings = johomu.load_settings(self.args.settings, report=False)
+        except ConfigError as exc:
+            return self._refuse(f"the settings cannot be used: {exc}")
+        units = johomu.expand_sources(_requested_sources(settings, self.args), settings)
+        if not units:
+            return self._refuse("nothing would be collected")
+        stopped, rebuilt, started = self._changes(settings, units)
+        if all(unit in self.stopped_units and unit not in rebuilt for unit in units):
+            # Every worker left would be one its configuration already stopped, and unchanged, so
+            # still stopped: nothing would collect.
+            return self._refuse(
+                "every collector left would be one already stopped by a configuration problem: "
+                + render_values([worker_label(*unit) for unit in units])
+            )
+        for unit in stopped:
+            self._workers.pop(unit)[0].retire()
+            self.stopped_units.discard(unit)
+            self.stalled_units.discard(unit)
+            self.last_activity.pop(unit, None)
+        for unit in rebuilt:
+            if unit in self.stopped_units:
+                # It gave up on a configuration problem, which this change may be the fix for.
+                self.stopped_units.discard(unit)
+                self._workers[unit][0].retire()
+                self._start(unit, 0)
+            else:
+                self._workers[unit][0].rebuild()
+        self.stagger = _stagger_step(settings.get("stagger_seconds", DEFAULT_STAGGER_SECONDS))
+        for index, unit in enumerate(started):
+            self._start(unit, self.stagger * index)
+        self.units = units
+        self.settings = settings
+        outcome = {
+            "applied": True,
+            "started": [worker_label(*unit) for unit in started],
+            "rebuilt": [worker_label(*unit) for unit in rebuilt],
+            "stopped": [worker_label(*unit) for unit in stopped],
+        }
+        logging.info(
+            "Collector settings reloaded: started %s; rebuilt %s; stopped %s",
+            render_values(outcome["started"]),
+            render_values(outcome["rebuilt"]),
+            render_values(outcome["stopped"]),
+        )
+        return outcome
+
+    def _changes(self, settings, units):
+        """Return which workers new settings stop, rebuild and start, without changing any.
+
+        Args:
+            settings (dict): the settings just read
+            units (list): the work units they expand to
+
+        Returns:
+            tuple: ``(stopped, rebuilt, started)``, three lists of work units
+        """
+        wanted = set(units)
+        stopped = [unit for unit in self._workers if unit not in wanted]
+        started = [unit for unit in units if unit not in self._workers]
+        rebuilt = [
+            unit
+            for unit in units
+            if unit in self._workers and _unit_settings(settings, unit[0]) != _unit_settings(self.settings, unit[0])
+        ]
+        return stopped, rebuilt, started
+
+    @staticmethod
+    def _refuse(reason):
+        """Log that a reload was refused, and return its outcome.
+
+        Args:
+            reason (str): why
+
+        Returns:
+            dict: the refused outcome
+        """
+        logging.error("The collector settings were not reloaded, so every collector carries on as it was: %s", reason)
+        return {"applied": False, "error": reason}
+
+    def stop(self) -> None:
+        """Ask every worker to stop, and give a streaming one a moment to disconnect cleanly."""
+        for control, _, _ in self._workers.values():
+            control.retire()
+        deadline = time.monotonic() + WORKER_STOP_SECONDS
+        for _, _, thread in self._workers.values():
+            thread.join(timeout=max(0, deadline - time.monotonic()))
 
 
 def _stall_threshold_seconds(source, settings):

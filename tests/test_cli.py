@@ -123,7 +123,7 @@ class TestMain:
     def test_the_service_keeps_a_recent_log_as_main(self, mock_main_deps, tmp_path, monkeypatch):
         monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path / "state"))
         with (
-            patch("johomu.cli.run_one_worker"),
+            patch("johomu.cli.run_workers"),
             patch("johomu.cli.sys.argv", ["johomu"]),
         ):
             cli.main()
@@ -154,7 +154,7 @@ class TestMain:
             patch("johomu.cli.time.time", return_value=1000.0),
             patch("johomu.cli.time.strftime", return_value="Thu, 01 Jan 1970 00:00:00 UTC"),
             patch("johomu.cli.time.sleep", side_effect=SystemExit(0)),
-            patch("johomu.cli.sys.argv", ["johomu", "-p"]),
+            patch("johomu.cli.sys.argv", ["johomu", "-p", "-s", "hue"]),
         ):
             with pytest.raises(SystemExit):
                 cli.main()
@@ -167,7 +167,7 @@ class TestMain:
         with (
             patch("johomu.cli.time.time", return_value=1000.0),
             patch("johomu.cli.time.sleep", side_effect=SystemExit(0)),
-            patch("johomu.cli.sys.argv", ["johomu"]),
+            patch("johomu.cli.sys.argv", ["johomu", "-s", "hue"]),
         ):
             with pytest.raises(SystemExit):
                 cli.main()
@@ -617,8 +617,8 @@ class TestHelpers:
             with pytest.raises(SystemExit):
                 cli.run_workers([("hue", None), ("zappi", None)], args, "not-an-int")
 
-        mock_create_source_worker.assert_any_call(("hue", None), 0, args, set(), {})
-        mock_create_source_worker.assert_any_call(("zappi", None), 0, args, set(), {})
+        delays = {call.args[0]: call.args[1] for call in mock_create_source_worker.call_args_list}
+        assert delays == {("hue", None): 0, ("zappi", None): 0}
 
     def test_create_source_worker_stops_permanently_on_config_error(self):
         """create_source_worker adds the source to stopped_sources and returns (no retry) on ConfigError."""
@@ -631,7 +631,7 @@ class TestHelpers:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", return_value=1000.0),
-            patch("johomu.cli.time.sleep"),
+            patch("johomu.cli._pause"),
         ):
             worker = cli.create_source_worker(("hue", None), 0, args, stopped_sources)
             worker()  # should return normally, not raise or loop forever
@@ -655,7 +655,7 @@ class TestHelpers:
         ):
             # simulate "zappi" having already stopped permanently by the time the
             # supervisor loop runs its first check
-            def fake_create_source_worker(unit, delay, worker_args, stopped_sources, last_activity):
+            def fake_create_source_worker(unit, delay, worker_args, stopped_sources, last_activity, control):
                 source, _ = unit
                 if source == "zappi":
                     stopped_sources.add(("zappi", None))
@@ -679,12 +679,12 @@ class TestStallDetection:
 
     @staticmethod
     def _stop_after_one_full_iteration():
-        """time.sleep side_effect: let the first call through (the scheduling
+        """_pause side_effect: let the first call through (the scheduling
         sleep at the top of the loop) and raise on the second (the top of the
         *next* iteration), so the worker completes exactly one full cycle."""
         calls = {"n": 0}
 
-        def fake_sleep(_seconds):
+        def fake_sleep(_control, _seconds):
             calls["n"] += 1
             if calls["n"] >= 2:
                 raise SystemExit(0)
@@ -704,7 +704,7 @@ class TestStallDetection:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", return_value=1000.0),
-            patch("johomu.cli.time.sleep", side_effect=SystemExit(0)),
+            patch("johomu.cli._pause", side_effect=SystemExit(0)),
         ):
             args = SimpleNamespace(print=False, dump=False, settings=None)
             worker = cli.create_source_worker(("speedtest", None), large_start_delay, args, set(), last_activity)
@@ -736,7 +736,7 @@ class TestStallDetection:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", side_effect=lambda: next(clock)),
-            patch("johomu.cli.time.sleep", side_effect=self._stop_after_one_full_iteration()),
+            patch("johomu.cli._pause", side_effect=self._stop_after_one_full_iteration()),
         ):
             args = SimpleNamespace(print=False, dump=False, settings=None)
             worker = cli.create_source_worker(("hue", None), 0, args, set(), last_activity)
@@ -759,7 +759,7 @@ class TestStallDetection:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", side_effect=lambda: next(clock)),
-            patch("johomu.cli.time.sleep", side_effect=self._stop_after_one_full_iteration()),
+            patch("johomu.cli._pause", side_effect=self._stop_after_one_full_iteration()),
         ):
             args = SimpleNamespace(print=False, dump=False, settings=None)
             worker = cli.create_source_worker(("hue", None), 0, args, set(), last_activity)
@@ -778,7 +778,7 @@ class TestStallDetection:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", return_value=3000.0),
-            patch("johomu.cli.time.sleep"),
+            patch("johomu.cli._pause"),
         ):
             args = SimpleNamespace(print=False, dump=False, settings=None)
             worker = cli.create_source_worker(("hue", None), 0, args, set())
@@ -1286,7 +1286,7 @@ class TestCreateSourceWorkerHeartbeat:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", return_value=1000.0),
-            patch("johomu.cli.time.sleep", side_effect=[None, KeyboardInterrupt()]),
+            patch("johomu.cli._pause", side_effect=[None, KeyboardInterrupt()]),
             patch("johomu.cli.send_heartbeat") as mock_heartbeat,
         ):
             worker = cli.create_source_worker(("hue", None), 0, args, set())
@@ -1305,7 +1305,7 @@ class TestCreateSourceWorkerHeartbeat:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", return_value=1000.0),
-            patch("johomu.cli.time.sleep", side_effect=[None, KeyboardInterrupt()]),
+            patch("johomu.cli._pause", side_effect=[None, KeyboardInterrupt()]),
             patch("johomu.cli.send_heartbeat") as mock_heartbeat,
         ):
             worker = cli.create_source_worker(("hue", None), 0, args, set())
@@ -1324,7 +1324,7 @@ class TestCreateSourceWorkerHeartbeat:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", return_value=1000.0),
-            patch("johomu.cli.time.sleep", side_effect=[None, KeyboardInterrupt()]),
+            patch("johomu.cli._pause", side_effect=[None, KeyboardInterrupt()]),
             patch("johomu.cli.print_source_data"),
             patch("johomu.cli.send_heartbeat") as mock_heartbeat,
         ):
@@ -1733,7 +1733,7 @@ class TestWorkerStreamingBranch:
             patch("johomu.cli.collect_source_data", return_value=300) as collect,
             patch("johomu.cli.maybe_send_heartbeat"),
             patch("johomu.cli.time.time", return_value=1000.0),
-            patch("johomu.cli.time.sleep", side_effect=[None, SystemExit(0)]),
+            patch("johomu.cli._pause", side_effect=[None, SystemExit(0)]),
         ):
             worker = cli.create_source_worker(("nuki", None), 0, args, set())
             with pytest.raises(SystemExit):
@@ -1750,12 +1750,15 @@ class TestWorkerStreamingBranch:
             patch("johomu.cli.stream_source_data") as stream,
             patch("johomu.cli.collect_source_data") as collect,
             patch("johomu.cli.time.time", return_value=1000.0),
-            patch("johomu.cli.time.sleep"),
+            patch("johomu.cli._pause"),
         ):
-            worker = cli.create_source_worker(("nuki", None), 0, args, set(), {})
+            control = cli.WorkerControl()
+            worker = cli.create_source_worker(("nuki", None), 0, args, set(), {}, control=control)
             worker()  # returns cleanly, no infinite poll loop
         stream.assert_called_once()
-        assert stream.call_args.args[:4] == ("nuki", args, handler, cli.SHUTDOWN)
+        # The stream stops on its worker's own event, which the pool sets to stop or rebuild it,
+        # and which the pool sets for every worker when the process stops.
+        assert stream.call_args.args[:4] == ("nuki", args, handler, control.wake)
         collect.assert_not_called()
 
     def test_create_source_worker_streaming_on_activity_stamps_last_activity(self):
@@ -1767,7 +1770,7 @@ class TestWorkerStreamingBranch:
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.stream_source_data") as stream,
             patch("johomu.cli.time.time", return_value=1234.0),
-            patch("johomu.cli.time.sleep"),
+            patch("johomu.cli._pause"),
         ):
             worker = cli.create_source_worker(("nuki", None), 0, args, set(), last_activity)
             worker()
@@ -1786,7 +1789,7 @@ class TestWorkerStreamingBranch:
             patch("johomu.cli.stream_source_data", side_effect=SourceConnectionError("broker down")),
             patch("johomu.cli.maybe_send_heartbeat") as heartbeat,
             patch("johomu.cli.time.time", return_value=1000.0),
-            patch("johomu.cli.time.sleep", side_effect=[None, SystemExit(0)]),
+            patch("johomu.cli._pause", side_effect=[None, SystemExit(0)]),
         ):
             worker = cli.create_source_worker(("nuki", None), 0, args, set())
             with pytest.raises(SystemExit):
@@ -1824,6 +1827,403 @@ class TestWorkerStreamingBranch:
             with pytest.raises(SystemExit):
                 cli.run_one_worker(("nuki", None), args)
         assert any(c.kwargs.get("ok") is False for c in heartbeat.call_args_list)
+
+
+class TestAWorkerPicksUpChangedSettings:
+    """A worker asked to rebuild builds its handler again and keeps its schedule; one asked to
+    stop stops, from a wait of any length."""
+
+    @staticmethod
+    def _handler(interval):
+        handler = MagicMock(STREAMING=False, instance=None)
+        handler.source_settings = {"interval": interval}
+        handler.get_data.return_value = {"x": 1}
+        return handler
+
+    def test_a_rebuilt_worker_counts_its_next_collection_from_the_last_one(self):
+        """Collected at 1000 on a 600s interval, then changed to 60s at 1100: the next
+        collection is at 1060, which has passed, so it is due now - not at 1700, as the old
+        interval had it, and not at 1160, as a restart would. Once only: the one after is a
+        full interval later, not 1120 caught up at once."""
+        old, new = self._handler(600), self._handler(60)
+        control = cli.WorkerControl()
+        clock = {"now": 1000.0}
+        asked = []
+
+        def pause(_control, seconds):
+            asked.append(seconds)
+            if len(asked) == 2:
+                clock["now"] = 1100.0
+                control.rebuild()
+                return
+            if len(asked) == 5:
+                raise SystemExit(0)
+            clock["now"] += seconds
+
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", side_effect=[old, new]) as get_class,
+            patch("johomu.cli.time.time", side_effect=lambda: clock["now"]),
+            patch("johomu.cli._pause", side_effect=pause),
+            patch("johomu.cli.maybe_send_heartbeat"),
+        ):
+            with pytest.raises(SystemExit):
+                cli.create_source_worker(("speedtest", None), 0, args, set(), {}, control=control)()
+        assert get_class.call_count == 2
+        old.session.close.assert_called_once()
+        # Then 60s apart from the collection just made, never a run of back-to-back catch-ups.
+        assert asked == [0, 600, 0, 60, 60]
+
+    def test_a_longer_interval_waits_out_the_difference(self):
+        old, new = self._handler(60), self._handler(600)
+        control = cli.WorkerControl()
+        clock = {"now": 1000.0}
+        asked = []
+
+        def pause(_control, seconds):
+            asked.append(seconds)
+            if len(asked) == 2:
+                clock["now"] = 1030.0
+                control.rebuild()
+            elif len(asked) == 3:
+                raise SystemExit(0)
+
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", side_effect=[old, new]),
+            patch("johomu.cli.time.time", side_effect=lambda: clock["now"]),
+            patch("johomu.cli._pause", side_effect=pause),
+            patch("johomu.cli.maybe_send_heartbeat"),
+        ):
+            with pytest.raises(SystemExit):
+                cli.create_source_worker(("speedtest", None), 0, args, set(), {}, control=control)()
+        assert asked == [0, 60, 570]
+
+    def test_a_worker_rebuilt_before_it_collects_keeps_the_start_it_was_given(self):
+        control = cli.WorkerControl()
+        clock = {"now": 1000.0}
+        asked = []
+
+        def pause(_control, seconds):
+            asked.append(seconds)
+            if len(asked) == 1:
+                clock["now"] = 1010.0
+                control.rebuild()
+            elif len(asked) == 2:
+                raise SystemExit(0)
+
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", side_effect=[self._handler(60), self._handler(60)]),
+            patch("johomu.cli.time.time", side_effect=lambda: clock["now"]),
+            patch("johomu.cli._pause", side_effect=pause),
+        ):
+            with pytest.raises(SystemExit):
+                cli.create_source_worker(("speedtest", None), 30, args, set(), {}, control=control)()
+        assert asked == [30, 20]
+
+    def test_a_worker_backing_off_before_its_first_collection_tries_again_at_once(self):
+        """The change may be the fix, and the start it was given has passed: waiting out the
+        rest of the backoff would only delay finding out."""
+        failing, fixed = self._handler(60), self._handler(60)
+        failing.get_data.side_effect = SourceConnectionError("401 Unauthorized")
+        control = cli.WorkerControl()
+        clock = {"now": 1000.0}
+        asked = []
+
+        def pause(_control, seconds):
+            asked.append(seconds)
+            if len(asked) == 2:
+                clock["now"] = 1001.0
+                control.rebuild()
+            elif len(asked) == 3:
+                raise SystemExit(0)
+
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", side_effect=[failing, failing, fixed]),
+            patch("johomu.cli.time.time", side_effect=lambda: clock["now"]),
+            patch("johomu.cli._pause", side_effect=pause),
+            patch("johomu.cli.maybe_send_heartbeat"),
+        ):
+            with pytest.raises(SystemExit):
+                cli.create_source_worker(("speedtest", None), 0, args, set(), {}, control=control)()
+        assert asked == [0, cli.get_backoff_delay(1), 0]
+
+    def test_a_worker_fixed_after_a_long_outage_does_not_catch_up_what_it_missed(self):
+        """Last collected two hours ago on a 60s interval: one collection now, then every 60s,
+        not 120 at once."""
+        old, new = self._handler(60), self._handler(60)
+        control = cli.WorkerControl()
+        clock = {"now": 1000.0}
+        asked = []
+
+        def pause(_control, seconds):
+            asked.append(seconds)
+            if len(asked) == 2:
+                clock["now"] = 1000.0 + 7200
+                control.rebuild()
+                return
+            if len(asked) == 5:
+                raise SystemExit(0)
+            clock["now"] += seconds
+
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", side_effect=[old, new]),
+            patch("johomu.cli.time.time", side_effect=lambda: clock["now"]),
+            patch("johomu.cli._pause", side_effect=pause),
+            patch("johomu.cli.maybe_send_heartbeat"),
+        ):
+            with pytest.raises(SystemExit):
+                cli.create_source_worker(("speedtest", None), 0, args, set(), {}, control=control)()
+        assert asked == [0, 60, 0, 60, 60]
+
+    def test_a_retired_worker_stops_during_a_long_wait_without_collecting_again(self):
+        handler = self._handler(3600)
+        control = cli.WorkerControl()
+        collected = threading.Event()
+        handler.get_data.side_effect = lambda: collected.set() or {"x": 1}
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", return_value=handler),
+            patch("johomu.cli.maybe_send_heartbeat"),
+        ):
+            thread = threading.Thread(
+                target=cli.create_source_worker(("speedtest", None), 0, args, set(), {}, control=control)
+            )
+            thread.start()
+            assert collected.wait(5)
+            control.retire()
+            thread.join(2)
+        assert not thread.is_alive()
+        handler.get_data.assert_called_once()
+
+    def test_a_worker_retired_mid_collection_does_not_mark_its_unit_stopped(self):
+        """Its unit is no longer the pool's, or is a new worker's, whose restarts a stale mark
+        would stop."""
+        handler = self._handler(60)
+        control = cli.WorkerControl()
+
+        def collect():
+            control.retire()
+            raise ConfigError("the device has gone")
+
+        handler.get_data.side_effect = collect
+        stopped = set()
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", return_value=handler),
+            patch("johomu.cli._pause"),
+            patch("johomu.cli.maybe_send_heartbeat"),
+        ):
+            cli.create_source_worker(("speedtest", None), 0, args, stopped, {}, control=control)()
+        assert stopped == set()
+
+    def test_a_streaming_worker_reconnects_with_its_new_settings(self):
+        old, new = MagicMock(STREAMING=True), MagicMock(STREAMING=True)
+        for handler in (old, new):
+            handler.source_settings = {"interval": 300}
+            handler.STREAM_TOPIC_FILTER = "nuki/+/+"
+        control = cli.WorkerControl()
+        streams = []
+
+        def stream(_source, _args, handler, should_stop, on_activity=None):
+            streams.append(handler)
+            if handler is old:
+                control.rebuild()
+                assert should_stop.is_set()
+
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", side_effect=[old, new]),
+            patch("johomu.cli.stream_source_data", side_effect=stream),
+            patch("johomu.cli._pause"),
+        ):
+            cli.create_source_worker(("nuki", None), 0, args, set(), {}, control=control)()
+        assert streams == [old, new]
+        old.session.close.assert_called_once()
+
+
+class TestReloadingThePool:
+    """WorkerPool.reload brings the workers into line with the settings as they now are."""
+
+    SETTINGS = {
+        "influx": {"url": "http://x", "token": "t", "org": "o"},
+        "sources": ["speedtest", "openmeteo"],
+        "speedtest": {"db": "s", "interval": 600},
+        "openmeteo": {"db": "o", "interval": 900, "latitude": 51.5, "longitude": -0.1},
+        "carbonintensity": {"db": "c", "interval": 1800},
+    }
+
+    @staticmethod
+    def _pool(settings, stagger=10):
+        args = SimpleNamespace(print=False, dump=False, settings=None, source=None)
+        with (
+            patch("johomu.cli.create_source_worker", return_value=MagicMock()),
+            patch("johomu.cli.spawn_source_thread", side_effect=lambda worker: MagicMock()),
+        ):
+            pool = cli.WorkerPool(cli.johomu.expand_sources(settings["sources"], settings), args, stagger, settings)
+            pool.start()
+        return pool
+
+    def _reload(self, pool, settings):
+        with (
+            patch("johomu.cli.johomu.load_settings", return_value=settings),
+            patch("johomu.cli.create_source_worker", return_value=MagicMock()) as create,
+            patch("johomu.cli.spawn_source_thread", side_effect=lambda worker: MagicMock()),
+        ):
+            outcome = pool.reload()
+        return outcome, create
+
+    def test_only_the_worker_whose_settings_changed_is_rebuilt(self):
+        pool = self._pool(self.SETTINGS)
+        controls = {unit: entry[0] for unit, entry in pool._workers.items()}
+        changed = {**self.SETTINGS, "speedtest": {"db": "s", "interval": 300}}
+        outcome, create = self._reload(pool, changed)
+        assert outcome == {"applied": True, "started": [], "rebuilt": ["speedtest"], "stopped": []}
+        assert controls[("speedtest", None)].take_rebuild()
+        assert not controls[("openmeteo", None)].take_rebuild()
+        assert not controls[("openmeteo", None)].wake.is_set()
+        create.assert_not_called()
+        assert pool.settings is changed
+
+    def test_a_source_added_starts_and_one_removed_stops(self):
+        pool = self._pool(self.SETTINGS, stagger=7)
+        removed = pool._workers[("openmeteo", None)][0]
+        pool.last_activity[("openmeteo", None)] = 1.0
+        changed = {**self.SETTINGS, "sources": ["speedtest", "carbonintensity"], "stagger_seconds": 7}
+        outcome, create = self._reload(pool, changed)
+        assert outcome == {"applied": True, "started": ["carbonintensity"], "rebuilt": [], "stopped": ["openmeteo"]}
+        assert removed.retired
+        assert set(pool._workers) == {("speedtest", None), ("carbonintensity", None)}
+        assert ("openmeteo", None) not in pool.last_activity
+        assert create.call_args.args[:2] == (("carbonintensity", None), 0)
+        assert pool.units == [("speedtest", None), ("carbonintensity", None)]
+
+    def test_a_worker_stopped_by_its_configuration_is_started_again_once_that_changes(self):
+        pool = self._pool(self.SETTINGS)
+        pool.stopped_units.add(("speedtest", None))
+        changed = {**self.SETTINGS, "speedtest": {"db": "s", "interval": 300}}
+        outcome, create = self._reload(pool, changed)
+        assert outcome["rebuilt"] == ["speedtest"]
+        assert ("speedtest", None) not in pool.stopped_units
+        assert create.call_args.args[:2] == (("speedtest", None), 0)
+
+    def test_unchanged_settings_change_nothing(self):
+        pool = self._pool(self.SETTINGS)
+        outcome, create = self._reload(pool, dict(self.SETTINGS))
+        assert outcome == {"applied": True, "started": [], "rebuilt": [], "stopped": []}
+        assert not any(entry[0].wake.is_set() for entry in pool._workers.values())
+        create.assert_not_called()
+
+    def test_a_change_to_another_source_s_section_rebuilds_nothing(self):
+        pool = self._pool(self.SETTINGS)
+        changed = {**self.SETTINGS, "carbonintensity": {"db": "c", "interval": 60}}
+        outcome, _ = self._reload(pool, changed)
+        assert outcome["rebuilt"] == []
+
+    def test_settings_that_cannot_be_used_are_refused_and_change_nothing(self, caplog):
+        pool = self._pool(self.SETTINGS)
+        before = dict(pool._workers)
+        with patch("johomu.cli.johomu.load_settings", side_effect=ConfigError("interval must be a number")):
+            outcome = pool.reload()
+        assert outcome == {"applied": False, "error": "the settings cannot be used: interval must be a number"}
+        assert pool._workers == before
+        assert pool.settings is self.SETTINGS
+        assert not any(entry[0].wake.is_set() for entry in pool._workers.values())
+        assert "were not reloaded" in caplog.text
+
+    def test_settings_leaving_only_workers_stopped_by_their_configuration_are_refused(self):
+        """Applied, it would meet the pool's exit 1 a second later and take the service down."""
+        pool = self._pool(self.SETTINGS)
+        pool.stopped_units.add(("openmeteo", None))
+        outcome, _ = self._reload(pool, {**self.SETTINGS, "sources": ["openmeteo"]})
+        assert outcome == {
+            "applied": False,
+            "error": "every collector left would be one already stopped by a configuration problem: 'openmeteo'",
+        }
+        assert set(pool._workers) == {("speedtest", None), ("openmeteo", None)}
+        assert not pool._workers[("speedtest", None)][0].retired
+
+    def test_a_stopped_worker_whose_settings_change_may_be_all_that_is_left(self):
+        pool = self._pool(self.SETTINGS)
+        pool.stopped_units.add(("openmeteo", None))
+        fixed = {**self.SETTINGS, "sources": ["openmeteo"], "openmeteo": {**self.SETTINGS["openmeteo"], "interval": 60}}
+        outcome, _ = self._reload(pool, fixed)
+        assert outcome["applied"] and outcome["rebuilt"] == ["openmeteo"]
+
+    def test_a_refusal_is_logged_once_and_not_at_critical(self, caplog, tmp_path, monkeypatch):
+        """load_settings logs a refusal at CRITICAL for startup, which exits on it; a reload
+        carries on, so the pool reads quietly and says it once."""
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        settings_file = tmp_path / "settings.yaml"
+        write_settings_text(
+            settings_file,
+            "influx: {url: 'http://x', token: t, org: o}\nsources: [speedtest]\nspeedtest: {db: s, interval: x}\n",
+        )
+        pool = self._pool(self.SETTINGS)
+        pool.args.settings = str(settings_file)
+        with caplog.at_level(logging.INFO):
+            outcome = pool.reload()
+        assert not outcome["applied"]
+        assert [record.levelname for record in caplog.records if "interval" in record.getMessage()] == ["ERROR"]
+
+    def test_settings_with_nothing_to_collect_are_refused(self):
+        pool = self._pool(self.SETTINGS)
+        outcome, _ = self._reload(pool, {**self.SETTINGS, "sources": []})
+        assert outcome == {"applied": False, "error": "nothing would be collected"}
+        assert len(pool._workers) == 2
+
+    def test_requests_waiting_together_are_applied_by_one_reload(self):
+        pool = self._pool(self.SETTINGS)
+        first, second = pool.request_reload(), pool.request_reload()
+        with patch.object(pool, "reload", return_value={"applied": True}) as reload:
+            pool._apply_reload_requests()
+        reload.assert_called_once()
+        assert first.done.is_set() and second.done.is_set()
+        assert first.outcome == second.outcome == {"applied": True}
+
+    def test_stopping_the_pool_stops_every_worker(self):
+        pool = self._pool(self.SETTINGS)
+        pool.stop()
+        assert all(entry[0].retired for entry in pool._workers.values())
+
+    def test_stopping_the_pool_waits_for_its_workers_to_finish(self):
+        """What lets a stream on a daemon thread disconnect from its broker: the pool does not
+        return until each worker has left, within WORKER_STOP_SECONDS all told."""
+        pool = self._pool(self.SETTINGS)
+        finished = []
+        for unit, entry in pool._workers.items():
+            control = entry[0]
+
+            def worker(control=control, unit=unit):
+                control.wake.wait()
+                time.sleep(0.2)
+                finished.append(unit)
+
+            entry[2] = threading.Thread(target=worker, daemon=True)
+            entry[2].start()
+        pool.stop()
+        assert sorted(finished) == sorted(pool._workers)
+
+    def test_a_dead_worker_is_restarted_but_a_retired_one_is_not(self):
+        pool = self._pool(self.SETTINGS)
+        for entry in pool._workers.values():
+            entry[2].is_alive.return_value = False
+        pool._workers[("openmeteo", None)][0].retire()
+        with patch("johomu.cli.spawn_source_thread", return_value=MagicMock()) as spawn:
+            pool.supervise()
+        spawn.assert_called_once_with(pool._workers[("speedtest", None)][1])
+
+    def test_the_only_worker_stopping_on_its_configuration_exits_one(self):
+        """Nothing is collecting, and waiting changes nothing."""
+        pool = self._pool({**self.SETTINGS, "sources": ["speedtest"]})
+        pool.stopped_units.add(("speedtest", None))
+        pool._workers[("speedtest", None)][2].is_alive.return_value = False
+        with pytest.raises(SystemExit) as exited:
+            pool.supervise()
+        assert exited.value.code == 1
 
 
 class TestMultiBridgeWorkers:
@@ -1865,9 +2265,27 @@ class TestMultiBridgeWorkers:
             (("speedtest", None), 10),
         ]
 
-    def test_a_single_bridge_still_runs_on_the_main_thread(self):
-        """One worker keeps the main-thread path, which is what lets a streaming source
-        shut down cleanly on a signal."""
+    def test_a_single_bridge_named_on_the_command_line_runs_on_the_main_thread(self):
+        """One worker for --source keeps the main-thread path, which is what lets a streaming
+        source shut down cleanly on a signal."""
+        settings = self._settings(
+            sources=["hue"], hue={"db": "d", "interval": 300, "host": "only.example.com", "user": "tok"}
+        )
+        with (
+            patch("johomu.cli.signal.signal"),
+            patch("johomu.cli.johomu.load_settings", return_value=settings),
+            patch("johomu.cli.run_one_worker") as mock_one,
+            patch("johomu.cli.run_workers") as mock_many,
+            patch("johomu.cli.sys.argv", ["johomu", "-s", "hue"]),
+        ):
+            cli.main()
+        mock_one.assert_called_once()
+        assert mock_one.call_args[0][0] == ("hue", "only.example.com")
+        mock_many.assert_not_called()
+
+    def test_a_single_worker_from_the_sources_list_runs_in_the_pool(self):
+        """The pool is what can take on a second worker when the list changes, so one worker
+        from the sources: list goes there too rather than onto the main thread."""
         settings = self._settings(
             sources=["hue"], hue={"db": "d", "interval": 300, "host": "only.example.com", "user": "tok"}
         )
@@ -1879,9 +2297,8 @@ class TestMultiBridgeWorkers:
             patch("johomu.cli.sys.argv", ["johomu"]),
         ):
             cli.main()
-        mock_one.assert_called_once()
-        assert mock_one.call_args[0][0] == ("hue", "only.example.com")
-        mock_many.assert_not_called()
+        mock_one.assert_not_called()
+        assert mock_many.call_args[0][0] == [("hue", "only.example.com")]
 
     def test_source_flag_collects_every_bridge(self):
         """--source hue must collect all bridges, not just the first."""
@@ -2678,7 +3095,7 @@ class TestNothingActuatesBeforeStartupValidation:
             patch("johomu.cli._exit_if_nothing_to_collect", side_effect=lambda *a, **k: order.append("validated")),
             patch("johomu.cli._start_control_supervisor", side_effect=lambda *a, **k: order.append("supervisor")),
             patch("johomu.cli.maybe_start_mcp_server", side_effect=lambda *a, **k: order.append("mcp")),
-            patch("johomu.cli.run_one_worker", side_effect=SystemExit(0)),
+            patch("johomu.cli.run_workers", side_effect=SystemExit(0)),
         ):
             with pytest.raises(SystemExit):
                 cli.main()
@@ -3391,7 +3808,7 @@ class TestCollectingAtATimeOfDay:
         """
         asked = []
 
-        def sleep(seconds):
+        def sleep(_control, seconds):
             asked.append(seconds)
             if len(asked) > sleeps:
                 raise KeyboardInterrupt
@@ -3399,7 +3816,7 @@ class TestCollectingAtATimeOfDay:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", return_value=_JUNE_NOON),
-            patch("johomu.cli.time.sleep", side_effect=sleep),
+            patch("johomu.cli._pause", side_effect=sleep),
             patch("johomu.cli.next_collection_time", side_effect=_in_london),
             patch("johomu.cli.send_heartbeat"),
         ):
@@ -3436,7 +3853,7 @@ class TestCollectingAtATimeOfDay:
         times = iter([_JUNE_NOON])
         asked = []
 
-        def sleep(seconds):
+        def sleep(_control, seconds):
             asked.append(seconds)
             if len(asked) > 1:
                 raise KeyboardInterrupt
@@ -3444,7 +3861,7 @@ class TestCollectingAtATimeOfDay:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", side_effect=lambda: next(times, _NEXT_0317)),
-            patch("johomu.cli.time.sleep", side_effect=sleep),
+            patch("johomu.cli._pause", side_effect=sleep),
             patch("johomu.cli.next_collection_time", side_effect=_in_london),
             patch("johomu.cli.send_heartbeat"),
         ):
@@ -3462,7 +3879,7 @@ class TestCollectingAtATimeOfDay:
         times = iter([_JUNE_NOON])
         asked = []
 
-        def sleep(seconds):
+        def sleep(_control, seconds):
             asked.append(seconds)
             if len(asked) > 1:
                 raise KeyboardInterrupt
@@ -3470,7 +3887,7 @@ class TestCollectingAtATimeOfDay:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", side_effect=lambda: next(times, _NEXT_0317 + 1)),
-            patch("johomu.cli.time.sleep", side_effect=sleep),
+            patch("johomu.cli._pause", side_effect=sleep),
             patch("johomu.cli.next_collection_time", side_effect=_in_london),
             patch("johomu.cli.send_heartbeat"),
         ):
@@ -3485,7 +3902,7 @@ class TestCollectingAtATimeOfDay:
         times = iter([_JUNE_NOON])
         asked = []
 
-        def sleep(seconds):
+        def sleep(_control, seconds):
             asked.append(seconds)
             if len(asked) > 1:
                 raise KeyboardInterrupt
@@ -3493,7 +3910,7 @@ class TestCollectingAtATimeOfDay:
         with (
             patch("johomu.cli.johomu.get_class", return_value=handler),
             patch("johomu.cli.time.time", side_effect=lambda: next(times, _NEXT_0317)),
-            patch("johomu.cli.time.sleep", side_effect=sleep),
+            patch("johomu.cli._pause", side_effect=sleep),
             patch("johomu.cli.next_collection_time", side_effect=_in_london),
             patch("johomu.cli.send_heartbeat"),
         ):

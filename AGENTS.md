@@ -266,6 +266,9 @@ daemon thread each with a startup stagger. `SourceConnectionError` is retried wi
 
 - **`expand_sources()` serves `--source`, the supervisor and `--dump` alike**, so they cannot disagree
   about what runs. All restart and stall bookkeeping is keyed by work unit, not source name.
+- **Changed collector settings are applied without a restart** by `WorkerPool.reload()`: only the
+  workers whose settings changed are rebuilt, and a rebuilt worker keeps its schedule. A worker
+  waits on its `WorkerControl`, never `time.sleep`, or a change would wait out its interval.
 - **Configuration faults are caught at validation, not at first collection.** A non-mapping source
   section and an uncollectable source name are both terminal errors from validation.
 - **`--check-config` prints OK only if validation passes *and* something is actually requested.** "OK"
