@@ -1320,6 +1320,7 @@ class TestTwoEnabledControlsClaimingOneActuator:
             )
         assert sorted(supervisor.children) == ["aaa"]
         assert "is not being started" in caplog.text
+        assert supervisor.faulty == ["bbb"]
 
     def test_the_message_names_the_control_that_holds_it(self, state_directory, caplog):
         installation = self._install(state_directory)
@@ -1349,6 +1350,8 @@ class TestTwoEnabledControlsClaimingOneActuator:
             ["aaa", "bbb"], settings_file=installation.settings_file, enabled=_enabled(installation)
         )
         assert sorted(supervisor.children) == ["aaa"]
+        # Disabled is a choice, not a fault, so the service does not report it as one.
+        assert supervisor.faulty == []
 
     def test_a_disabled_control_commands_nothing_at_all(self, state_directory):
         """The regression itself, at the bridge rather than at the children mapping.
@@ -1636,6 +1639,7 @@ class TestADisabledSource:
             running = Supervisor(names, settings_file=installation.settings_file, enabled=enabled)
         assert running.children == {}
         assert caplog.text.count("No control can be supervised, because the settings cannot be read") == 1
+        assert running.faulty == sorted(names)
 
     def test_the_service_s_own_list_is_the_one_used(self, state_directory, bridge):
         """Passed in by the service rather than read here, and honoured when it is."""

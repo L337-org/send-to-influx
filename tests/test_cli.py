@@ -2958,6 +2958,7 @@ class TestTheSupervisorBanner:
 
         class _Supervisor:
             children = {}
+            faulty = ["bent"]
 
             def __init__(self, names, settings_file=None, enabled=None):
                 """Supervise nothing at all.
@@ -2987,6 +2988,48 @@ class TestTheSupervisorBanner:
             with caplog.at_level(logging.ERROR):
                 assert cli._start_control_supervisor({"controls": {"enabled": True}}, args) is not None
         assert "No stored control could be supervised" in caplog.text
+        register.assert_called_once()
+
+    def test_a_store_of_disabled_controls_is_not_an_error(self, caplog):
+        """Every stored control disabled is a choice, so it is said at INFO, not as a fault.
+
+        Seen on a packaged install whose one control was saved disabled: the journal carried an
+        ERROR for a configuration that was exactly what was asked for.
+        """
+
+        class _Supervisor:
+            children = {}
+            faulty = []
+
+            def __init__(self, names, settings_file=None, enabled=None):
+                """Supervise nothing at all.
+
+                Args:
+                    names (iterable): what was found on disk
+                    settings_file (str or None): unused here
+                """
+
+            def run(self, stop, poll_seconds=0.5):
+                """Do nothing, as a stand-in.
+
+                Args:
+                    stop (threading.Event): unused
+                    poll_seconds (float): unused
+                """
+
+            def stop_all(self):
+                """Do nothing, as a stand-in."""
+
+        args = argparse.Namespace(settings=None, print=False, dump=False)
+        with (
+            patch("johomu.cli.Supervisor", _Supervisor),
+            patch("johomu.cli.list_controls", return_value=["parked"]),
+            patch("johomu.cli.atexit.register") as register,
+        ):
+            with caplog.at_level(logging.INFO):
+                assert cli._start_control_supervisor({"controls": {"enabled": True}}, args) is not None
+        assert "No stored control is enabled, so none are running" in caplog.text
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
         register.assert_called_once()
 
     def test_no_banner_where_nothing_is_supervised(self, caplog):

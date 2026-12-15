@@ -1219,9 +1219,12 @@ def _start_control_supervisor(settings, args):
             "each, and one created from here will start without a restart",
             control_dir(args.settings),
         )
-    elif not supervised:
-        # Every stored control was unusable, and each said so as it was skipped.
+    elif not supervised and supervisor.faulty:
+        # Every stored control was disabled or unusable, and each unusable one said why.
         logging.error("No stored control could be supervised, so none are running")
+    elif not supervised:
+        # Every stored control is disabled, which is a choice rather than a fault; each said so.
+        logging.info("No stored control is enabled, so none are running")
     thread = threading.Thread(target=supervisor.run, args=(SHUTDOWN,), name="control-supervisor", daemon=True)
     thread.start()
     atexit.register(_stop_supervising, supervisor, thread)
