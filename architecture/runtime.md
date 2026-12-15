@@ -46,15 +46,40 @@ requested. It says `workers=`, not `sources=`, because with an instanced source 
 
 Modes:
 
-- **Single-source** (`--source <name>`): continuous loop at a fixed interval. Retry
-  `SourceConnectionError` with exponential backoff, base 5 s and max 300 s; never retry a
-  `ConfigError` - exit 1 immediately.
-- **Multi-source** (no `--source`): one daemon thread per unit, started with a
-  `stagger_seconds` stagger (default 10) across the expanded list. Restart a dead thread with
-  the same backoff *unless* it stopped on a `ConfigError`, which is logged and left stopped;
-  every other worker keeps running, including other bridges of the same source.
-- `run_one_worker()` keeps the main-thread path when there is exactly one unit, which is what
-  lets a streaming source shut down cleanly on a signal.
+- **Single-source** (`--source <name>` with one unit): `run_one_worker()`, a continuous loop
+  on the main thread. Retry `SourceConnectionError` with exponential backoff, base 5 s and max
+  300 s; never retry a `ConfigError` - exit 1 immediately. Not reloadable: the command line
+  chose what runs.
+- **The pool** (everything else, even one unit): `WorkerPool`, one daemon thread per unit,
+  started with a `stagger_seconds` stagger (default 10) across the expanded list. Restart a
+  dead thread *unless* it stopped on a `ConfigError`, which is logged and left stopped; every
+  other worker keeps running, including other bridges of the same source. Where the only worker
+  stops that way the process exits 1, as `run_one_worker()` does.  On the way out the pool asks
+  every worker to stop and waits up to `WORKER_STOP_SECONDS`, so a stream disconnects from its
+  broker.  A single unit from `sources:` goes to the pool rather than the main thread because
+  the pool can take on a second when the list changes.
+
+### Reloading the collector settings
+
+`WorkerPool.request_reload()` asks the pool to read the settings again; it applies them on its
+own thread within a second, through `reload()`, and the request's `outcome` says what happened.
+
+- **Only the workers whose settings changed are touched.** An unchanged worker keeps running,
+  timer and all. A changed one is rebuilt and keeps its schedule: its next collection is counted
+  from its last one with the new interval and time of day, so a change never causes an
+  off-schedule collection. A source that left the list stops; one that joined starts after the
+  stagger. A worker stopped by a `ConfigError` starts again when its settings change, since the
+  change may be the fix.
+- **"Changed" is compared wide** (`_unit_settings()`): everything but the other sources'
+  sections and the pool's own keys. A needless rebuild costs a handler and keeps the schedule;
+  a missed one leaves a worker on old settings.
+- **A refused reload changes nothing**: settings that fail `load_settings()`, or that leave
+  nothing to collect, are logged and reported in the outcome, and every worker carries on.
+- **Workers wait on their `WorkerControl.wake`, never `time.sleep`** (`_pause()`), or a stop or
+  rebuild would wait out an interval of hours. A collection under way finishes on the settings
+  it started with.
+- The control supervisor needs nothing: it reads the settings afresh for every control it
+  starts.
 
 **A polled source's `at` setting picks the local time it collects at** once its interval has
 passed (`general.next_collection_time()`); both worker loops schedule through `_next_update()`.

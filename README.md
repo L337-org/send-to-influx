@@ -521,13 +521,12 @@ Daylight saving is handled as Debian's cron handles a job at a fixed time. An `"
 forward over is collected in the first minute after the change, and one they go back over is
 collected once. `"*:MM"` gets no special handling: an hour that does not happen has no `:MM` in it.
 
-If a source hits a transient failure (e.g. a network error talking to its API or to InfluxDB) -
-whether running in single-source or multi-source mode - it is automatically restarted with
-exponential backoff (base 5 s, max 300 s) to avoid tight failure loops. In multi-source mode, only
-the failed source is retried; other sources keep running. A configuration problem (e.g. a source
-missing its settings section) is not retried: in single-source mode the process exits with code 1;
-in multi-source mode that source's worker stops permanently and a critical line is logged, while
-other sources keep running.
+If a source hits a transient failure (e.g. a network error talking to its API or to InfluxDB), it
+is automatically restarted with exponential backoff (base 5 s, max 300 s) to avoid tight failure
+loops. Only the failed source is retried; other sources keep running. A configuration problem (e.g.
+a source missing its settings section) is not retried: where that source is the only one running,
+the process exits with code 1; otherwise that source's worker stops permanently and a critical line
+is logged, while other sources keep running.
 
 If `sources:` is empty or absent (and no `-s`/`--source` was given), or every configured instance of
 a requested source turns out unusable (e.g. a Hue install whose bridges have no tokens), the process

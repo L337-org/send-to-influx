@@ -23,7 +23,7 @@ isn't covered here, look in `architecture/`.
 .
 ├── johomu/                 # the package
 │   ├── __init__.py         # re-exports the public factory/settings functions and all source classes
-│   ├── cli.py              # entry point - CLI parsing, single/multi-source worker loops, retry/backoff
+│   ├── cli.py              # entry point - CLI parsing, worker loop and reloadable pool, retry/backoff
 │   ├── __main__.py         # `python -m johomu`, the same as the `johomu` command
 │   ├── general.py          # load_settings(), validate_settings(), get_class() (factory), configure_logging()
 │   ├── exceptions.py       # ConfigError (fatal) / SourceConnectionError (retryable) / ToolParamError

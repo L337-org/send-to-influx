@@ -650,8 +650,9 @@ hits the same broker as the live stream, so its failure correlates with the stre
 drives the heartbeat's `ok`/`consecutive_failures` - unless a message arrived since the last tick. A
 healthy-but-idle lock sends nothing for hours, so the probe proves it live; a live stream with a flaky
 one-off probe stays healthy on the message. A failing probe never tears the stream down, since paho
-reconnects genuine drops and re-subscribes to redelivered retained state. Shutdown is clean on the main
-thread (single-source) and best-effort for daemon workers (multi-source).
+reconnects genuine drops and re-subscribes to redelivered retained state. Shutdown disconnects cleanly
+on the main thread (`run_one_worker()`) and in the pool, which waits up to `WORKER_STOP_SECONDS` for its
+workers on the way out; a reload that changes a streaming source's settings disconnects and reconnects it.
 
 Emitted data is unchanged, so this is a behaviour change and not a breaking one, and there is no new
 config - streaming is a property of the transport, not an option.
