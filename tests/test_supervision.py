@@ -846,7 +846,7 @@ class TestTheRestartDecisionItself:
                     break
         assert child.process is None, "the control never exited"
         assert (
-            "exited 2: its devices could not be reached to put them in their starting state. Restarting in 10s"
+            "exited 3: its devices could not be reached to put them in their starting state. Restarting in 10s"
             in caplog.text
         )
         assert child.restart_at == clock.now + 10

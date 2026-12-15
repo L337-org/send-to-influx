@@ -76,13 +76,13 @@ from johomu import logs, writer
 #: because a restart to pick up an edit or a new build takes seconds and this covers it
 #: generously, while a machine that has been down long enough for the room to change looks at
 #: the room instead. Erring short costs only the settling time a restart already costs today.
-# The exit status of a control process whose devices could not be put in their starting
-# state, so that it never started.  Two, as --dump uses for a source it could not reach: a
-# connection problem that a later attempt may not have, so its supervisor starts it again
-# after a delay rather than treating it as a fault in the document.
-STARTING_STATE_EXIT = 2
-
 RESUMABLE_CYCLES = 5
+
+#: The exit status of a control process whose devices could not be put in their starting
+#: state, so that it never started: a connection problem a later attempt may not have, which
+#: its supervisor names and retries after a delay.  Its own number because 2 already means a
+#: usage error, from argparse and from --control with --print.
+STARTING_STATE_EXIT = 3
 
 #: The share of a cycle reading the forecasts and making a plan may take. Both happen before the
 #: window's first command and delay it; a quarter of a cycle keeps the delay well inside the

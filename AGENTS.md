@@ -345,7 +345,8 @@ a worker that can never succeed, the other retries forever. Both directions are 
 |------|---------|
 | 0 | Normal exit |
 | 1 | A condition needing manual intervention that never resolves by waiting: fatal `ConfigError`, or "nothing to collect" or every collector stopped, unless the MCP server runs for the `sources:` list (it keeps the service up so collectors can be added or fixed). `packaging/johomu.service` marks this `RestartPreventExitStatus`, so the packaged service is not respawned instead of crash-looping. |
-| 2 | `SourceConnectionError` in `--dump` mode, where there is no worker loop to retry a one-shot dump, or a `--control` process whose devices could not be put in their starting state (`StartingStateError`; the supervisor restarts it with backoff). Continuous mode always retries with backoff instead of exiting. |
+| 2 | `SourceConnectionError` in `--dump` mode only - there is no worker loop to retry a one-shot dump. Continuous mode always retries with backoff instead of exiting. |
+| 3 | A `--control` process whose devices could not be put in their starting state (`StartingStateError`); the supervisor names it and restarts it with backoff. |
 
 ### Testing conventions
 
