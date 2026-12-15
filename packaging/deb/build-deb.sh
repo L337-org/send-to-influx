@@ -364,11 +364,13 @@ fi
 # Creating them after the unpack sidesteps it entirely: at cleanup time the paths
 # simply do not exist, so there is nothing to warn about.
 
-# Optional override for locally-built dev packages (scripts/dev-build-deb.sh),
-# which stamp a "~dev<timestamp>.g<sha>" version so an installed dev build is
-# distinguishable from the release. "~" sorts BEFORE the bare version in Debian
-# ordering, so the real 4.4 release still upgrades cleanly over a 4.4~dev build.
-# Never set by CI or release.yaml - those always ship the pyproject version.
+# Optional override of the Debian version. Locally-built dev packages
+# (scripts/dev-build-deb.sh) stamp a "~dev<timestamp>.g<sha>" version so an installed
+# dev build is distinguishable from the release, and release.yaml passes a
+# pre-release's "~rc1", "~beta1" or "~alpha1" version: the metadata says 8.0.0rc1,
+# which Debian orders after 8.0.0. "~" sorts BEFORE the bare version in Debian
+# ordering, so the real 4.4 release still upgrades cleanly over a 4.4~dev build. For
+# a full release, release.yaml passes the pyproject version itself.
 VERSION="${DEB_VERSION_OVERRIDE:-$VERSION}"
 
 # The example settings ship under /usr/share; postinst copies them to

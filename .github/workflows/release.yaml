@@ -40,12 +40,25 @@ jobs:
       # First, so nothing is tested or built for a release that should not have been published.
       # Tags carry a v before the declared version, v8.0.0 for 8.0.0.  Passed explicitly so
       # this file alone says what a tag looks like.  Releases up to 7.2 tagged the bare
-      # version; this prefix applies from 8.0.0 on.
+      # version; this prefix applies from 8.0.0 on.  A pre-release adds its stage, as in
+      # v8.0.0-rc1, and must be marked pre-release; the step outputs its version as Python and
+      # Debian write it.
       - name: The release is this repository's, and its tag names the declared version
+        id: preflight
         uses: L337-org/github-workflows/actions/release-preflight@v2
         with:
           version: ${{ steps.version.outputs.version }}
           tag-prefix: 'v'
+
+      # pyproject.toml keeps the final version, so the final release can be published from the
+      # commit the pre-release tested.  Before anything is tested or built, the pre-release's
+      # version replaces it in this checkout only, so the package's own metadata, and so
+      # `johomu --version`, carry it.
+      - name: Stamp the pre-release's version
+        if: steps.preflight.outputs.stage != ''
+        env:
+          PEP440_VERSION: ${{ steps.preflight.outputs.pep440-version }}
+        run: python3 scripts/stamp-prerelease-version.py "$PEP440_VERSION"
 
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -74,7 +87,12 @@ jobs:
       - name: Run pyright
         run: pyright
 
+      # The Debian version is passed rather than read from the package metadata, because Debian
+      # orders 8.0.0rc1 after 8.0.0, so an install of it would never upgrade to the final
+      # release; 8.0.0~rc1 sorts before it.  For a full release it is the declared version.
       - name: Build .deb package
+        env:
+          DEB_VERSION_OVERRIDE: ${{ steps.preflight.outputs.debian-version }}
         run: packaging/deb/build-deb.sh
 
       - name: Upload .deb artifact
