@@ -1017,7 +1017,10 @@ def _collectors_file(args):
 
 
 def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
-    """Stop with a clear message when there is nothing to collect.
+    """Stop with a clear message when there is nothing to collect, unless the MCP server keeps it up.
+
+    Where the MCP server will run for the ``sources:`` list, this warns and returns instead:
+    the server is how a first collector is added.
 
     Two distinct causes land here, logged distinctly so the journal makes clear which one
     happened: nothing was requested at all (``sources:`` empty/absent and no ``--source`` -
@@ -1047,6 +1050,16 @@ def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
     """
     if units:
         return
+    if _mcp_keeps_service_up(settings, args):
+        # The MCP server is how collectors are added (update_collector_settings) and the log
+        # read, and the pool takes on the first one when a reload brings it.
+        logging.warning(
+            "Nothing to collect yet.  The service keeps running for the MCP server, through "
+            "which collectors can be added (update_collector_settings, where collectors.mcp_write "
+            "is on); otherwise enable a source in the 'sources:' list in %s and restart the service",
+            _collectors_file(args),
+        )
+        return
     if not requested:
         logging.critical(
             "No sources are configured - nothing to collect. Enable at least one source in "
@@ -1070,6 +1083,19 @@ def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
         except ConfigError:
             pass
     sys.exit(1)
+
+
+def _mcp_keeps_service_up(settings, args):
+    """Say whether the MCP server will run beside the reloadable pool, keeping the service up.
+
+    Args:
+        settings (dict): the settings in use
+        args (argparse.Namespace): the parsed command line
+
+    Returns:
+        bool: True where the server will start and can reload the ``sources:`` list
+    """
+    return not (args.print or args.dump or args.source) and johomu.mcp_enabled(settings)
 
 
 def _report_not_collected(settings, args, units):
@@ -1174,12 +1200,19 @@ def _check_config_and_exit(settings, args):
     # it's the same "nothing to collect" state _exit_if_nothing_to_collect() stops a
     # real run for, so --check-config must not report success on it either.
     if not _requested_sources(settings, args):
+        if not _mcp_keeps_service_up(settings, args):
+            print(
+                "Configuration error: no sources are configured - nothing would be collected. "
+                f"Enable at least one source in the 'sources:' list in {_collectors_file(args)}.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        # Not an error: the service starts and waits for collectors to be added through MCP.
         print(
-            "Configuration error: no sources are configured - nothing would be collected. "
-            f"Enable at least one source in the 'sources:' list in {_collectors_file(args)}.",
+            "Note: no sources are configured, so nothing is collected until one is added in the "
+            f"'sources:' list in {_collectors_file(args)} or through the MCP server.",
             file=sys.stderr,
         )
-        sys.exit(1)
     if not controls_enabled(settings) and stored:
         # Said here too, because this is where somebody checks when a control is not running
         # and "Configuration OK" is exactly the answer that sends them looking elsewhere.
@@ -1590,9 +1623,8 @@ def main() -> None:
     # finishes before anything is switched on.
     #
     # Still before the MCP server, so a client connecting immediately is told what is
-    # running rather than that nothing is. For the server itself the reason is smaller: with
-    # zero sources configured it would expose nothing anyway, so starting it would be a
-    # brief bind/log-noise/state-file-write cycle on a path meant to be a clean early exit.
+    # running rather than that nothing is.
+    #
     _exit_if_nothing_to_collect(units, requested, settings, args)
     _report_not_collected(settings, args, units)
     if not (args.print or args.dump):
@@ -1897,8 +1929,8 @@ class WorkerPool:
         has, nothing is collecting and waiting changes nothing, so the process exits 1 - unless
         :attr:`stay_up` is set, because the MCP server is running: through it the log can be
         read and the collector settings fixed, and the reload that follows starts the workers
-        again.  A reload does not bring this about: :meth:`reload` refuses settings under which
-        nothing would be collecting, and a worker it retires never marks its unit stopped.
+        again.  A pool with no workers at all - nothing listed yet, or every one removed while
+        the MCP server is up - is not "every worker stopped", and is left waiting for a reload.
         """
         for unit, entry in self._workers.items():
             control, worker, thread = entry
@@ -1977,7 +2009,9 @@ class WorkerPool:
         except ConfigError as exc:
             return self._refuse(f"the settings cannot be used: {exc}")
         units = johomu.expand_sources(_requested_sources(settings, self.args), settings)
-        if not units:
+        if not units and not self.stay_up:
+            # Unreachable from the MCP server, which sets stay_up; kept for any other caller,
+            # since a pool with nothing to run and nothing to reload it would idle for ever.
             return self._refuse("nothing would be collected")
         stopped, rebuilt, started = self._changes(settings, units)
         for unit in stopped:

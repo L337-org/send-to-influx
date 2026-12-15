@@ -56,7 +56,10 @@ Modes:
   other worker keeps running, including other bridges of the same source. Once every worker has
   stopped that way the process exits 1, as `run_one_worker()` does - unless the MCP server is
   running (`WorkerPool.stay_up`), which is how the fault is read and fixed; exiting would take
-  that away, so the pool says so once at ERROR and waits for a reload.  On the way out the pool asks
+  that away, so the pool says so once at ERROR and waits for a reload.  For the same reason,
+  with the MCP server running for `sources:`, nothing to collect at startup is a WARNING and an
+  empty pool rather than exit 1 (`_mcp_keeps_service_up()`), and a reload may empty the pool;
+  no workers is not "every worker stopped".  On the way out the pool asks
   every worker to stop and waits up to `WORKER_STOP_SECONDS`, so a stream disconnects from its
   broker.  A single unit from `sources:` goes to the pool rather than the main thread because
   the pool can take on a second when the list changes.
@@ -78,8 +81,8 @@ own thread within a second, through `reload()`, and the request's `outcome` says
 - **"Changed" is compared wide** (`_unit_settings()`): everything but the other sources'
   sections and the pool's own keys. A needless rebuild costs a handler and keeps the schedule;
   a missed one leaves a worker on old settings.
-- **A refused reload changes nothing**: settings that fail `load_settings()`, or under which
-  nothing would be collecting (an empty list), are reported in the outcome and logged once, at ERROR, and every worker
+- **A refused reload changes nothing**: settings that fail `load_settings()`, or (without the
+  MCP server) under which nothing would be collecting, are reported in the outcome and logged once, at ERROR, and every worker
   carries on. `load_settings(report=False)` keeps its startup CRITICAL lines out of it.
 - **Workers wait on their `WorkerControl.wake`, never `time.sleep`** (`_pause()`), or a stop or
   rebuild would wait out an interval of hours. A collection under way finishes on the settings

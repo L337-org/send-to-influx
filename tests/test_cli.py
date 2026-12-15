@@ -293,6 +293,36 @@ class TestMain:
             assert any("workers=none" in message for message in messages)
             assert any("No sources are configured" in message for message in messages)
 
+    def test_main_keeps_running_with_nothing_to_collect_while_the_mcp_server_runs(self, caplog):
+        """The MCP server is how a first collector is added, so exiting would take that away."""
+        settings = {"sources": [], "mcp": {"user": "u", "password": "p"}}
+        with (
+            patch("johomu.cli.signal.signal"),
+            patch("johomu.cli.johomu.load_settings", return_value=settings),
+            patch("johomu.cli.johomu.writer.configure"),
+            patch("johomu.cli.maybe_start_mcp_server", return_value=MagicMock()) as start,
+            patch("johomu.cli.run_workers") as run,
+            patch("johomu.cli.sys.argv", ["johomu"]),
+            caplog.at_level("INFO"),
+        ):
+            cli.main()
+        pool = run.call_args.kwargs["pool"]
+        assert start.call_args.kwargs["pool"] is pool and pool.stay_up is True and pool.units == []
+        assert "Nothing to collect yet.  The service keeps running for the MCP server" in caplog.text
+        assert "No sources are configured" not in caplog.text
+
+    def test_main_still_exits_with_nothing_to_collect_for_named_sources_with_the_mcp_server(self):
+        """Named sources override sources:, so no reload could bring a collector."""
+        with (
+            patch("johomu.cli.signal.signal"),
+            patch("johomu.cli.johomu.load_settings", return_value={"mcp": {"user": "u", "password": "p"}}),
+            patch("johomu.cli.johomu.expand_sources", return_value=[]),
+            patch("johomu.cli.sys.argv", ["johomu", "-s", "hue"]),
+            patch("johomu.cli.sys.exit", side_effect=SystemExit(1)),
+            pytest.raises(SystemExit),
+        ):
+            cli.main()
+
     def test_main_exits_when_sources_list_is_explicitly_empty(self, caplog):
         """An explicit `sources: []` behaves the same as the key being absent."""
         with (
@@ -339,6 +369,24 @@ class TestMain:
             )
             # The verdict is the only thing on stdout; which files were checked goes to stderr.
             assert [c for c in mock_print.call_args_list if "file" not in c.kwargs] == [call("Configuration OK")]
+
+    def test_main_check_config_with_no_sources_passes_with_a_note_where_the_mcp_server_runs(self):
+        """The service starts and waits for collectors to be added through MCP, so the check
+        must not call that a configuration error; without the server it still is."""
+        for mcp, expected_exit in (({"user": "u", "password": "p"}, 0), ({}, 1)):
+            with (
+                patch("johomu.cli.signal.signal"),
+                patch("johomu.cli.johomu.load_settings", return_value={"sources": [], "mcp": mcp}),
+                patch("johomu.cli.johomu.validate_settings"),
+                patch("johomu.cli.print") as mock_print,
+                patch("johomu.cli.sys.argv", ["johomu", "--check-config"]),
+                patch("johomu.cli.sys.exit", side_effect=SystemExit) as mock_exit,
+            ):
+                with pytest.raises(SystemExit):
+                    cli.main()
+            mock_exit.assert_called_once_with(expected_exit)
+            said = " ".join(str(c.args[0]) for c in mock_print.call_args_list)
+            assert ("Note: no sources are configured" in said) is (expected_exit == 0)
 
     def test_main_check_config_rejects_a_broken_stored_control(self, tmp_path, monkeypatch, capsys):
         """--check-config fails when a stored control is structurally wrong.
@@ -1524,22 +1572,19 @@ class TestMaybeStartMcpServer:
         start.assert_called_once_with(self.ENABLED_SETTINGS, "/etc/johomu/settings.yaml", supervisor=None, pool=None)
         assert result is start.return_value
 
-    def test_main_does_not_start_mcp_server_when_nothing_configured(self):
-        """maybe_start_mcp_server() runs after the nothing-to-collect check, not
-        before - starting it (a bind, a thread, possible state-file writes) for a
-        config with nothing to collect is pure waste on what's meant to be a clean
-        early exit, and configured_sources() would expose nothing over MCP anyway
-        with sources: empty."""
+    def test_main_starts_the_mcp_server_when_nothing_is_configured_yet(self):
+        """With sources: empty the server is how a first collector is added, so it starts
+        rather than the process exiting early."""
         with (
             patch("johomu.cli.signal.signal"),
             patch("johomu.cli.johomu.load_settings", return_value={"mcp": dict(self.ENABLED_SETTINGS["mcp"])}),
-            patch("johomu.cli.maybe_start_mcp_server") as mock_start,
+            patch("johomu.cli.johomu.writer.configure"),
+            patch("johomu.cli.maybe_start_mcp_server", return_value=MagicMock()) as mock_start,
+            patch("johomu.cli.run_workers"),
             patch("johomu.cli.sys.argv", ["johomu"]),
-            patch("johomu.cli.sys.exit", side_effect=SystemExit(1)),
         ):
-            with pytest.raises(SystemExit):
-                cli.main()
-        mock_start.assert_not_called()
+            cli.main()
+        mock_start.assert_called_once()
 
 
 class TestStreamSink:
@@ -2210,11 +2255,23 @@ class TestReloadingThePool:
         assert not outcome["applied"]
         assert [record.levelname for record in caplog.records if "interval" in record.getMessage()] == ["ERROR"]
 
-    def test_settings_with_nothing_to_collect_are_refused(self):
+    def test_settings_with_nothing_to_collect_are_refused_without_the_mcp_server(self):
         pool = self._pool(self.SETTINGS)
         outcome, _ = self._reload(pool, {**self.SETTINGS, "sources": []})
         assert outcome == {"applied": False, "error": "nothing would be collected"}
         assert len(pool._workers) == 2
+
+    def test_with_the_mcp_server_up_every_collector_can_be_removed_and_one_added_again(self, caplog):
+        pool = self._pool(self.SETTINGS)
+        pool.stay_up = True
+        outcome, _ = self._reload(pool, {**self.SETTINGS, "sources": []})
+        assert outcome["applied"] and sorted(outcome["stopped"]) == ["openmeteo", "speedtest"]
+        assert pool._workers == {}
+        with caplog.at_level(logging.ERROR):
+            pool.supervise()  # no workers is not every worker stopped
+        assert "has stopped" not in caplog.text
+        outcome, _ = self._reload(pool, {**self.SETTINGS, "sources": ["speedtest"]})
+        assert outcome["started"] == ["speedtest"]
 
     def test_requests_waiting_together_are_applied_by_one_reload(self):
         pool = self._pool(self.SETTINGS)

@@ -507,8 +507,7 @@ write `settings.yaml`, so credentials, device addresses, the database, the MCP s
 settings and every opt-in, `collectors.mcp_write` included, cannot be changed or read this way.
 
 A change is checked whole, by the same checks as startup, before anything is written.  One that
-would be refused at startup, that leaves nothing to collect, or that removes a source a stored
-control reads, is refused with the reason and changes nothing.  Every accepted change is logged
+would be refused at startup, or that removes a source a stored control reads, is refused with the reason and changes nothing.  Every accepted change is logged
 at INFO, one line per setting with its old and new value.
 
 A change that adds or removes MCP tools or resources restarts the MCP server, which ends every
@@ -1134,7 +1133,7 @@ Usage
 > &emsp; -d, --dump            dump the data to the console one time and exit. This requires a source to be specified  
 > &emsp; -p, --print           print the raw data rather than sending it to InfluxDB  
 > &emsp; -s, --source SOURCE   the source of the data to send to InfluxDB (hue, zappi, etc.). If this parameter is omitted, all sources in the settings file
-> &emsp;                       'sources' list are started. If no sources are configured, the process logs that plainly and exits.  
+> &emsp;                       'sources' list are started. If no sources are configured, the process logs that plainly and exits, unless the MCP server is enabled, through which they can be added.  
 > &emsp; --control CONTROL     run one stored control as this process, rather than collecting. One process per control; the supervisor starts these, and an
 > &emsp;                       operator rarely does  
 > &emsp; --heartbeat-fd HEARTBEAT_FD  an inherited pipe to beat down once per cycle, so a supervisor can tell a slow control from a dead one. Set by the supervisor
@@ -1145,7 +1144,7 @@ Usage
 | Code | Meaning |
 |------|---------|
 | 0 | Normal exit |
-| 1 | A condition that requires manual intervention and never resolves itself by waiting: a fatal configuration error (missing/invalid settings, unknown source name), or nothing to collect (`sources:` empty/absent with no `-s`/`--source`, or every configured instance of a requested source is unusable - e.g. a Hue install whose bridges have no tokens), or every collector has stopped on a configuration problem while it runs.  With the MCP server enabled, that last case does not exit: the service keeps running and says so, so the log can be read and the collector settings fixed through the MCP server. Under the packaged systemd service, this exit code is marked `RestartPreventExitStatus`, so the service is not respawned for any of these causes - see "After installing" below. |
+| 1 | A condition that requires manual intervention and never resolves itself by waiting: a fatal configuration error (missing/invalid settings, unknown source name), or nothing to collect (`sources:` empty/absent with no `-s`/`--source`, or every configured instance of a requested source is unusable - e.g. a Hue install whose bridges have no tokens), or every collector has stopped on a configuration problem while it runs.  With the MCP server enabled and no `-s`/`--source`, neither nothing to collect nor every collector stopped exits: the service keeps running and says so, so the log can be read and collectors added or fixed through the MCP server. Under the packaged systemd service, this exit code is marked `RestartPreventExitStatus`, so the service is not respawned for any of these causes - see "After installing" below. |
 | 2 | Connection error (a transient failure talking to a source's API or InfluxDB) in `--dump` mode only - there's no worker loop to retry a one-shot dump with backoff. In continuous mode (single- or multi-source), connection errors are always retried with backoff instead of exiting. |
 
 Upgrading
