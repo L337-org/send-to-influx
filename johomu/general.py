@@ -7,12 +7,12 @@ __license__ = "MIT"
 # pylint: disable=import-outside-toplevel
 import copy
 import datetime
+import grp
 import ipaddress
 import logging
 import math
 import os
 import re
-import grp
 import stat
 import sys
 import time

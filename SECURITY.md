@@ -45,15 +45,16 @@ being deliberate about are credential storage and TLS verification:
   re-asked, blank and contextless, on every subsequent package upgrade.)
 - **`enforce_permissions` (settings.yaml key)**: if `settings.yaml` is readable by group/other *and*
   actually contains a real credential (not just placeholder or systemd-creds-sentinel text),
-  `johomu` always logs a warning. Setting `enforce_permissions: true` additionally refuses to
-  start until the permissions are fixed. This key defaults to `false` when absent, so any
-  `settings.yaml` from before this feature existed keeps working with just the warning; new installs
-  (packaged or a fresh copy of `example_settings.yaml`) ship it as `true`. A packaged install's
-  `settings.yaml` is `root:johomu 640`: the service reads it through its group and cannot change it,
-  and the check counts that group read as the service's own.  Any other group, or anyone else,
-  being able to read a file with a real credential in it is what the check catches. An upgrade never resets permissions/ownership you've since changed
-  yourself - they're only set when `postinst` creates the file in the first place (a genuinely
-  fresh install, or a `settings.yaml` that's been deleted since).
+  `johomu` always logs a warning.  Setting `enforce_permissions: true` additionally refuses to
+  start until the permissions are fixed.  This key defaults to `false` when absent, so any
+  `settings.yaml` from before this feature existed keeps working with just the warning; new
+  installs (packaged or a fresh copy of `example_settings.yaml`) ship it as `true`.  A packaged
+  install's `settings.yaml` is `root:johomu 640`: the service reads it through its group and
+  cannot change it, and the check counts that group read as the service's own.  Any other group,
+  or anyone else, being able to read a file with a real credential in it is what the check
+  catches.  An upgrade never resets permissions or ownership you have since changed yourself:
+  they are set only when `postinst` creates the file (a fresh install, or a `settings.yaml` that
+  has been deleted since).
 - **TLS verification defaults differ by source, deliberately**: the `influx` block defaults to
   verifying TLS certificates (`insecure: true` is an explicit opt-out); the `hue` block defaults
   the other way (`insecure: true`, i.e. verification skipped), since Hue bridges are commonly
