@@ -303,9 +303,12 @@ move into `systemd-creds`.
 - **The OAuth state file lives in the systemd `StateDirectory`, not `/etc`.** `/etc/johomu`
   stays root-owned; the service user must never get write access to the directory holding
   `settings.yaml` and the credential store.
-- **The collector settings, `collectors.yaml`, live in the `StateDirectory` too, and root writes
-  there only as the service user** (`runuser -u johomu`): the directory is the service's, so a path
-  in it may be a symlink it planted.  Which file a setting belongs in is `johomu/settings_split.py`.
+- **The collector settings, `collectors.yaml`, live in the `StateDirectory` too, and root never
+  writes there by path**: the directory is the service's, so a path in it may be a symlink it
+  planted.  A maintainer script writes as the service user (`runuser -u johomu`); the credential
+  CLI, which root runs, writes through `_atomic_write`, which refuses a symlink in a directory it
+  does not trust and gives the file back to its owner.  Which file a setting belongs in is
+  `johomu/settings_split.py`.
 - **An install made under the old name, `send-to-influx`, is copied across, never moved.**  The
   empty `send-to-influx` package built beside johomu brings johomu in on an ordinary upgrade;
   johomu's `postinst` copies the old configuration (split by `johomu/migrate_settings.py`),

@@ -312,8 +312,8 @@ if { [ -z "$2" ] && [ "$MIGRATED" = 0 ]; } || [ "${DEBCONF_RECONFIGURE:-}" = "1"
         fi
     }
 
-    # $1 = section name. Back-fills a top-level settings.yaml section from the
-    # shipped example when it's missing. Needed because settings.yaml is written
+    # $1 = section name. Back-fills a top-level section from the shipped example
+    # when it's missing, into whichever file it belongs in. Needed because settings.yaml is written
     # once at install time and never rewritten by an upgrade (deliberate - see
     # build-deb.sh), so any section added by a LATER release is absent for exactly
     # the installs that have been running longest. Without this, --set-field fails
@@ -323,7 +323,7 @@ if { [ -z "$2" ] && [ "$MIGRATED" = 0 ]; } || [ "${DEBCONF_RECONFIGURE:-}" = "1"
     ensure_section() {
         if ! "$CLI" --ensure-section "$1" >/dev/null; then
             CLI_FAILED=1
-            echo "johomu: could not add the '$1:' section to /etc/johomu/settings.yaml - copy it from /usr/share/johomu/example_settings.yaml by hand." >&2
+            echo "johomu: could not add the '$1:' section - copy it by hand from /usr/share/johomu/example_settings.yaml into /etc/johomu/settings.yaml, or from /usr/share/johomu/example_collectors.yaml into /var/lib/johomu/collectors.yaml, whichever has it." >&2
         fi
     }
 
@@ -331,7 +331,7 @@ if { [ -z "$2" ] && [ "$MIGRATED" = 0 ]; } || [ "${DEBCONF_RECONFIGURE:-}" = "1"
     set_field() {
         if ! "$CLI" --set-field "$1" "$2" >/dev/null; then
             CLI_FAILED=1
-            echo "johomu: could not write '$1' to settings.yaml - edit it by hand." >&2
+            echo "johomu: could not write '$1' - set it by hand in /etc/johomu/settings.yaml, or in /var/lib/johomu/collectors.yaml for a collector setting." >&2
         fi
     }
 

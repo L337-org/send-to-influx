@@ -410,8 +410,8 @@ cp "$REPO_ROOT/UPGRADING.md" "$PKG_ROOT/usr/share/johomu/UPGRADING.md"
 # systemd unit (format-agnostic, stays at the top of packaging/) and .deb-specific maintainer scripts.
 # Under /usr/lib, not /lib: /lib is a link to it on every supported release, and from Debian 13 no
 # other package ships under /lib/systemd/system, so dpkg warned on removal that the directory,
-# owned by this package alone, was not empty.  Moving a file between the two names in a later
-# upgrade can lose it on a merged-/usr system, which is why this was settled before any release.
+# owned by this package alone, was not empty.  Moving a file between the two names in an upgrade
+# can lose it on a merged-/usr system, so the unit stays where it is.
 cp "$REPO_ROOT/packaging/johomu.service" "$PKG_ROOT/usr/lib/systemd/system/johomu.service"
 cp "$REPO_ROOT/packaging/deb/preinst" "$PKG_ROOT/DEBIAN/preinst"
 cp "$REPO_ROOT/packaging/deb/postinst" "$PKG_ROOT/DEBIAN/postinst"
@@ -488,8 +488,8 @@ echo "Built $OUT_FILE"
 # under that name gets an ordinary upgrade to a newer send-to-influx, and depending on johomu
 # brings johomu in with it; johomu's postinst then carries the old install across.  Its own
 # scripts stop and disable the old service and, on purge, remove what the old name left behind.
-# Built with every release, not only the first, so the APT repository, which keeps the last few
-# releases, never stops offering the hand-over to a machine that has not upgraded for a while.
+# Built with every release, not only the first, so that whichever releases the APT repository
+# (L337-org/apt) still serves, a machine that has not upgraded for a while finds the hand-over.
 OLD_PKG_NAME="send-to-influx"
 OLD_ROOT="$BUILD_DIR/transitional"
 # /etc/send-to-influx ships empty, as the old release shipped it: dpkg then keeps owning the

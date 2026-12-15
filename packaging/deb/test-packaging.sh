@@ -775,8 +775,8 @@ PYEOF
 fi
 
 # --- Scenario: upgrade over the latest published johomu release ---------------
-# Proves new-over-released rather than only new-over-new.  Skipped until a release carries a
-# package named johomu: before that, the hand-over scenario above is the upgrade path.
+# Proves new-over-released rather than only new-over-new.  Skipped when the latest release has no
+# johomu package to download; the hand-over scenarios above cover the upgrade from send-to-influx.
 if [ "${SKIP_RELEASE_UPGRADE:-0}" != 1 ]; then
     RELEASED_DEB=""
     auth=()

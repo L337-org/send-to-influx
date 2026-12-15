@@ -35,9 +35,9 @@ Homepage = "https://github.com/L337-org/johomu"
 [project.scripts]
 johomu = "johomu.cli:main"
 johomu-set-credential = "johomu.credential_cli:main"
-# The names before the rename, kept because an installed system runs them: the packaged unit's
-# ExecStart and the /usr/sbin symlink build-deb.sh makes.  test_repo_hygiene.py fails if either
-# names a command not declared here.
+# The names before the rename, kept so that whatever starts a source checkout by its old command
+# (its own unit, cron, a script) keeps working after `uv sync`.  The package itself uses only the
+# new names.
 send-to-influx = "johomu.cli:main"
 send-to-influx-set-credential = "johomu.credential_cli:main"
 
