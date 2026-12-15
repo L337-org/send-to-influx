@@ -1843,7 +1843,8 @@ class TestAWorkerPicksUpChangedSettings:
     def test_a_rebuilt_worker_counts_its_next_collection_from_the_last_one(self):
         """Collected at 1000 on a 600s interval, then changed to 60s at 1100: the next
         collection is at 1060, which has passed, so it is due now - not at 1700, as the old
-        interval had it, and not at 1160, as a restart would."""
+        interval had it, and not at 1160, as a restart would. Once only: the one after is a
+        full interval later, not 1120 caught up at once."""
         old, new = self._handler(600), self._handler(60)
         control = cli.WorkerControl()
         clock = {"now": 1000.0}
@@ -1854,8 +1855,10 @@ class TestAWorkerPicksUpChangedSettings:
             if len(asked) == 2:
                 clock["now"] = 1100.0
                 control.rebuild()
-            elif len(asked) == 3:
+                return
+            if len(asked) == 5:
                 raise SystemExit(0)
+            clock["now"] += seconds
 
         args = SimpleNamespace(print=False, dump=False, settings=None)
         with (
@@ -1868,7 +1871,8 @@ class TestAWorkerPicksUpChangedSettings:
                 cli.create_source_worker(("speedtest", None), 0, args, set(), {}, control=control)()
         assert get_class.call_count == 2
         old.session.close.assert_called_once()
-        assert asked == [0, 600, 0]
+        # Then 60s apart from the collection just made, never a run of back-to-back catch-ups.
+        assert asked == [0, 600, 0, 60, 60]
 
     def test_a_longer_interval_waits_out_the_difference(self):
         old, new = self._handler(60), self._handler(600)
@@ -1945,6 +1949,35 @@ class TestAWorkerPicksUpChangedSettings:
             with pytest.raises(SystemExit):
                 cli.create_source_worker(("speedtest", None), 0, args, set(), {}, control=control)()
         assert asked == [0, cli.get_backoff_delay(1), 0]
+
+    def test_a_worker_fixed_after_a_long_outage_does_not_catch_up_what_it_missed(self):
+        """Last collected two hours ago on a 60s interval: one collection now, then every 60s,
+        not 120 at once."""
+        old, new = self._handler(60), self._handler(60)
+        control = cli.WorkerControl()
+        clock = {"now": 1000.0}
+        asked = []
+
+        def pause(_control, seconds):
+            asked.append(seconds)
+            if len(asked) == 2:
+                clock["now"] = 1000.0 + 7200
+                control.rebuild()
+                return
+            if len(asked) == 5:
+                raise SystemExit(0)
+            clock["now"] += seconds
+
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", side_effect=[old, new]),
+            patch("johomu.cli.time.time", side_effect=lambda: clock["now"]),
+            patch("johomu.cli._pause", side_effect=pause),
+            patch("johomu.cli.maybe_send_heartbeat"),
+        ):
+            with pytest.raises(SystemExit):
+                cli.create_source_worker(("speedtest", None), 0, args, set(), {}, control=control)()
+        assert asked == [0, 60, 0, 60, 60]
 
     def test_a_retired_worker_stops_during_a_long_wait_without_collecting_again(self):
         handler = self._handler(3600)
@@ -2080,6 +2113,41 @@ class TestReloadingThePool:
         assert not any(entry[0].wake.is_set() for entry in pool._workers.values())
         assert "were not reloaded" in caplog.text
 
+    def test_settings_leaving_only_workers_stopped_by_their_configuration_are_refused(self):
+        """Applied, it would meet the pool's exit 1 a second later and take the service down."""
+        pool = self._pool(self.SETTINGS)
+        pool.stopped_units.add(("openmeteo", None))
+        outcome, _ = self._reload(pool, {**self.SETTINGS, "sources": ["openmeteo"]})
+        assert outcome == {
+            "applied": False,
+            "error": "every collector left would be one already stopped by a configuration problem: 'openmeteo'",
+        }
+        assert set(pool._workers) == {("speedtest", None), ("openmeteo", None)}
+        assert not pool._workers[("speedtest", None)][0].retired
+
+    def test_a_stopped_worker_whose_settings_change_may_be_all_that_is_left(self):
+        pool = self._pool(self.SETTINGS)
+        pool.stopped_units.add(("openmeteo", None))
+        fixed = {**self.SETTINGS, "sources": ["openmeteo"], "openmeteo": {**self.SETTINGS["openmeteo"], "interval": 60}}
+        outcome, _ = self._reload(pool, fixed)
+        assert outcome["applied"] and outcome["rebuilt"] == ["openmeteo"]
+
+    def test_a_refusal_is_logged_once_and_not_at_critical(self, caplog, tmp_path, monkeypatch):
+        """load_settings logs a refusal at CRITICAL for startup, which exits on it; a reload
+        carries on, so the pool reads quietly and says it once."""
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        settings_file = tmp_path / "settings.yaml"
+        write_settings_text(
+            settings_file,
+            "influx: {url: 'http://x', token: t, org: o}\nsources: [speedtest]\nspeedtest: {db: s, interval: x}\n",
+        )
+        pool = self._pool(self.SETTINGS)
+        pool.args.settings = str(settings_file)
+        with caplog.at_level(logging.INFO):
+            outcome = pool.reload()
+        assert not outcome["applied"]
+        assert [record.levelname for record in caplog.records if "interval" in record.getMessage()] == ["ERROR"]
+
     def test_settings_with_nothing_to_collect_are_refused(self):
         pool = self._pool(self.SETTINGS)
         outcome, _ = self._reload(pool, {**self.SETTINGS, "sources": []})
@@ -2100,6 +2168,24 @@ class TestReloadingThePool:
         pool.stop()
         assert all(entry[0].retired for entry in pool._workers.values())
 
+    def test_stopping_the_pool_waits_for_its_workers_to_finish(self):
+        """What lets a stream on a daemon thread disconnect from its broker: the pool does not
+        return until each worker has left, within WORKER_STOP_SECONDS all told."""
+        pool = self._pool(self.SETTINGS)
+        finished = []
+        for unit, entry in pool._workers.items():
+            control = entry[0]
+
+            def worker(control=control, unit=unit):
+                control.wake.wait()
+                time.sleep(0.2)
+                finished.append(unit)
+
+            entry[2] = threading.Thread(target=worker, daemon=True)
+            entry[2].start()
+        pool.stop()
+        assert sorted(finished) == sorted(pool._workers)
+
     def test_a_dead_worker_is_restarted_but_a_retired_one_is_not(self):
         pool = self._pool(self.SETTINGS)
         for entry in pool._workers.values():
@@ -2110,7 +2196,7 @@ class TestReloadingThePool:
         spawn.assert_called_once_with(pool._workers[("speedtest", None)][1])
 
     def test_the_only_worker_stopping_on_its_configuration_exits_one(self):
-        """As a single worker always has: nothing is collecting, and waiting changes nothing."""
+        """Nothing is collecting, and waiting changes nothing."""
         pool = self._pool({**self.SETTINGS, "sources": ["speedtest"]})
         pool.stopped_units.add(("speedtest", None))
         pool._workers[("speedtest", None)][2].is_alive.return_value = False

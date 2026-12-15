@@ -85,8 +85,8 @@ POSTing to InfluxDB are all handled once, in one place.
   `ruff` and `pydoclint` enforce them. The Sphinx `:param:`/`:rtype:` form is rejected.
 - Raise `SourceConnectionError` for a transient problem talking to a source's API (network error,
   bad auth, bad response) - the worker loop retries these with backoff. Raise `ConfigError` for a
-  fatal, non-retryable problem (missing/invalid settings, unknown source) - these exit immediately
-  in single-source mode, or stop just that source's worker in multi-source mode, without retrying.
+  fatal, non-retryable problem (missing/invalid settings, unknown source) - these stop that
+  source's worker without retrying, and exit 1 where it was the only worker running.
   Don't call `sys.exit()` directly from library code (`johomu/`) - only `johomu/cli.py` itself
   should ever call `sys.exit()`.
 - Mock `load_settings`, HTTP calls, and file I/O in tests so they run without real config or

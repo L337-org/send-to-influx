@@ -66,15 +66,18 @@ own thread within a second, through `reload()`, and the request's `outcome` says
 
 - **Only the workers whose settings changed are touched.** An unchanged worker keeps running,
   timer and all. A changed one is rebuilt and keeps its schedule: its next collection is counted
-  from its last one with the new interval and time of day, so a change never causes an
-  off-schedule collection. A source that left the list stops; one that joined starts after the
+  from its last one with the new interval and time of day, but never earlier than now
+  (`_rescheduled()`), because a schedule left in the past is caught up in a burst of
+  back-to-back collections. A slot already passed is taken now, once. A source that left the list stops; one that joined starts after the
   stagger. A worker stopped by a `ConfigError` starts again when its settings change, since the
   change may be the fix.
 - **"Changed" is compared wide** (`_unit_settings()`): everything but the other sources'
   sections and the pool's own keys. A needless rebuild costs a handler and keeps the schedule;
   a missed one leaves a worker on old settings.
-- **A refused reload changes nothing**: settings that fail `load_settings()`, or that leave
-  nothing to collect, are logged and reported in the outcome, and every worker carries on.
+- **A refused reload changes nothing**: settings that fail `load_settings()`, that leave
+  nothing to collect, or that leave only workers already stopped by a `ConfigError` (which would
+  meet the pool's exit 1) are reported in the outcome and logged once, at ERROR, and every
+  worker carries on. `load_settings(report=False)` keeps its startup CRITICAL lines out of it.
 - **Workers wait on their `WorkerControl.wake`, never `time.sleep`** (`_pause()`), or a stop or
   rebuild would wait out an interval of hours. A collection under way finishes on the settings
   it started with.

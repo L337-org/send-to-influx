@@ -1630,7 +1630,7 @@ def _validate_myenergi_devices(settings, sources):
     return errors, warnings
 
 
-def validate_settings(settings, source=None, settings_path="settings.yaml", warn=False):
+def validate_settings(settings, source=None, settings_path="settings.yaml", warn=False, report=True):
     """Validate required keys in a parsed settings dictionary.
 
     Args:
@@ -1645,6 +1645,8 @@ def validate_settings(settings, source=None, settings_path="settings.yaml", warn
             won't be collected). Off by default because this function runs inside ``load_settings()``, which every
             ``DataHandler`` construction calls - only ``--check-config`` opts in, so the same line isn't repeated per
             source and per retry
+        report (bool): whether to log each error at CRITICAL before raising, as startup needs; a
+            caller that carries on after a refusal and reports it itself passes False
 
     Raises:
         ConfigError: if any required settings are missing or invalid
@@ -1707,7 +1709,7 @@ def validate_settings(settings, source=None, settings_path="settings.yaml", warn
     errors.extend(_validate_controls_block(settings))
     _log_config_warnings(hue_warnings, settings_path, warn)
     if errors:
-        for error in errors:
+        for error in errors if report else ():
             logging.critical("%s: %s", settings_path, error)
         raise ConfigError("; ".join(errors))
 
@@ -1952,7 +1954,7 @@ def settings_path_for(settings_file=None):
     return settings_path
 
 
-def load_settings(settings_file=None):
+def load_settings(settings_file=None, report=True):
     """Load settings from a YAML file and return as a dictionary.
 
     When the resolved path does not exist and ends with ``.yaml``, the function
@@ -1961,6 +1963,9 @@ def load_settings(settings_file=None):
     Args:
         settings_file (str or None): path to the settings file (absolute, or relative to the project root); defaults to
             ``settings.yaml`` in the project root when omitted
+        report (bool): whether to log a refusal at CRITICAL before raising it.  Startup needs
+            that, since the service exits on it before its own logging is set up; a caller that
+            carries on after a refusal, and reports it once itself, passes False
 
     Returns:
         dict: parsed settings dictionary
@@ -1975,28 +1980,33 @@ def load_settings(settings_file=None):
             settings = yaml.safe_load(f)
 
         if not isinstance(settings, dict) or not settings:
-            logging.critical("Invalid or empty configuration in %s. Please check %s.", settings_path, settings_path)
+            if report:
+                logging.critical("Invalid or empty configuration in %s. Please check %s.", settings_path, settings_path)
             raise ConfigError(f"Invalid or empty configuration in {settings_path}")
 
         raw_settings_snapshot = copy.deepcopy(settings)
         _enforce_settings_file_permissions(settings_path, raw_settings_snapshot)
-        settings = _with_collector_settings(settings, settings_path, settings_file)
+        settings = _with_collector_settings(settings, settings_path, settings_file, report)
         settings = apply_credential_substitution(settings)
         settings = _clear_unsubstituted_credential_sentinels(settings)
 
-        validate_settings(settings, settings_path=settings_path)
+        validate_settings(settings, settings_path=settings_path, report=report)
         return settings
     except FileNotFoundError:
-        logging.critical(
-            "%s not found. Make sure you copy example_settings.yaml to %s and edit it.", settings_path, settings_path
-        )
+        if report:
+            logging.critical(
+                "%s not found. Make sure you copy example_settings.yaml to %s and edit it.",
+                settings_path,
+                settings_path,
+            )
         raise ConfigError(f"{settings_path} not found") from None
     except yaml.YAMLError as e:
-        logging.critical("Error in %s - %s", settings_path, e)
+        if report:
+            logging.critical("Error in %s - %s", settings_path, e)
         raise ConfigError(f"Error in {settings_path} - {render_external(e)}") from e
 
 
-def _with_collector_settings(settings, settings_path, settings_file):  # noqa: DOC503
+def _with_collector_settings(settings, settings_path, settings_file, report=True):  # noqa: DOC503
     """Return the fixed settings combined with the collector settings beside them.
 
     The collector settings live in their own file in the state directory, which the service can
@@ -2009,6 +2019,7 @@ def _with_collector_settings(settings, settings_path, settings_file):  # noqa: D
         settings_path (str): where they were read from, for messages
         settings_file (str or None): the settings path the process was started with, which
             anchors the state directory off systemd
+        report (bool): whether to log a refusal before raising it; see :func:`load_settings`
 
     Returns:
         dict: the merged settings
@@ -2024,17 +2035,18 @@ def _with_collector_settings(settings, settings_path, settings_file):  # noqa: D
     except FileNotFoundError:
         collectors = None
     except yaml.YAMLError as e:
-        raise _refused(f"Error in {collectors_file} - {render_external(e)}") from e
+        raise _refused(f"Error in {collectors_file} - {render_external(e)}", report) from e
     except OSError as e:
         # Most often a hand run by a user who cannot enter the service's state directory.
         raise _refused(
             f"could not read the collector settings in {collectors_file}: {render_external(e)}.  "
-            "Run it as root or as the service's user, or name another directory with --state-dir"
+            "Run it as root or as the service's user, or name another directory with --state-dir",
+            report,
         ) from e
     if collectors is None:
         collectors = {}
     if not isinstance(collectors, dict):
-        raise _refused(f"{collectors_file} must hold a mapping of settings (got {type(collectors).__name__})")
+        raise _refused(f"{collectors_file} must hold a mapping of settings (got {type(collectors).__name__})", report)
     errors = []
     in_fixed = misplaced(settings, FIXED)
     if in_fixed:
@@ -2047,11 +2059,13 @@ def _with_collector_settings(settings, settings_path, settings_file):  # noqa: D
             f"{collectors_file} holds fixed settings, which belong in {settings_path}: {render_values(in_collector)}"
         )
     if errors:
-        raise _refused("; ".join(errors) + '.  See the README\'s "Settings files" section for which settings go where.')
+        raise _refused(
+            "; ".join(errors) + '.  See the README\'s "Settings files" section for which settings go where.', report
+        )
     return merge(settings, collectors)
 
 
-def _refused(message):
+def _refused(message, report=True):
     """Log a refusal of the collector settings and return the error to raise.
 
     Logged as well as raised, as every other refusal in :func:`load_settings` is: the service
@@ -2060,11 +2074,13 @@ def _refused(message):
 
     Args:
         message (str): what is wrong, naming the file
+        report (bool): whether to log it; see :func:`load_settings`
 
     Returns:
         ConfigError: the error to raise
     """
-    logging.critical("%s", message)
+    if report:
+        logging.critical("%s", message)
     return ConfigError(message)
 
 

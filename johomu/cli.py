@@ -85,8 +85,9 @@ SHUTDOWN = threading.Event()
 SUPERVISOR_JOIN_MARGIN_SECONDS = DEFAULT_POLL_SECONDS + 2.0
 
 # How long the pool waits, all told, for its workers to stop when the process does: long enough
-# for a streaming source to leave its network loop, which checks for a stop about once a second,
-# and disconnect from the broker, rather than leaving the broker to reap the session.
+# for a streaming source to leave its network loop, which checks for a stop every
+# johomu.mqtt.LOOP_INTERVAL, and disconnect from the broker, rather than leaving the broker to
+# reap the session.
 WORKER_STOP_SECONDS = 5.0
 
 
@@ -264,7 +265,7 @@ def stream_source_data(source, args, data_handler, should_stop, on_activity=None
         data_handler (johomu.mqtt.MqttDataHandler): the source's streaming DataHandler instance
         should_stop (threading.Event): set to end the stream and return
         on_activity (collections.abc.Callable or None): optional no-arg callback stamped on each write/tick, so the
-            multi-source stall watchdog sees a live stream making progress
+            pool's stall watchdog sees a live stream making progress
     """
     sink = _StreamSink(source, args, data_handler, on_activity)
     data_handler.stream_mqtt_messages(
@@ -528,6 +529,32 @@ def _next_update(data_handler, next_update, started, interval):
     return following
 
 
+def _rescheduled(data_handler, scheduled_at, started_at):
+    """Return when a rebuilt worker collects next, from its last collection and its new settings.
+
+    The new interval counted from the last collection, as though it had been in force all
+    along, but **never earlier than now**: a schedule left in the past would be caught up one
+    collection after another with no wait between them, a burst of exactly the off-schedule
+    collections a reload exists to avoid.  So a slot already passed is taken now, once, and a
+    time of day is the first one from now.
+
+    Args:
+        data_handler (DataHandler): the rebuilt handler, whose settings name the interval and
+            time of day
+        scheduled_at (float): when the last successful collection was scheduled
+        started_at (float): when it actually started
+
+    Returns:
+        float: the epoch time of the next collection
+    """
+    interval = data_handler.source_settings["interval"]
+    now = time.time()
+    at = _collect_at(data_handler)
+    if at is None:
+        return max(scheduled_at + interval, now)
+    return next_collection_time(max(started_at + interval, now), at)
+
+
 def _first_collection(label, data_handler, earliest):
     """Return when a source with a time of day collects first, and say so in the log.
 
@@ -678,8 +705,8 @@ def create_source_worker(unit, source_start_delay, args, stopped_sources, last_a
 class _SourceWorker:
     """One work unit's collection loop; see :func:`create_source_worker`.
 
-    Called to run, and every call starts from the beginning, which is what a worker whose
-    thread died and was started again has always done.
+    Called to run, and every call starts from the beginning: the pool calls it again on a new
+    thread when the last one died, and whatever state that one held is not to be trusted.
     """
 
     def __init__(self, unit, source_start_delay, args, stopped_sources, last_activity, control):
@@ -751,9 +778,7 @@ class _SourceWorker:
         """Build the handler from the settings as they now are, and schedule from them."""
         self.handler = johomu.get_class(self.source, self.args.settings, instance=self.instance)
         if self.rebuilt and self.last_collection is not None:
-            scheduled_at, started_at = self.last_collection
-            interval = self.handler.source_settings["interval"]
-            self.next_update = _next_update(self.handler, scheduled_at, started_at, interval)
+            self.next_update = _rescheduled(self.handler, *self.last_collection)
             _stamp_activity(self.last_activity, self.unit, until=self.next_update)
         elif not self.scheduled and _collect_at(self.handler) is not None:
             # The first collection waits for the time of day, not only the stagger:
@@ -1521,9 +1546,10 @@ def main() -> None:
         _dump_source_and_exit(units, args)
 
     if args.source and len(units) == 1:
-        # A source named on the command line runs on this thread, as it always has. Everything
-        # from the sources: list goes to the pool, even one worker, because that is what can
-        # take on a second when the list changes.
+        # A source named on the command line runs on this thread, so that a signal unwinds
+        # through a streaming source's finally and it disconnects. Everything from the sources:
+        # list goes to the pool, even one worker, because that is what can take on a second when
+        # the list changes.
         run_one_worker(units[0], args)
         return
     run_workers(units, args, settings.get("stagger_seconds", DEFAULT_STAGGER_SECONDS), settings)
@@ -1575,9 +1601,9 @@ def _dump_source_and_exit(units, args):
 def run_one_worker(unit, args) -> None:
     """Run a single work unit on this thread, in either print or send mode.
 
-    Used for a source named with ``--source`` that has one worker, which is how it has
-    always run: a signal raises SystemExit on this thread and unwinds through the MQTT
-    transport's ``finally`` to disconnect.  Not reloadable, since the command line chose it.
+    Used for a source named with ``--source`` that has one worker: a signal raises SystemExit
+    on this thread and unwinds through the MQTT transport's ``finally`` to disconnect.  Not
+    reloadable, since the command line chose what runs.
     Everything else goes to ``run_workers()``, whose pool is.
 
     Args:
@@ -1596,7 +1622,7 @@ def run_one_worker(unit, args) -> None:
             if data_handler is None:
                 data_handler = johomu.get_class(source, args.settings, instance=instance)
                 if not scheduled and _collect_at(data_handler) is not None:
-                    # As in the multi-source worker: the first collection waits for the time of
+                    # As in the pool's workers: the first collection waits for the time of
                     # day, and only the first, so a retry keeps its backoff.
                     next_update = _first_collection(label, data_handler, next_update)
                     time.sleep(max(0, next_update - time.time()))
@@ -1781,8 +1807,9 @@ class WorkerPool:
         """Restart a worker that died, and warn about one that stopped making progress.
 
         A worker that gave up on a configuration problem is left stopped.  Where it was the only
-        one, the process exits 1, as a single worker always has: nothing is collecting, and
-        waiting changes nothing.
+        one, the process exits 1: nothing is collecting, and waiting changes nothing.  A reload
+        never brings that about, since :meth:`reload` refuses settings that would leave only
+        stopped workers.
         """
         for unit, entry in self._workers.items():
             control, worker, thread = entry
@@ -1832,25 +1859,27 @@ class WorkerPool:
             ``rebuilt`` and ``stopped``; where not, ``error``, saying why
         """
         try:
-            settings = johomu.load_settings(self.args.settings)
+            # Quietly: load_settings logs a refusal at CRITICAL for startup, which exits on it,
+            # where here the service carries on and _refuse reports it once.
+            settings = johomu.load_settings(self.args.settings, report=False)
         except ConfigError as exc:
             return self._refuse(f"the settings cannot be used: {exc}")
         units = johomu.expand_sources(_requested_sources(settings, self.args), settings)
         if not units:
             return self._refuse("nothing would be collected")
-        wanted = set(units)
-        stopped = [unit for unit in self._workers if unit not in wanted]
+        stopped, rebuilt, started = self._changes(settings, units)
+        if all(unit in self.stopped_units and unit not in rebuilt for unit in units):
+            # Every worker left would be one its configuration already stopped, and unchanged, so
+            # still stopped: nothing would collect.
+            return self._refuse(
+                "every collector left would be one already stopped by a configuration problem: "
+                + render_values([worker_label(*unit) for unit in units])
+            )
         for unit in stopped:
             self._workers.pop(unit)[0].retire()
             self.stopped_units.discard(unit)
             self.stalled_units.discard(unit)
             self.last_activity.pop(unit, None)
-        rebuilt, started = [], []
-        for unit in units:
-            if unit not in self._workers:
-                started.append(unit)
-            elif _unit_settings(settings, unit[0]) != _unit_settings(self.settings, unit[0]):
-                rebuilt.append(unit)
         for unit in rebuilt:
             if unit in self.stopped_units:
                 # It gave up on a configuration problem, which this change may be the fix for.
@@ -1877,6 +1906,26 @@ class WorkerPool:
             render_values(outcome["stopped"]),
         )
         return outcome
+
+    def _changes(self, settings, units):
+        """Return which workers new settings stop, rebuild and start, without changing any.
+
+        Args:
+            settings (dict): the settings just read
+            units (list): the work units they expand to
+
+        Returns:
+            tuple: ``(stopped, rebuilt, started)``, three lists of work units
+        """
+        wanted = set(units)
+        stopped = [unit for unit in self._workers if unit not in wanted]
+        started = [unit for unit in units if unit not in self._workers]
+        rebuilt = [
+            unit
+            for unit in units
+            if unit in self._workers and _unit_settings(settings, unit[0]) != _unit_settings(self.settings, unit[0])
+        ]
+        return stopped, rebuilt, started
 
     @staticmethod
     def _refuse(reason):
