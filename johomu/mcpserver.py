@@ -46,10 +46,12 @@ import os
 import secrets
 import threading
 import time
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import urlparse
 
 from johomu.exceptions import ConfigError
-from johomu.general import parse_mcp_bind_address, render_external, resolve_state_dir
+from johomu.general import parse_mcp_bind_address, render_external, render_values, resolve_state_dir
 
 ACCESS_TOKEN_TTL_SECONDS = 3600
 REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 3600
@@ -68,6 +70,15 @@ LOGIN_LOCKOUT_SECONDS = 300
 # rather than the collectors' exponential backoff: there is no remote service to
 # avoid hammering, only local re-binds.
 SERVER_RESTART_SECONDS = 30
+
+# How long a rebuild waits before stopping the server it replaces: long enough for the reply to
+# the call that changed the settings to go out first.
+REBUILD_DELAY_SECONDS = 1.0
+
+# How long a stopping server waits for open connections, which include each client's open
+# event stream, before closing them; without a bound, a rebuild would wait for every client to
+# hang up.
+REBUILD_GRACE_SECONDS = 5
 
 # The streamable-http endpoint path. Made explicit rather than left to the SDK
 # default because public_url + this path is what gets configured in Claude.
@@ -441,7 +452,7 @@ def run_options(settings):  # noqa: DOC502 - ConfigError propagates from parse_m
     return {**app_options(settings), "port": port}
 
 
-def build_mcp_server(settings, settings_file=None, supervisor=None):
+def build_mcp_server(settings, settings_file=None, supervisor=None, provider=None, pool=None):
     """Construct the MCPServer application for the given settings.
 
     Everything SDK-related is imported here, not at module level - see the
@@ -461,6 +472,10 @@ def build_mcp_server(settings, settings_file=None, supervisor=None):
             one, so the control tools can say whether a control's process is up. Passed in
             rather than looked up: it runs in a thread of this same process, and None is a
             third answer rather than "nothing is running"
+        provider (JohomuOAuthProvider or None): the OAuth provider of the server this one
+            replaces, so its access tokens and login throttle carry over; None makes one
+        pool (WorkerPool or None): the collectors' pool, through which a change to the
+            collector settings is applied; None where they do not run in one
 
     Returns:
         mcp.server.mcpserver.MCPServer: a configured MCPServer instance
@@ -488,13 +503,14 @@ def build_mcp_server(settings, settings_file=None, supervisor=None):
     # refusing every token it had itself issued.
     resource_server_url = f"{public_url}{MCP_HTTP_PATH}"
 
-    provider = JohomuOAuthProvider(
-        public_url=public_url,
-        expected_user=mcp_settings["user"],
-        expected_password=mcp_settings["password"],
-        state_store=OAuthStateStore(state_path),
-        resource_server_url=resource_server_url,
-    )
+    if provider is None:
+        provider = JohomuOAuthProvider(
+            public_url=public_url,
+            expected_user=mcp_settings["user"],
+            expected_password=mcp_settings["password"],
+            state_store=OAuthStateStore(state_path),
+            resource_server_url=resource_server_url,
+        )
 
     server = MCPServer(
         name="johomu",
@@ -572,6 +588,7 @@ def build_mcp_server(settings, settings_file=None, supervisor=None):
     # registered. The control_device prompt and the device-write tools are only
     # registered when a source is opted in via <source>.mcp_read_write - when none
     # is, neither appears on the server at all (least privilege).
+    from johomu.mcp_collectors import register_collector_tools
     from johomu.mcp_controls import register_control_tools
     from johomu.mcp_dashboards import register_dashboard_tools
     from johomu.mcp_prompts import register_prompts
@@ -590,7 +607,9 @@ def build_mcp_server(settings, settings_file=None, supervisor=None):
     register_prompts(server, settings, settings_file, enabled_sources=enabled_sources)
     register_write_tools(server, settings, settings_file, enabled_sources=enabled_sources)
     register_control_tools(server, settings, settings_file, supervisor=supervisor)
+    register_collector_tools(server, settings, settings_file, pool=pool)
 
+    server.johomu_provider = provider  # pyright: ignore[reportAttributeAccessIssue] - kept for the server that replaces this one
     return server
 
 
@@ -947,36 +966,311 @@ class JohomuOAuthProvider:
             del self._auth_codes[key]
 
 
-def start_mcp_server_thread(settings, settings_file=None, supervisor=None):
+class LiveSettings(Mapping):
+    """The merged settings as they are now, for the MCP server's tools to read.
+
+    The tools are registered once, with the settings they read on each call; this lets those
+    follow a change to the collector settings without registering anything again.
+    :meth:`replace` swaps the reference, never the contents, so one lookup sees one generation;
+    a caller reading several keys that must agree takes :meth:`snapshot` first, since a swap
+    can fall between two lookups.
+    """
+
+    def __init__(self, settings):
+        """Start from the settings the service started with.
+
+        Args:
+            settings (dict): the merged settings
+        """
+        self._current = settings
+
+    def replace(self, settings) -> None:
+        """Make new settings the ones read from now on.
+
+        Args:
+            settings (dict): the merged settings, as just applied
+        """
+        self._current = settings
+
+    def snapshot(self):
+        """Return the settings as they are now, as one generation that later swaps leave alone.
+
+        Returns:
+            dict: the merged settings
+        """
+        return self._current
+
+    def __getitem__(self, key):
+        """Return one top-level setting.
+
+        Args:
+            key (str): the setting
+
+        Returns:
+            object: its value
+        """
+        return self._current[key]
+
+    def __iter__(self):
+        """Iterate over the top-level settings.
+
+        Returns:
+            collections.abc.Iterator: their names
+        """
+        return iter(self._current)
+
+    def __len__(self):
+        """Count the top-level settings.
+
+        Returns:
+            int: how many
+        """
+        return len(self._current)
+
+
+def advertised_surface(server):
+    """Return the names of everything a server offers a client.
+
+    Args:
+        server (mcp.server.mcpserver.MCPServer): the server
+
+    Returns:
+        dict: the sorted names of its ``tools``, ``resources``, ``templates`` and ``prompts``
+    """
+    import anyio
+
+    async def gather():
+        return {
+            "tools": sorted(tool.name for tool in await server.list_tools()),
+            "resources": sorted(str(resource.uri) for resource in await server.list_resources()),
+            "templates": sorted(template.uri_template for template in await server.list_resource_templates()),
+            "prompts": sorted(prompt.name for prompt in await server.list_prompts()),
+        }
+
+    return anyio.run(gather)
+
+
+class _HeldLogs(logging.Filter):
+    """Hold back what this thread logs through the root logger, to be released or dropped later.
+
+    Only this thread's records, so the collectors and the server carry on logging as usual.
+    """
+
+    def __init__(self):
+        """Hold nothing yet."""
+        super().__init__()
+        self._thread = threading.get_ident()
+        self._records = []
+
+    def filter(self, record):
+        """Keep this thread's records back, and let every other thread's through.
+
+        Args:
+            record (logging.LogRecord): the record
+
+        Returns:
+            bool: False for a record held back
+        """
+        if record.thread != self._thread:
+            return True
+        self._records.append(record)
+        return False
+
+    def __enter__(self):
+        """Start holding.
+
+        Returns:
+            _HeldLogs: this filter, to release later
+        """
+        logging.getLogger().addFilter(self)
+        return self
+
+    def __exit__(self, *exc_info):
+        """Stop holding; what is held stays held until released.
+
+        Args:
+            *exc_info (object): the exception, if one is leaving the block
+        """
+        logging.getLogger().removeFilter(self)
+
+    def release(self) -> None:
+        """Stop holding, and log what was held as it would have been.
+
+        The filter comes off first: released inside the block, as on a failed build, the
+        records would otherwise be caught again by this filter as they are handled.
+        """
+        logging.getLogger().removeFilter(self)
+        records, self._records = self._records, []
+        for record in records:
+            logging.getLogger().handle(record)
+
+
+class McpServerRunner:
+    """Run the MCP server, and build it again when changed settings change what it offers.
+
+    Tools, resources and prompts are registered when the server is built, and which there are
+    depends on the collector settings: a source's resources and write tools exist only while it
+    is listed.  A change that alters the list is served by building a new server and stopping
+    the old one, which drops client sessions; a client fetches the list again as it reconnects.
+    A change that alters nothing offered is read through :class:`LiveSettings` and keeps every
+    session.  The OAuth provider carries over, so a reconnecting client's tokens still work.
+    """
+
+    def __init__(self, settings, settings_file=None, supervisor=None, pool=None):
+        """Prepare to serve, without starting.
+
+        Args:
+            settings (dict): the merged settings the service started with
+            settings_file (str or None): settings path, threaded through for the state file default
+            supervisor (Supervisor or None): the running control supervisor, where there is one
+            pool (WorkerPool or None): the collectors' pool, where they run in one; the runner
+                follows its reloads
+        """
+        self.settings = LiveSettings(settings)
+        self.settings_file = settings_file
+        self.supervisor = supervisor
+        self.pool = pool
+        self._lock = threading.Lock()
+        # Typed loosely because the SDK and uvicorn are imported lazily: see the module docstring.
+        self._server: Any = None
+        self._next: Any = None
+        self._uvicorn: Any = None
+        if pool is not None:
+            pool.subscribe(self.on_reload)
+
+    def _build(self):
+        """Build a server from the settings as they now are.
+
+        Returns:
+            mcp.server.mcpserver.MCPServer: the server
+        """
+        provider = getattr(self._server, "johomu_provider", None)
+        return build_mcp_server(
+            self.settings, self.settings_file, supervisor=self.supervisor, provider=provider, pool=self.pool
+        )
+
+    def serve_once(self):
+        """Serve one server until it stops.
+
+        Returns:
+            bool: True where it stopped to be replaced, False where it stopped on its own
+        """
+        import anyio
+        import uvicorn
+
+        with self._lock:
+            server, self._next = self._next, None
+        if server is None:
+            server = self._build()
+        host, port = parse_mcp_bind_address((self.settings.get("mcp") or {}).get("bind_address"))
+        # As MCPServer.run(transport="streamable-http") serves it, but with the uvicorn server in
+        # hand, so that a rebuild can stop it.
+        app = server.streamable_http_app(**app_options(self.settings))
+        config = uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level=server.settings.log_level.lower(),
+            timeout_graceful_shutdown=REBUILD_GRACE_SECONDS,
+        )
+        running = uvicorn.Server(config)
+        with self._lock:
+            self._server, self._uvicorn = server, running
+        logging.info("MCP server listening on %s:%s (public URL %s)", host, port, self.settings["mcp"]["public_url"])
+        anyio.run(running.serve)
+        with self._lock:
+            return self._next is not None
+
+    def on_reload(self, previous, settings):
+        """Follow an applied reload of the collector settings.
+
+        Args:
+            previous (dict or None): the settings before
+            settings (dict): the settings now
+
+        Returns:
+            str or None: a note for the caller where the server is being rebuilt
+
+        Raises:
+            Exception: building the candidate failed, re-raised for the pool to log after what
+                the build logged is released
+        """
+        del previous  # what is compared is what the servers offer, not the settings
+        self.settings.replace(settings)
+        with self._lock:
+            # A replacement already waiting is what this one would replace, so compare with it.
+            current = self._next or self._server
+        if current is None:
+            return None
+        # Built on every reload rather than only when sources: changes: what is offered also
+        # follows settings such as a forecast's forecast_hours or octopus.charging_slots, and a
+        # shortcut that names the settings that matter goes stale when one more starts to.  What
+        # building logs describes the candidate, so it is held back unless the candidate is used.
+        with _HeldLogs() as held:
+            try:
+                candidate = self._build()
+            except Exception:
+                # What it logged on the way may be what explains the failure.
+                held.release()
+                raise
+        before, after = advertised_surface(current), advertised_surface(candidate)
+        if before == after:
+            return None
+        held.release()
+        with self._lock:
+            self._next = candidate
+        timer = threading.Timer(REBUILD_DELAY_SECONDS, self._stop_current)
+        timer.daemon = True
+        timer.start()
+        changed = sorted(
+            {name for kind in after for name in set(after[kind]) ^ set(before[kind])},
+        )
+        logging.info(
+            "MCP server rebuilding, as the collector settings change what it offers: %s", render_values(changed)
+        )
+        return (
+            f"what the MCP server offers changes ({render_values(changed)}), so it restarts in "
+            f"{REBUILD_DELAY_SECONDS:.0f}s and this session ends: reconnect to see what it now offers"
+        )
+
+    def _stop_current(self) -> None:
+        """Ask the server being served to stop, so that the one built to replace it starts.
+
+        Only while a replacement is waiting: two changes close together each schedule a stop, and
+        the second must not stop the server that has just replaced the first.
+        """
+        with self._lock:
+            running = self._uvicorn if self._next is not None else None
+        if running is not None:
+            running.should_exit = True
+
+
+def start_mcp_server_thread(settings, settings_file=None, supervisor=None, pool=None):
     """Start the MCP server in a daemon thread and return the thread.
 
     Config-shaped failures (ConfigError from build_mcp_server) are logged as
     critical and not retried - matching the collectors' contract - but they do
     not take the collection process down: the collectors keep running. Anything
     else (a bind failure, a crash inside the SDK) is logged and retried after a
-    flat delay, since the server exiting means nobody can query it.
+    flat delay, since the server exiting means nobody can query it.  A server
+    stopped to be replaced by one built from changed settings starts again at once.
 
     Args:
         settings (dict): parsed settings dictionary (validated)
         settings_file (str or None): settings path, threaded through for the state file default
         supervisor (Supervisor or None): the running control supervisor, where there is one
+        pool (WorkerPool or None): the collectors' pool, where they run in one
 
     Returns:
         threading.Thread: the started daemon thread running the server
     """
-    host, port = parse_mcp_bind_address((settings.get("mcp") or {}).get("bind_address"))
+    runner = McpServerRunner(settings, settings_file, supervisor=supervisor, pool=pool)
 
     def server_worker():
         while True:
             try:
-                server = build_mcp_server(settings, settings_file, supervisor=supervisor)
-                logging.info(
-                    "MCP server listening on %s:%s (public URL %s)",
-                    host,
-                    port,
-                    settings["mcp"]["public_url"],
-                )
-                server.run(transport="streamable-http", **run_options(settings))
+                if runner.serve_once():
+                    continue
                 logging.error("MCP server exited unexpectedly; restarting in %ss", SERVER_RESTART_SECONDS)
             except ConfigError as exc:
                 logging.critical("MCP server cannot start and will not be retried: %r", exc)

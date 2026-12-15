@@ -482,6 +482,45 @@ source runs in its own loop using its own `interval`.
 Worker start times are slightly staggered to avoid all collectors firing at exactly the same moment
 when intervals are equal.
 
+### Changing the collector settings from an MCP client
+
+With the MCP server on, a connected client can read the collector settings with
+`get_collector_settings`, which returns `collectors.yaml` and nothing from `settings.yaml`, and
+says whether the stored settings are the ones running.  To let it change them too, set this in
+`settings.yaml` and restart the service:
+
+```yaml
+collectors:
+  mcp_write: true
+```
+
+`update_collector_settings` then takes a change to `collectors.yaml` - an interval, a timeout,
+the fields a source fetches, the `sources:` list - and applies it without a restart.  Only the
+collectors whose settings changed are restarted, and each keeps its schedule, so a change to one
+source's interval does not make every source collect at once.  The tool says once the change is
+running, and names any listed source that is not collected because none of its targets is
+usable, such as a Hue bridge still on the example's placeholder token; the service log says why,
+at startup as well.
+
+What it can change is decided by which file a setting is in, not by the tool: the service cannot
+write `settings.yaml`, so credentials, device addresses, the database, the MCP server's own
+settings and every opt-in, `collectors.mcp_write` included, cannot be changed or read this way.
+
+A change is checked whole, by the same checks as startup, before anything is written.  One that
+would be refused at startup, or that removes a source a stored control reads, is refused with
+the reason and changes nothing.  Every accepted change is logged at INFO, one line per setting
+with its old and new value.
+
+A change that adds or removes MCP tools or resources restarts the MCP server, which ends every
+client's session: the tool says so, and a client sees the new tools once it reconnects, without
+logging in again.  That is mostly a change to `sources:`, but also, for example, turning a
+forecast on or off.  A change that leaves what is offered alone keeps every session.
+
+Changing the file this way drops any comments in it, and the file gains a header pointing at
+`example_collectors.yaml`, which documents every setting.  Collectors run by naming sources on
+the command line (`johomu -s hue`) do not apply a change until they are restarted, since the
+names given override `sources:`.
+
 ### Collecting at a time of day
 
 A source that polls can collect at a chosen local time rather than whenever its interval happens to
@@ -779,7 +818,9 @@ Key points:
 - **Read-only by default.** Device-control tools are opt-in per collector and aren't registered at
   all unless enabled in that collector's own settings block - when none is enabled, the write tools
   don't exist on the server. The same is true of the control-loop write tools, which need
-  `controls.mcp_write` on top of `controls.enabled`.
+  `controls.mcp_write` on top of `controls.enabled`, and of the tool that changes the collector
+  settings, which needs `collectors.mcp_write` (see "Changing the collector settings from an MCP
+  client").
 
 **Example nginx config.** Give the server its own subdomain and serve it at the root - its OAuth
 flow uses several root-level routes (`/authorize`, `/token`, `/.well-known/oauth-*`, `/login`), so a
@@ -1093,7 +1134,7 @@ Usage
 > &emsp; -d, --dump            dump the data to the console one time and exit. This requires a source to be specified  
 > &emsp; -p, --print           print the raw data rather than sending it to InfluxDB  
 > &emsp; -s, --source SOURCE   the source of the data to send to InfluxDB (hue, zappi, etc.). If this parameter is omitted, all sources in the settings file
-> &emsp;                       'sources' list are started. If no sources are configured, the process logs that plainly and exits.  
+> &emsp;                       'sources' list are started. If no sources are configured, the process logs that plainly and exits, unless the MCP server is enabled, which keeps it running so they can be added.  
 > &emsp; --control CONTROL     run one stored control as this process, rather than collecting. One process per control; the supervisor starts these, and an
 > &emsp;                       operator rarely does  
 > &emsp; --heartbeat-fd HEARTBEAT_FD  an inherited pipe to beat down once per cycle, so a supervisor can tell a slow control from a dead one. Set by the supervisor
@@ -1104,8 +1145,9 @@ Usage
 | Code | Meaning |
 |------|---------|
 | 0 | Normal exit |
-| 1 | A condition that requires manual intervention and never resolves itself by waiting: a fatal configuration error (missing/invalid settings, unknown source name), or nothing to collect (`sources:` empty/absent with no `-s`/`--source`, or every configured instance of a requested source is unusable - e.g. a Hue install whose bridges have no tokens). Under the packaged systemd service, this exit code is marked `RestartPreventExitStatus`, so the service is not respawned for either cause - see "After installing" below. |
+| 1 | A condition that requires manual intervention and never resolves itself by waiting: a fatal configuration error (missing/invalid settings, unknown source name), or nothing to collect (`sources:` empty/absent with no `-s`/`--source`, or every configured instance of a requested source is unusable - e.g. a Hue install whose bridges have no tokens), or every collector has stopped on a configuration problem while it runs.  With the MCP server enabled and no `-s`/`--source`, neither nothing to collect nor every collector stopped exits: the service keeps running and says so, so the log can be read and collectors added or fixed through the MCP server. Under the packaged systemd service, this exit code is marked `RestartPreventExitStatus`, so the service is not respawned for any of these causes - see "After installing" below. |
 | 2 | Connection error (a transient failure talking to a source's API or InfluxDB) in `--dump` mode only - there's no worker loop to retry a one-shot dump with backoff. In continuous mode (single- or multi-source), connection errors are always retried with backoff instead of exiting. |
+| 3 | A control process (`--control`, started by the service for each stored control) could not reach its devices to put them in their starting state, so it did not start.  The service reports this and starts it again after a growing delay. |
 
 Upgrading
 ---------

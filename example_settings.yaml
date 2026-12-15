@@ -102,6 +102,16 @@ mcp:
   # started the process can write there. Set this only to override both.
   # state_file: "/var/lib/johomu/mcp-oauth-state.json"
 
+# The collector settings - which sources run, how often, and what each fetches - live in
+# collectors.yaml in the state directory, which the service can write. Opt in below to let an
+# MCP client change them for you; the service applies a change without a restart, restarting
+# only the collectors it affects. Nothing in this file can be changed that way, whatever the
+# setting below says: credentials, hosts, the database and every opt-in like this one stay
+# yours. An MCP client can read the collector settings either way. Has no effect unless the
+# MCP server is enabled (see the mcp block above).
+collectors:
+  mcp_write: false
+
 # Unattended control loops: one process per stored control, each holding something at a
 # target by switching devices. Off unless switched on here, because a control actuates
 # devices on its own, and an install that has not asked for that does not get it.

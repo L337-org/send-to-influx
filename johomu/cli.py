@@ -46,7 +46,7 @@ from johomu.influx import InfluxWriteError, escape_key_or_tag_value, worker_labe
 from johomu.exceptions import ConfigError, NotPublishedError, SourceConnectionError
 from johomu.control_record import log_record_destination
 from johomu.controls import control_dir, controls_enabled, list_controls, validate_stored_controls
-from johomu.control_process import heartbeat_writer, run_control
+from johomu.control_process import STARTING_STATE_EXIT, StartingStateError, heartbeat_writer, run_control
 from johomu.supervision import DEFAULT_POLL_SECONDS, Supervisor
 
 try:
@@ -916,7 +916,7 @@ def signal_handler(sig, _frame):
     sys.exit(0)
 
 
-def maybe_start_mcp_server(settings, args, supervisor=None):
+def maybe_start_mcp_server(settings, args, supervisor=None, pool=None):
     """Start the embedded MCP server thread when enabled and in a collection mode.
 
     ``--print`` and ``--dump`` are interactive debugging modes that never touch
@@ -930,6 +930,8 @@ def maybe_start_mcp_server(settings, args, supervisor=None):
         args (argparse.Namespace): parsed CLI arguments
         supervisor (Supervisor or None): the running control supervisor, where there is
             one, so the control tools can report whether a control's process is up
+        pool (WorkerPool or None): the collectors' pool, where they run in one, so a change to
+            the collector settings can be applied and the server can follow it
 
     Returns:
         threading.Thread or None: the server thread, or None when not started
@@ -940,7 +942,7 @@ def maybe_start_mcp_server(settings, args, supervisor=None):
         return None
     from johomu.mcpserver import start_mcp_server_thread
 
-    return start_mcp_server_thread(settings, args.settings, supervisor=supervisor)
+    return start_mcp_server_thread(settings, args.settings, supervisor=supervisor, pool=pool)
 
 
 def _configure_logging_or_exit(settings, args):
@@ -1015,7 +1017,10 @@ def _collectors_file(args):
 
 
 def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
-    """Stop with a clear message when there is nothing to collect.
+    """Stop with a clear message when there is nothing to collect, unless the MCP server keeps it up.
+
+    Where the MCP server will run for the ``sources:`` list, this warns and returns instead:
+    the server is how a first collector is added.
 
     Two distinct causes land here, logged distinctly so the journal makes clear which one
     happened: nothing was requested at all (``sources:`` empty/absent and no ``--source`` -
@@ -1045,6 +1050,16 @@ def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
     """
     if units:
         return
+    if _mcp_keeps_service_up(settings, args):
+        # The MCP server is how collectors are added (update_collector_settings) and the log
+        # read, and the pool takes on the first one when a reload brings it.
+        logging.warning(
+            "Nothing to collect yet.  The service keeps running for the MCP server, through "
+            "which collectors can be added (update_collector_settings, where collectors.mcp_write "
+            "is on); otherwise enable a source in the 'sources:' list in %s and restart the service",
+            _collectors_file(args),
+        )
+        return
     if not requested:
         logging.critical(
             "No sources are configured - nothing to collect. Enable at least one source in "
@@ -1068,6 +1083,51 @@ def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
         except ConfigError:
             pass
     sys.exit(1)
+
+
+def _mcp_keeps_service_up(settings, args):
+    """Say whether the MCP server will run beside the reloadable pool, keeping the service up.
+
+    Args:
+        settings (dict): the settings in use
+        args (argparse.Namespace): the parsed command line
+
+    Returns:
+        bool: True where the server will start and can reload the ``sources:`` list
+    """
+    return not (args.print or args.dump or args.source) and johomu.mcp_enabled(settings)
+
+
+def _report_not_collected(settings, args, units):
+    """Say which listed sources will not be collected, and the configuration warnings saying why.
+
+    Once per start and per applied reload, which is the bound the warnings were kept back from
+    every handler construction for (see ``general._log_config_warnings``): without it a source
+    listed with no usable target, such as a Hue bridge still on the example's placeholder token,
+    was missing from the startup line with nothing saying why.
+
+    Args:
+        settings (dict): the settings in use
+        args (argparse.Namespace): the parsed command line
+        units (list): the work units that will run
+
+    Returns:
+        list: the listed sources with no work unit, by name
+    """
+    running = {unit[0] for unit in units}
+    missing = [name for name in _requested_sources(settings, args) if name not in running]
+    if missing:
+        try:
+            johomu.validate_settings(settings, settings_path=settings_path_for(args.settings), warn=True, report=False)
+        except ConfigError:
+            # Already validated to get here; a refusal now would be a second report of nothing new.
+            pass
+        logging.warning(
+            "Listed but not collected, as no target is usable: %s.  The warnings above say why, as "
+            "does 'johomu --check-config'",
+            render_values(missing),
+        )
+    return missing
 
 
 def _requested_sources(settings, args):
@@ -1140,12 +1200,19 @@ def _check_config_and_exit(settings, args):
     # it's the same "nothing to collect" state _exit_if_nothing_to_collect() stops a
     # real run for, so --check-config must not report success on it either.
     if not _requested_sources(settings, args):
+        if not _mcp_keeps_service_up(settings, args):
+            print(
+                "Configuration error: no sources are configured - nothing would be collected. "
+                f"Enable at least one source in the 'sources:' list in {_collectors_file(args)}.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        # Not an error: the service starts and waits for collectors to be added through MCP.
         print(
-            "Configuration error: no sources are configured - nothing would be collected. "
-            f"Enable at least one source in the 'sources:' list in {_collectors_file(args)}.",
+            "Note: no sources are configured, so nothing is collected until one is added in the "
+            f"'sources:' list in {_collectors_file(args)} or through the MCP server.",
             file=sys.stderr,
         )
-        sys.exit(1)
     if not controls_enabled(settings) and stored:
         # Said here too, because this is where somebody checks when a control is not running
         # and "Configuration OK" is exactly the answer that sends them looking elsewhere.
@@ -1217,9 +1284,12 @@ def _start_control_supervisor(settings, args):
             "each, and one created from here will start without a restart",
             control_dir(args.settings),
         )
-    elif not supervised:
-        # Every stored control was unusable, and each said so as it was skipped.
+    elif not supervised and supervisor.faulty:
+        # Every stored control was disabled or unusable, and each unusable one said why.
         logging.error("No stored control could be supervised, so none are running")
+    elif not supervised:
+        # Every stored control is disabled, which is a choice rather than a fault; each said so.
+        logging.info("No stored control is enabled, so none are running")
     thread = threading.Thread(target=supervisor.run, args=(SHUTDOWN,), name="control-supervisor", daemon=True)
     thread.start()
     atexit.register(_stop_supervising, supervisor, thread)
@@ -1326,10 +1396,15 @@ def _run_control_and_exit(args):
     beat = heartbeat_writer(args.heartbeat_fd) if args.heartbeat_fd is not None else None
     try:
         run_control(args.control, settings_file=args.settings, heartbeat=beat)
+    except StartingStateError as exc:
+        # Said once, as an error and not a traceback: a bridge that is down as the service
+        # starts is an ordinary event, and its supervisor starts this control again later.
+        logging.error("Control %r has not started: %r", args.control, exc)
+        sys.exit(STARTING_STATE_EXIT)
     except ConfigError as exc:
-        # A configuration fault, so no retry helps and the supervisor should not respawn
-        # this one until somebody has changed something. Reported as the operator's problem
-        # rather than as a traceback.
+        # A configuration fault, so no retry helps until somebody has changed something.
+        # Reported as the operator's problem rather than as a traceback.  The supervisor
+        # restarts every exit with a growing delay, this one included.
         logging.critical("Control %r cannot run: %r", args.control, exc)
         sys.exit(1)
     sys.exit(0)
@@ -1483,7 +1558,8 @@ def main() -> None:
         help=(
             "the source of the data to send to InfluxDB (hue, zappi, etc.). "
             "If this parameter is omitted, all sources in the settings file 'sources' list are started. "
-            "If no sources are configured, the process logs that plainly and exits."
+            "If no sources are configured, the process logs that plainly and exits, unless the MCP "
+            "server is enabled, which keeps it running so they can be added."
         ),
     )
     arg_parse.add_argument(
@@ -1553,16 +1629,23 @@ def main() -> None:
     # finishes before anything is switched on.
     #
     # Still before the MCP server, so a client connecting immediately is told what is
-    # running rather than that nothing is. For the server itself the reason is smaller: with
-    # zero sources configured it would expose nothing anyway, so starting it would be a
-    # brief bind/log-noise/state-file-write cycle on a path meant to be a clean early exit.
+    # running rather than that nothing is.
+    #
     _exit_if_nothing_to_collect(units, requested, settings, args)
+    _report_not_collected(settings, args, units)
     if not (args.print or args.dump):
         # Before anything can write: the collectors and the MCP server share this process's
         # spool. --print and --dump never write, so they take no spool and leave none.
         johomu.writer.configure("main", settings, args.settings)
+    stagger = settings.get("stagger_seconds", DEFAULT_STAGGER_SECONDS)
+    # Made before the MCP server, which applies collector settings through it.
+    pool = None if args.dump or (args.source and len(units) == 1) else WorkerPool(units, args, stagger, settings)
     supervisor = _start_control_supervisor(settings, args)
-    maybe_start_mcp_server(settings, args, supervisor=supervisor)
+    # Not for sources named on the command line: they override sources:, so a reload could
+    # not follow the list.
+    server = maybe_start_mcp_server(settings, args, supervisor=supervisor, pool=None if args.source else pool)
+    if pool is not None:
+        pool.stay_up = server is not None
     if args.dump:
         if len(requested) > 1:
             logging.error("The --dump option requires --source when running in multi-source mode.")
@@ -1572,11 +1655,11 @@ def main() -> None:
     if args.source and len(units) == 1:
         # A source named on the command line runs on this thread, so that a signal unwinds
         # through a streaming source's finally and it disconnects. Everything from the sources:
-        # list goes to the pool, even one worker, because that is what can take on a second when
-        # the list changes.
+        # list goes to the reloadable pool, even one worker, because that is what can take on a
+        # second when the list changes; several named instances get a pool nothing reloads.
         run_one_worker(units[0], args)
         return
-    run_workers(units, args, settings.get("stagger_seconds", DEFAULT_STAGGER_SECONDS), settings)
+    run_workers(units, args, stagger, settings, pool=pool)
 
 
 def _dump_source_and_exit(units, args):
@@ -1627,8 +1710,9 @@ def run_one_worker(unit, args) -> None:
 
     Used for a source named with ``--source`` that has one worker: a signal raises SystemExit
     on this thread and unwinds through the MQTT transport's ``finally`` to disconnect.  Not
-    reloadable, since the command line chose what runs.
-    Everything else goes to ``run_workers()``, whose pool is.
+    reloadable, since the command line chose what runs.  Everything else goes to
+    ``run_workers()``; only a run from the ``sources:`` list gives its pool to the MCP server to
+    reload.
 
     Args:
         unit (tuple): the ``(source, instance)`` work unit to run
@@ -1686,7 +1770,7 @@ def run_one_worker(unit, args) -> None:
         time.sleep(sleep_time)
 
 
-def run_workers(units, args, stagger_seconds, settings=None):
+def run_workers(units, args, stagger_seconds, settings=None, pool=None):
     """Run every work unit concurrently, with staggered start offsets.
 
     One thread per unit, so a source with several instances (a multi-bridge Hue install)
@@ -1700,8 +1784,11 @@ def run_workers(units, args, stagger_seconds, settings=None):
         stagger_seconds (int): delay between worker start offsets (coerced to int)
         settings (dict or None): parsed settings dict, used to read each source's own ``interval`` for the stall
             watchdog's threshold; None (the default) falls back to STALL_WARNING_SECONDS for every worker
+        pool (WorkerPool or None): a pool already made for these units, where something else
+            was given it before the workers start; None makes one
     """
-    pool = WorkerPool(units, args, stagger_seconds, settings)
+    if pool is None:
+        pool = WorkerPool(units, args, stagger_seconds, settings)
     pool.start()
     pool.run()
 
@@ -1800,6 +1887,20 @@ class WorkerPool:
         # unit -> [control, worker function, thread]
         self._workers = {}
         self._requests = queue.SimpleQueue()
+        self._listeners = []
+        # Whether to keep running once every collector has stopped on a configuration problem:
+        # true while the MCP server is up, through which the fault can be read and fixed.
+        self.stay_up = False
+        self._said_all_stopped = False
+
+    def subscribe(self, listener) -> None:
+        """Have something told whenever a reload is applied, on the pool's own thread.
+
+        Args:
+            listener (collections.abc.Callable): called with the settings before and after;
+                may return a note for whoever asked for the reload, or None
+        """
+        self._listeners.append(listener)
 
     def start(self) -> None:
         """Start every unit's worker, staggered."""
@@ -1830,19 +1931,43 @@ class WorkerPool:
     def supervise(self) -> None:
         """Restart a worker that died, and warn about one that stopped making progress.
 
-        A worker that gave up on a configuration problem is left stopped.  Where it was the only
-        one, the process exits 1: nothing is collecting, and waiting changes nothing.  A reload
-        does not bring that about: :meth:`reload` refuses settings under which nothing would be
-        collecting, and a worker it retires never marks its unit stopped.
+        A worker that gave up on a configuration problem is left stopped.  Once every worker
+        has, nothing is collecting and waiting changes nothing, so the process exits 1 - unless
+        :attr:`stay_up` is set, because the MCP server is running: through it the log can be
+        read and the collector settings fixed, and the reload that follows starts the workers
+        again.  A pool with no workers at all - nothing listed yet, or every one removed while
+        the MCP server is up - is not "every worker stopped", and is left waiting for a reload.
         """
         for unit, entry in self._workers.items():
             control, worker, thread = entry
             if not thread.is_alive() and unit not in self.stopped_units and not control.retired:
                 logging.warning("'%s' worker stopped unexpectedly. Restarting worker thread.", worker_label(*unit))
                 entry[2] = spawn_source_thread(worker)
-        if len(self._workers) == 1 and set(self._workers) <= self.stopped_units:
-            sys.exit(1)
+        self._check_all_stopped()
         check_for_stalled_sources(self.units, self.stopped_units, self.last_activity, self.stalled_units, self.settings)
+
+    def _check_all_stopped(self) -> None:  # noqa: DOC502 - SystemExit comes from sys.exit
+        """Exit 1 once every worker has stopped on a configuration problem, or say why not.
+
+        Raises:
+            SystemExit: every worker has stopped and nothing could fix that without a restart
+        """
+        if not self._workers or not set(self._workers) <= self.stopped_units:
+            self._said_all_stopped = False
+            return
+        if not self.stay_up:
+            logging.error("Every collector has stopped on a configuration problem, so the service is exiting")
+            sys.exit(1)
+        if not self._said_all_stopped:
+            # Once per occurrence, not once a second: the reason for each is already logged.
+            logging.error(
+                "Every collector has stopped on a configuration problem.  The service keeps running "
+                "for the MCP server, through which the log can be read (read_logs) and the collector "
+                "settings fixed (update_collector_settings, where collectors.mcp_write is on); "
+                "otherwise fix %s and restart the service",
+                collectors_path(resolve_state_dir(self.args.settings)),
+            )
+            self._said_all_stopped = True
 
     def request_reload(self):
         """Ask the pool to apply the settings as they now are, on its next pass.
@@ -1880,7 +2005,8 @@ class WorkerPool:
 
         Returns:
             dict: ``applied`` (bool); where applied, the labels of the workers ``started``,
-            ``rebuilt`` and ``stopped``; where not, ``error``, saying why
+            ``rebuilt`` and ``stopped``, the listed sources ``not_collected`` for want of a
+            usable target, and the ``notes`` listeners returned; where not, ``error``, saying why
         """
         try:
             # Quietly: load_settings logs a refusal at CRITICAL for startup, which exits on it,
@@ -1889,16 +2015,11 @@ class WorkerPool:
         except ConfigError as exc:
             return self._refuse(f"the settings cannot be used: {exc}")
         units = johomu.expand_sources(_requested_sources(settings, self.args), settings)
-        if not units:
+        if not units and not self.stay_up:
+            # Unreachable from the MCP server, which sets stay_up; kept for any other caller,
+            # since a pool with nothing to run and nothing to reload it would idle for ever.
             return self._refuse("nothing would be collected")
         stopped, rebuilt, started = self._changes(settings, units)
-        if all(unit in self.stopped_units and unit not in rebuilt for unit in units):
-            # Every worker left would be one its configuration already stopped, and unchanged, so
-            # still stopped: nothing would collect.
-            return self._refuse(
-                "every collector left would be one already stopped by a configuration problem: "
-                + render_values([worker_label(*unit) for unit in units])
-            )
         for unit in stopped:
             self._workers.pop(unit)[0].retire()
             self.stopped_units.discard(unit)
@@ -1906,7 +2027,7 @@ class WorkerPool:
             self.last_activity.pop(unit, None)
         for unit in rebuilt:
             if unit in self.stopped_units:
-                # It gave up on a configuration problem, which this change may be the fix for.
+                # It gave up on a configuration problem, which these settings may be the fix for.
                 self.stopped_units.discard(unit)
                 self._workers[unit][0].retire()
                 self._start(unit, 0)
@@ -1916,12 +2037,14 @@ class WorkerPool:
         for index, unit in enumerate(started):
             self._start(unit, self.stagger * index)
         self.units = units
-        self.settings = settings
+        previous, self.settings = self.settings, settings
         outcome = {
             "applied": True,
             "started": [worker_label(*unit) for unit in started],
             "rebuilt": [worker_label(*unit) for unit in rebuilt],
             "stopped": [worker_label(*unit) for unit in stopped],
+            "not_collected": _report_not_collected(settings, self.args, units),
+            "notes": self._tell_listeners(previous, settings),
         }
         logging.info(
             "Collector settings reloaded: started %s; rebuilt %s; stopped %s",
@@ -1933,6 +2056,11 @@ class WorkerPool:
 
     def _changes(self, settings, units):
         """Return which workers new settings stop, rebuild and start, without changing any.
+
+        A worker stopped by a configuration problem is rebuilt whenever it is kept, changed or
+        not: the settings just read are usable, which the ones it stopped on may not have been -
+        a hand edit that broke the file and was then put back leaves its own section as it was.
+        One whose problem remains stops again, and says why again.
 
         Args:
             settings (dict): the settings just read
@@ -1947,9 +2075,37 @@ class WorkerPool:
         rebuilt = [
             unit
             for unit in units
-            if unit in self._workers and _unit_settings(settings, unit[0]) != _unit_settings(self.settings, unit[0])
+            if unit in self._workers
+            and (
+                unit in self.stopped_units
+                or _unit_settings(settings, unit[0]) != _unit_settings(self.settings, unit[0])
+            )
         ]
         return stopped, rebuilt, started
+
+    def _tell_listeners(self, previous, settings):
+        """Tell each listener about an applied reload, and collect what they have to say.
+
+        A listener that fails is logged and passed over: the reload has been applied, and the
+        collectors must not stop supervising because something else could not keep up.
+
+        Args:
+            previous (dict or None): the settings before
+            settings (dict): the settings now
+
+        Returns:
+            list: the notes listeners returned
+        """
+        notes = []
+        for listener in self._listeners:
+            try:
+                note = listener(previous, settings)
+            except Exception:  # pylint: disable=broad-exception-caught
+                logging.exception("Something told of the reload of the collector settings could not act on it")
+                continue
+            if note:
+                notes.append(note)
+        return notes
 
     @staticmethod
     def _refuse(reason):

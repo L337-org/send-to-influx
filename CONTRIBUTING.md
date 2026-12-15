@@ -53,7 +53,7 @@ isn't covered here, look in `architecture/`.
 │   ├── writer.py           # the disk spool and the thread that posts it - the only thing that writes to InfluxDB
 │   ├── logs.py             # each process's recent log in the state directory, and reading it back for MCP
 │   ├── mcpserver.py        # MCP server lifecycle, OAuth state, bind address
-│   ├── mcp_*.py            # the MCP surface: common registrars, read, write, resources, prompts, dashboards
+│   ├── mcp_*.py            # the MCP surface: common registrars, read, write, resources, prompts, dashboards, controls, collector settings
 │   ├── mqtt.py             # MqttDataHandler - MQTT transport for interrupt-driven sources
 │   ├── philipshue.py       # Hue
 │   ├── myenergi.py         # MyEnergi (shared auth) + Zappi / Eddi / Harvi

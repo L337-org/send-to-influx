@@ -44,6 +44,7 @@ import anyio
 import pytest
 
 from johomu.mcp_common import TRANSLATES_FAILURES
+from johomu.mcp_collectors import register_collector_tools
 from johomu.mcp_controls import register_control_tools
 from johomu.mcp_dashboards import register_dashboard_tools
 from johomu.mcp_prompts import register_prompts
@@ -97,6 +98,10 @@ SIBLINGS = {
     # real document, because a caller wanting "show me the conservatory control" will
     # otherwise land here and get a description of the shape instead.
     "get_control_schema": {"list_controls", "get_control"},
+    # The collector settings are confused with the data the collectors gather, and the update
+    # tool with nothing else: the read tool is what it patches and what says it may.
+    "get_collector_settings": {"update_collector_settings", "get_current_state"},
+    "update_collector_settings": {"get_collector_settings"},
 }
 
 # Backticked identifiers that are payload keys, parameters or settings - not tools. The
@@ -110,6 +115,8 @@ NON_TOOL_IDENTIFIERS = {
     "per_hour",
     "started_from",
     "min_transition_seconds",
+    # Keys in the collector-settings results, not tools.
+    "in_effect",
     "as_of",
     # Keys in save_control's result, not tools.
     "device_plan",
@@ -156,6 +163,7 @@ WRITE_EFFECT_PHRASES = {
     "save_control": "actuates devices",
     "set_control_enabled": "makes its devices safe",
     "delete_control": "makes its devices safe",
+    "update_collector_settings": "restarts the collectors",
 }
 
 # Recorded ceilings, not predictions - see the table in this module's docstring for
@@ -230,11 +238,15 @@ WRITE_EFFECT_PHRASES = {
 # tool reaches it, so a client diagnosing a control had the operator paste the journal across.
 # Most of the bytes are the parameter list and the `oldest`/`truncated` pair, without which a
 # caller reads "no entries" as "nothing happened" rather than "the log does not reach back".
-MAX_TOOL_BYTES = 23_250
+# **Raised 23,250 -> 24,400 (total 26,500 -> 27,700) for the two collector-settings tools.**
+# Without them, changing an interval meant the operator editing a file
+# and restarting the service; the read tool is also what tells a caller which settings are fixed,
+# and the update tool's refusal list is what stops a model trying a credential or a host.
+MAX_TOOL_BYTES = 24_400
 MAX_SINGLE_TOOL_BYTES = 2_100
 MAX_PROMPT_BYTES = 600
 MAX_BYTES_PER_RESOURCE = 400
-MAX_TOTAL_BYTES = 26_500
+MAX_TOTAL_BYTES = 27_700
 
 SETTINGS = {
     "sources": ["hue", "speedtest"],
@@ -250,6 +262,8 @@ SETTINGS = {
     # than no guard, because it reports success either way.
     # `db` too, or `get_control_devices` is not registered and goes unmeasured.
     "controls": {"enabled": True, "mcp_write": True, "db": "controls"},
+    # On for the same reason, or `update_collector_settings` goes unmeasured.
+    "collectors": {"mcp_write": True},
 }
 
 
@@ -269,6 +283,7 @@ def _server():
     register_prompts(server, SETTINGS, None, enabled_sources=["hue", "speedtest"])
     register_resources(server, SETTINGS, None)
     register_control_tools(server, SETTINGS, None)
+    register_collector_tools(server, SETTINGS, None)
     return server
 
 

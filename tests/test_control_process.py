@@ -1789,6 +1789,28 @@ class TestTheExitHandlersRunInTheRightOrder:
         assert guard_at > writer_at, f"registered in the order {registered}"
 
 
+class TestAControlWhoseDevicesCannotBeReachedAsItStarts:
+    def test_it_raises_saying_it_has_not_started_and_still_stops(self, state_directory, monkeypatch):
+        """A bridge down as the service starts is ordinary: the control says so and goes,
+        rather than dying with a traceback, and its exit path still tries the safe state."""
+        from johomu.control_process import StartingStateError
+        from johomu.gating import DeviceGuard
+
+        stopped = []
+        real_stop = DeviceGuard.stop
+        monkeypatch.setattr(
+            DeviceGuard,
+            "assert_starting_state",
+            lambda self, state=None: (_ for _ in ()).throw(SourceConnectionError("bridge unreachable")),
+        )
+        monkeypatch.setattr(DeviceGuard, "stop", lambda self, reason: (stopped.append(reason), real_stop(self, reason)))
+        state_directory.write_control(conservatory())
+        with pytest.raises(StartingStateError) as raised:
+            run_control("conservatory", settings_file=state_directory.settings_file, cycles=None, sleep=_never_sleep)
+        assert str(raised.value) == "its devices could not be put in their starting state: bridge unreachable"
+        assert stopped, "the exit path did not try the safe state"
+
+
 class TestWhatStartingSays:
     def test_a_control_names_the_file_it_started_from(self, state_directory, caplog):
         """The file is what an operator edits, and a state directory that is not the one they

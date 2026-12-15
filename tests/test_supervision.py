@@ -16,6 +16,7 @@ import signal
 import sys
 import threading
 import time
+from unittest.mock import patch
 from collections import deque
 from types import SimpleNamespace
 
@@ -820,6 +821,36 @@ class TestTheRestartDecisionItself:
             backoff=lambda failures: 10.0 * failures,
         )
 
+    def test_a_control_whose_devices_were_unreachable_as_it_started_is_said_so_and_restarted(
+        self, state_directory, caplog
+    ):
+        """Its exit status says why it went, where the pipe closing says only that it did."""
+        from johomu.control_process import STARTING_STATE_EXIT
+
+        clock = self._Clock()
+        _two_controls(state_directory)
+        supervisor = Supervisor(
+            ["conservatory"],
+            settings_file=state_directory.settings_file,
+            enabled=_enabled(state_directory),
+            argv_for=lambda name: ["/bin/sh", "-c", f"exit {STARTING_STATE_EXIT}"],
+            clock=clock,
+            backoff=lambda failures: 10.0 * failures,
+        )
+        child = supervisor.children["conservatory"]
+        with patch.object(supervisor, "make_safe"), caplog.at_level(logging.ERROR):
+            supervisor.start("conservatory")
+            for _ in range(50):
+                supervisor.poll(timeout=0.1)
+                if child.process is None:
+                    break
+        assert child.process is None, "the control never exited"
+        assert (
+            "exited 3: its devices could not be reached to put them in their starting state. Restarting in 10s"
+            in caplog.text
+        )
+        assert child.restart_at == clock.now + 10
+
     def test_a_control_is_restarted_once_its_backoff_has_passed(self, state_directory, monkeypatch):
         clock = self._Clock()
         supervisor = self._supervisor(state_directory, clock)
@@ -1320,6 +1351,7 @@ class TestTwoEnabledControlsClaimingOneActuator:
             )
         assert sorted(supervisor.children) == ["aaa"]
         assert "is not being started" in caplog.text
+        assert supervisor.faulty == ["bbb"]
 
     def test_the_message_names_the_control_that_holds_it(self, state_directory, caplog):
         installation = self._install(state_directory)
@@ -1349,6 +1381,8 @@ class TestTwoEnabledControlsClaimingOneActuator:
             ["aaa", "bbb"], settings_file=installation.settings_file, enabled=_enabled(installation)
         )
         assert sorted(supervisor.children) == ["aaa"]
+        # Disabled is a choice, not a fault, so the service does not report it as one.
+        assert supervisor.faulty == []
 
     def test_a_disabled_control_commands_nothing_at_all(self, state_directory):
         """The regression itself, at the bridge rather than at the children mapping.
@@ -1636,6 +1670,7 @@ class TestADisabledSource:
             running = Supervisor(names, settings_file=installation.settings_file, enabled=enabled)
         assert running.children == {}
         assert caplog.text.count("No control can be supervised, because the settings cannot be read") == 1
+        assert running.faulty == sorted(names)
 
     def test_the_service_s_own_list_is_the_one_used(self, state_directory, bridge):
         """Passed in by the service rather than read here, and honoured when it is."""

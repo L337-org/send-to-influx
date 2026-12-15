@@ -196,6 +196,10 @@ Read-only by default: the read tools, the dashboard tool, resources and prompts.
 writable only when it is `MCP_WRITABLE` *and* the operator sets `<source>.mcp_read_write: true`. A
 disabled capability is not registered at all rather than registered-and-refusing:
 `tests/test_mcp_write.py::TestWriteToolRegistration::test_no_write_tools_when_nothing_enabled`.
+`update_collector_settings` needs `collectors.mcp_write: true` and can change only what
+`collectors.yaml` holds; never return the merged settings from it, since they carry the
+credentials. A reload that changes what the server offers rebuilds the server
+(`McpServerRunner`), keeping the OAuth provider.
 
 - **Per-source domain knowledge lives on the `DataHandler` subclass** as class attributes
   (`MCP_MEASUREMENT`, `MCP_TAG_FILTERS`, `MCP_INSTANCE_TAG`, `MCP_FIELD_METADATA`, `MCP_DESCRIPTION`,
@@ -340,8 +344,9 @@ a worker that can never succeed, the other retries forever. Both directions are 
 | Code | Meaning |
 |------|---------|
 | 0 | Normal exit |
-| 1 | A condition needing manual intervention that never resolves by waiting: fatal `ConfigError`, or "nothing to collect". `packaging/johomu.service` marks this `RestartPreventExitStatus`, so the packaged service is not respawned instead of crash-looping. |
+| 1 | A condition needing manual intervention that never resolves by waiting: fatal `ConfigError`, or "nothing to collect" or every collector stopped, unless the MCP server runs for the `sources:` list (it keeps the service up so collectors can be added or fixed). `packaging/johomu.service` marks this `RestartPreventExitStatus`, so the packaged service is not respawned instead of crash-looping. |
 | 2 | `SourceConnectionError` in `--dump` mode only - there is no worker loop to retry a one-shot dump. Continuous mode always retries with backoff instead of exiting. |
+| 3 | A `--control` process whose devices could not be put in their starting state (`StartingStateError`); the supervisor names it and restarts it with backoff. |
 
 ### Testing conventions
 

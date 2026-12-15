@@ -43,7 +43,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from johomu.control_process import command_devices
+from johomu.control_process import STARTING_STATE_EXIT, command_devices
 from johomu.controls import (
     DEFAULT_CYCLE_SECONDS,
     actuators_may_be_one,
@@ -352,6 +352,9 @@ class Supervisor:
         self._finished = False
         self._stop_lock = threading.Lock()
         self.children = {}
+        # The stored controls left out at construction because something is wrong with them, as
+        # distinct from those left out because they are disabled, which is no fault.
+        self.faulty = []
         self.events = []
         # No lock around this one: the supervisor is not reachable from another thread
         # until its constructor has returned.
@@ -372,6 +375,7 @@ class Supervisor:
                 # moment ago to get here, so this is an edit landing in between, and the reload
                 # that follows the fix takes each control on.
                 logging.error("No control can be supervised, because the settings cannot be read: %r", exc)
+                self.faulty = list(names)
                 names = []
         for name in names:
             # Read now rather than at each start: a control that cannot be read is a
@@ -384,6 +388,7 @@ class Supervisor:
                 # because one stored document is corrupt would stop the heating over a file
                 # nobody is using, and this runs inside the collector's main process.
                 logging.error("Control %r cannot be supervised and is being skipped: %r", name, exc)
+                self.faulty.append(name)
                 continue
             # **The last line of the one-enabled-control-per-actuator rule.** The MCP tools
             # refuse to create or enable a second one and `--check-config` reports a pair, but
@@ -421,6 +426,7 @@ class Supervisor:
                     owner,
                     actuator[2],
                 )
+                self.faulty.append(name)
                 continue
             claimed.extend((name, identity) for identity in mine)
             self.children[name] = Child(name=name, document=document, stall_seconds=stall_seconds(document))
@@ -972,6 +978,10 @@ class Supervisor:
             self.make_safe(child.name)
             return
         pid, status = self._release(child)
+        if status == STARTING_STATE_EXIT:
+            # The pipe closing says only that it went; the status says why, and it has
+            # already logged the device and the error.
+            reason = "its devices could not be reached to put them in their starting state"
         child.failures += 1
         delay = self._backoff(child.failures)
         child.restart_at = self._clock() + delay
