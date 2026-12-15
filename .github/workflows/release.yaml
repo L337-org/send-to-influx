@@ -108,17 +108,21 @@ jobs:
       # By release id from the event, never a lookup by tag, after the 4.3 lookup outage; the
       # shared action takes the id from the event by default.  The artifact above stays, so a
       # hand upload is still possible in a pinch.
+      #
+      # The apt repository at https://apt.l337.org/ is published by L337-org/apt's aggregator,
+      # which pulls the .deb files from this repository's releases.  Once they are attached,
+      # the action starts the aggregator rather than leaving the release to its schedule, with
+      # a GitHub App token that can start a workflow there but not push.
       - name: Attach .deb to the release
         uses: L337-org/github-workflows/actions/release-attach@v2
         with:
           files: |
             johomu_*.deb
             send-to-influx_*.deb
-
-  # APT publishing note: the flat APT repo at https://apt.l337.org/ is no longer
-  # published from this workflow. It's owned by https://github.com/L337-org/apt,
-  # whose hourly aggregator pulls the .deb assets straight from this repo's GitHub
-  # Releases - so attaching the .deb above is all this workflow needs to do.
+          dispatch-repository: L337-org/apt
+          dispatch-workflow: aggregate.yaml
+          dispatch-app-id: ${{ secrets.APT_PUBLISH_APP_ID }}
+          dispatch-private-key: ${{ secrets.APT_PUBLISH_PRIVATE_KEY }}
 
   # A job killed by its timeout-minutes ends as cancelled, which raises no failure
   # notification, so a release that never attached its .deb fails the run here instead.
