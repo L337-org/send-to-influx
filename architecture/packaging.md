@@ -110,8 +110,11 @@ the source-checkout/screen-session path, where `systemd-creds` doesn't apply at 
   `SourceConnectionError` instead of failing fast as the `ConfigError` it actually is).
 - `_enforce_settings_file_permissions()` is content-aware, not purely mode-based: it only warns/refuses
   when `settings.yaml` is group/other-readable *and* actually contains a real credential (not just a
-  placeholder or sentinel) - this is what makes `postinst`'s fresh-install default of `644` (not `600`)
-  safe, since a freshly-packaged file never contains a real secret unless a human hand-edits one in.
+  placeholder or sentinel).  Group read counts as the service's own only when root owns the file and
+  its group is the one the service runs as, which is how `postinst` installs it (`root:johomu 640`,
+  on a fresh install and on the hand-over), so the service can read its fixed settings and cannot
+  change them, whether or not the unit's sandbox is in force.  The warning's advice follows the
+  same rule, since `chmod 600` on a root-owned file would lock the service out.
   Controlled by the `enforce_permissions` settings.yaml key (default `false` when the key is absent, so
   every pre-existing `settings.yaml` keeps working with just a warning; `example_settings.yaml` ships
   `true` explicitly, so new installs enforce by default) - `true` additionally raises `ConfigError`

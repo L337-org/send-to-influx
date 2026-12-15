@@ -416,8 +416,8 @@ assert_handed_over() {
     # Everything is now where johomu looks for it, split and owned correctly.
     [ -f "$SETTINGS" ] || fail "$label: $SETTINGS was not created"
     [ -f "$COLLECTORS" ] || fail "$label: $COLLECTORS was not created"
-    [ "$(stat -c '%U:%G' "$SETTINGS")" = "johomu:johomu" ] || fail "$label: settings.yaml owner is $(stat -c '%U:%G' "$SETTINGS")"
-    [ "$(stat -c '%a' "$SETTINGS")" = "$(stat -c '%a' "$OLD_SETTINGS")" ] || fail "$label: settings.yaml did not keep the old mode"
+    # The service reads its fixed settings and cannot change them, whatever the old file was.
+    [ "$(stat -c '%U:%G %a' "$SETTINGS")" = "root:johomu 640" ] || fail "$label: settings.yaml is $(stat -c '%U:%G %a' "$SETTINGS"), not root:johomu 640"
     [ "$(stat -c '%U:%G' "$COLLECTORS")" = "johomu:johomu" ] || fail "$label: collectors.yaml owner is $(stat -c '%U:%G' "$COLLECTORS")"
     [ "$(cat /var/lib/johomu/ci-state-marker 2>/dev/null)" = ci-state ] || fail "$label: the state directory was not copied"
     [ "$(stat -c '%U' /var/lib/johomu/ci-state-marker)" = johomu ] || fail "$label: the copied state is not owned by the johomu user"
@@ -1034,7 +1034,7 @@ if command -v logrotate >/dev/null 2>&1; then
 else
     echo "logrotate not installed - skipping logrotate config validation"
 fi
-[ "$(stat -c '%U:%G %a' "$SETTINGS")" = "johomu:johomu 644" ] || fail "settings.yaml owner/mode wrong"
+[ "$(stat -c '%U:%G %a' "$SETTINGS")" = "root:johomu 640" ] || fail "settings.yaml is $(stat -c '%U:%G %a' "$SETTINGS"), not root:johomu 640"
 [ "$(stat -c '%U:%G' "$COLLECTORS")" = "johomu:johomu" ] || fail "collectors.yaml is owned by $(stat -c '%U:%G' "$COLLECTORS"), not the service user"
 [ "$(stat -c '%U' /opt/johomu)" = root ] || fail "/opt/johomu not root-owned"
 # abi3 extensions (cryptography, via the mcp SDK's pyjwt[crypto]) ship one wheel

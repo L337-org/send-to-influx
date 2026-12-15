@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import re
+import grp
 import stat
 import sys
 import time
@@ -1783,11 +1784,33 @@ def _contains_real_secret(settings):
     return False
 
 
+def readable_beyond_the_service(st, service_gid):
+    """Whether a settings file can be read by anyone but its owner and the service itself.
+
+    Group read is the service's own when root owns the file and its group is the one the
+    service runs as: that is how a packaged install holds ``settings.yaml``, so the service can
+    read it and cannot change it.  Any other group may have members of its own.
+
+    Args:
+        st (os.stat_result): the file's status
+        service_gid (int): the group the service runs as
+
+    Returns:
+        bool: true if a group or everyone else can read it
+    """
+    if st.st_mode & stat.S_IROTH:
+        return True
+    if not st.st_mode & stat.S_IRGRP:
+        return False
+    return not (st.st_uid == 0 and st.st_gid == service_gid)
+
+
 def _enforce_settings_file_permissions(settings_path, raw_settings) -> None:
     """Warn, and optionally refuse, on a world-readable settings file holding a secret.
 
     Warns always; refuses when enforce_permissions is true. Applies when settings_path is
-    group or other readable and actually contains a real credential.
+    readable by anyone but its owner and the service (see :func:`readable_beyond_the_service`)
+    and actually contains a real credential.
 
     Takes an explicit snapshot of the raw, pre-substitution settings dict as a
     parameter rather than depending on being called before
@@ -1807,10 +1830,11 @@ def _enforce_settings_file_permissions(settings_path, raw_settings) -> None:
         ConfigError: if the file is group/other readable, contains a real credential, and enforce_permissions is true
     """
     try:
-        mode = os.stat(settings_path).st_mode
+        st = os.stat(settings_path)
     except OSError:
         return
-    if not (mode & (stat.S_IRGRP | stat.S_IROTH)):
+    mode = st.st_mode
+    if not readable_beyond_the_service(st, os.getegid()):
         return
     if not _contains_real_secret(raw_settings):
         return
@@ -1818,19 +1842,43 @@ def _enforce_settings_file_permissions(settings_path, raw_settings) -> None:
     # start, so a mistakenly-quoted "false" string (truthy in Python, but clearly not
     # what the user meant) must not be treated as enforcement being enabled.
     enforce = raw_settings.get("enforce_permissions", False) is True
+    advice = _restricting_advice(st, settings_path)
     logging.warning(
         "%s is readable by group/other (mode %s) and contains what looks like a real credential. "
-        "Run 'chmod 600 %s' to restrict access.%s",
+        "Run '%s' to restrict access.%s",
         settings_path,
         oct(mode & 0o777),
-        settings_path,
+        advice,
         " Refusing to start because enforce_permissions: true is set." if enforce else "",
     )
     if enforce:
         raise ConfigError(
             f"{settings_path} is group/other readable and contains a credential, and "
-            f"enforce_permissions is true; refusing to start. Run: chmod 600 {settings_path}"
+            f"enforce_permissions is true; refusing to start. Run: {advice}"
         )
+
+
+def _restricting_advice(st, settings_path):
+    """The command that restricts a settings file without locking the service out of it.
+
+    ``chmod 600`` is right when the service runs as the file's owner.  When root owns it and
+    the service does not run as root, as on a packaged install, it would leave the service
+    unable to read its own settings, so the file is given to the service's group instead.
+
+    Args:
+        st (os.stat_result): the file's status
+        settings_path (str): the file, for the command
+
+    Returns:
+        str: a shell command to run
+    """
+    if st.st_uid == 0 and os.geteuid() != 0:
+        try:
+            group = grp.getgrgid(os.getegid()).gr_name
+        except KeyError:
+            group = str(os.getegid())
+        return f"chown root:{group} {settings_path} && chmod 640 {settings_path}"
+    return f"chmod 600 {settings_path}"
 
 
 def _clear_unsubstituted_credential_sentinels(settings):

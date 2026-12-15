@@ -149,7 +149,8 @@ if [ "$HAND_OVER_STATE" = in-progress ]; then
     MIGRATION_TMP="$(mktemp -d)"
     if /opt/johomu/venv/bin/python3 -m johomu.migrate_settings \
         "$OLD_ETC/settings.yaml" "$MIGRATION_TMP/settings.yaml" "$MIGRATION_TMP/collectors.yaml"; then
-        install -m "$(stat -c %a "$OLD_ETC/settings.yaml")" -o johomu -g johomu \
+        # Owned and moded as a fresh install's is, whatever the old file was: see below.
+        install -m 640 -o root -g johomu \
             "$MIGRATION_TMP/settings.yaml" /etc/johomu/settings.yaml
         # As the service user, into its own directory: see the collectors.yaml block below.
         rm -f /var/lib/johomu/collectors.yaml
@@ -234,15 +235,15 @@ fi
 # ships under /usr/share/johomu and is copied into place only if
 # missing, so an upgrade never touches an existing file - nor any
 # permissions/ownership an admin has since changed for their own reasons.
-# 644 (not 600) is safe as the initial default: johomu never writes a
-# real secret into this file, only placeholder text or (once systemd-creds is
-# used) a cosmetic sentinel - see enforce_permissions in example_settings.yaml
-# and SECURITY.md.
+# root:johomu 640: the service reads it through its group and cannot write it.  These are the
+# fixed settings, which decide where credentials are sent and what may be changed, so the
+# service must not be able to change them, sandboxed or not (a hand run as the service user is
+# not).  The permission check in johomu.general accepts this group read as the service's own.
 mkdir -p /etc/johomu
 if [ ! -e /etc/johomu/settings.yaml ]; then
     cp /usr/share/johomu/example_settings.yaml /etc/johomu/settings.yaml
-    chown johomu:johomu /etc/johomu/settings.yaml
-    chmod 644 /etc/johomu/settings.yaml
+    chown root:johomu /etc/johomu/settings.yaml
+    chmod 640 /etc/johomu/settings.yaml
 fi
 
 # The collector settings live in the state directory, which the service owns and can write:

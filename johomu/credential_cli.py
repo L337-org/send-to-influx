@@ -473,7 +473,7 @@ def _atomic_write(path, content):  # noqa: DOC503
     """Write content to path atomically, preserving the original file's owner and mode.
 
     Uses a temp file plus os.replace. A naive rewrite would otherwise land owned by
-    whoever ran this script instead of johomu:johomu 0600/0644.
+    whoever ran this script, with its umask, instead of as the file was.
 
     If path is a symlink in a directory only root or the caller can change (see
     _in_trusted_directory), writes through to its resolved target instead of

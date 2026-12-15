@@ -23,7 +23,10 @@ everything the old one had and asks no questions.
 
 `sudo apt-get upgrade` does not do this: it never installs a package that is not installed
 already, so it reports `send-to-influx` as "kept back" and leaves the old release running.  Use
-`sudo apt upgrade`, `sudo apt-get dist-upgrade`, or `sudo apt install johomu`.  It prints where everything now lives:
+`sudo apt upgrade`, `sudo apt-get dist-upgrade`, or `sudo apt install johomu`.  unattended-upgrades
+does the hand-over itself, if it is allowed the repository's origin.  Afterwards apt may report
+`send-to-influx` as no longer required and offer to autoremove it: that removes only the empty
+package, and the old files stay until you purge it.  The hand-over prints where everything now lives:
 
 | What | Was | Is now |
 |---|---|---|
@@ -35,6 +38,13 @@ already, so it reports `send-to-influx` as "kept back" and leaves the old releas
 | Log | `/var/log/send-to-influx.log` | `/var/log/johomu.log` |
 | Credential command | `send-to-influx-set-credential` | `johomu-set-credential` |
 | Reconfigure | `dpkg-reconfigure send-to-influx` | `dpkg-reconfigure johomu` |
+| Service user and group | `send-to-influx` | `johomu` |
+
+The service runs as a new `johomu` user and group; the old ones are left for 7.2 to use if you go
+back, and removed when you purge `send-to-influx`.  Anything you granted the old user or group,
+such as a person's membership of the group or a permission on a file outside these paths, has to
+be granted to `johomu` again.  `/etc/johomu/settings.yaml` is owned by root and readable by the
+`johomu` group (mode 640), so the service can read its fixed settings but not change them.
 
 The old service is stopped and disabled.  The new one is enabled if the old one was, and started if
 it was running, so nothing buffered is lost and a connected MCP client does not sign in again.  The
