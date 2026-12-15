@@ -179,7 +179,11 @@ def _stored(collectors_file):
         return {}, []
     if not isinstance(document, dict):
         raise ConfigError(f"{collectors_file} must hold a mapping of settings (got {type(document).__name__})")
-    return split(document)[1], misplaced(document, COLLECTOR)
+    collector, wrong = split(document)[1], misplaced(document, COLLECTOR)
+    # A section left empty, as the example ships controls: with its keys commented out, belongs to
+    # neither part for split() but is allowed here; kept, so a change does not quietly drop it.
+    kept = {key: collector.get(key) for key in document if key in collector or str(key) not in wrong}
+    return kept, wrong
 
 
 def _in_effect(settings, settings_file):

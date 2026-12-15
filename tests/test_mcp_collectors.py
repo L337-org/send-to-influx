@@ -107,6 +107,14 @@ class TestReadingTheCollectorSettings:
         assert "mcp_read_write" not in result["settings"]["openmeteo"]
         assert sorted(result["fixed_settings_in_file"]) == ["influx", "openmeteo.mcp_read_write"]
 
+    def test_an_empty_section_is_kept_through_a_change(self, installation):
+        """The example ships controls: with every key commented out, which reads as None."""
+        with open(installation.collectors, "a", encoding="utf8") as handle:
+            handle.write("controls:\n")
+        assert _get_result(installation.settings, installation.settings_file)["settings"]["controls"] is None
+        _update_result({"openmeteo": {"interval": 300}}, installation.settings, installation.settings_file, FakePool())
+        assert "controls" in installation.stored() and installation.stored()["controls"] is None
+
     def test_the_settings_in_use_are_reported_in_effect(self, installation):
         assert _get_result(installation.settings, installation.settings_file)["in_effect"] is True
 
