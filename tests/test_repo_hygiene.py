@@ -753,9 +753,9 @@ def test_the_release_builds_a_pre_release_with_its_own_versions():
 def test_the_release_starts_the_apt_aggregator_once_attached():
     """The attach step starts L337-org/apt's aggregator, with the App secrets made for it.
 
-    Without the dispatch a release waits for the aggregator's schedule, which GitHub runs hours
-    late.  The inputs are all needed together, and a typo in a secret's name reads as empty,
-    which the action fails on only once a release is published.
+    Without the dispatch a release waits for the aggregator's schedule.  The inputs are all
+    needed together, and a typo in a secret's name reads as empty, which the action fails on only
+    once a release is published.
     """
     workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8"))
     (steps,) = [job["steps"] for job in workflow["jobs"].values() if "steps" in job]

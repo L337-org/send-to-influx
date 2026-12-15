@@ -639,7 +639,7 @@ Instead of a screen session, you can install johomu as a systemd-managed service
 The repo only keeps the last few releases' `.deb` files (older versions remain available on the
 [Releases page](https://github.com/L337-org/johomu/releases)), and is maintained by
 [L337-org/apt](https://github.com/L337-org/apt), which aggregates `.deb` release assets from
-L337-org projects' GitHub Releases (a release appears there a few minutes after it is published).
+L337-org projects' GitHub Releases (a release appears there shortly after its release workflow finishes).
 
 ### Testing pre-releases
 
