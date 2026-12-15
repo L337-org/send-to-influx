@@ -29,7 +29,7 @@ removed from the shared `daemon.log`/`syslog` rather than merely duplicated into
 zero application code changes needed, since journald already forwards stdout to syslog tagged with
 the program name. `Recommends: rsyslog, logrotate`, not `Depends:` (the service works via the
 journal alone either way - this is a Priority:important, not essential, enhancement layered on
-top, consistent with no hard `Depends:` on systemd either). Both config files are real dpkg
+top, consistent with no hard `Depends:` on systemd either). A tool a maintainer script runs that is not Essential, such as `adduser`, is a `Depends:`, held by `test_every_tool_the_maintainer_scripts_need_is_a_dependency`; `postrm` guards its calls instead, since on purge its dependencies may be gone. Both config files are real dpkg
 conffiles (`DEBIAN/conffiles`, the first use of that mechanism in this package - unlike
 `settings.yaml`, no maintainer script ever rewrites either, so the Policy 10.7.3 conflict that
 rules out conffile treatment there doesn't apply here). `postinst` best-effort `try-restart`s

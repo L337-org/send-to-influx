@@ -347,6 +347,32 @@ def test_the_supported_python_floor_is_declared_consistently():
     )
 
 
+# Tools the maintainer scripts run that are not Essential, and the package that provides each.
+# postrm is left out: on purge its dependencies may already be gone, so it guards each call
+# instead of relying on Depends:.
+MAINTAINER_SCRIPT_TOOLS = {"adduser": "adduser", "addgroup": "adduser", "db_get": "debconf"}
+
+
+def test_every_tool_the_maintainer_scripts_need_is_a_dependency():
+    """A maintainer script that runs a tool outside Essential has the package declare it.
+
+    Debian guarantees only Essential packages and declared dependencies while a package is
+    configured, so a tool a normal install happens to have can still be missing on a minimal
+    image, and the configure then fails halfway.
+    """
+    build = (REPO_ROOT / "packaging/deb/build-deb.sh").read_text(encoding="utf-8")
+    depends = re.search(r"^Depends: (.*)$", build, re.MULTILINE)
+    assert depends, "could not find the johomu control file's Depends: line in build-deb.sh"
+    declared = {part.split()[0] for part in depends.group(1).split(",")}
+    missing = []
+    for script in ("preinst", "config", "postinst", "prerm"):
+        source = (REPO_ROOT / "packaging/deb" / script).read_text(encoding="utf-8")
+        for tool, package in MAINTAINER_SCRIPT_TOOLS.items():
+            if re.search(rf"^\s*(?:if !?\s*)?{re.escape(tool)}\b", source, re.MULTILINE) and package not in declared:
+                missing.append(f"{script} runs {tool}, from {package}, which Depends: does not name")
+    assert not missing, "\n".join(missing)
+
+
 # The header block every non-test module carries. CS.9.5 makes this a test rather than a habit:
 # the MCP modules arrived later than the collectors and could as easily have landed without it,
 # and a convention only review enforces is one that drifts between reviewers.
