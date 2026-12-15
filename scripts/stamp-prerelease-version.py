@@ -3,9 +3,9 @@
 
 Run by the release workflow, in the runner's own checkout, when the release's tag names a
 stage, as in v8.0.0-rc1, and by scripts/dev-build-deb.sh, in its copy of the tree, with a dev
-version such as 8.0.0.dev20261215214022+gde4f3e4.  The repository keeps the final version, so the final release can be
-published from the commit the pre-release tested; this gives the build the pre-release's
-version instead, as Python writes it, such as 8.0.0rc1.  The Debian version, 8.0.0~rc1, is
+version such as 8.0.0.dev20261215214022+gde4f3e4.  The repository keeps the final version, so
+the final release can be published from the commit the pre-release tested; this gives the
+build the pre-release's version instead, as Python writes it, such as 8.0.0rc1.  The Debian version, 8.0.0~rc1, is
 passed to the package build separately, because Debian orders 8.0.0rc1 after 8.0.0.
 
 uv.lock records the project's own version, and ``uv sync --locked`` refuses a lock that

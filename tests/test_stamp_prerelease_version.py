@@ -1,10 +1,10 @@
-"""Tests for the script that stamps a pre-release's version during a release.
+"""Tests for the script that stamps a pre-release's or a dev build's version.
 
-It runs only when a pre-release is published, on a runner nobody watches, and a wrong stamp
-ships a package with the wrong version, so each refusal is pinned here.  It runs against copies
-of this repository's own pyproject.toml and uv.lock, so a change to either file's layout that
-the script cannot follow fails here first.  The release workflow's wiring of it is held in
-``tests/test_repo_hygiene.py``.
+It runs when a pre-release is published, on a runner nobody watches, and on every dev build,
+and a wrong stamp ships a package with the wrong version, so each refusal is pinned here.  It
+runs against copies of this repository's own pyproject.toml and uv.lock, so a change to either
+file's layout that the script cannot follow fails here first.  The release workflow's wiring of
+it, and scripts/dev-build-deb.sh's, are held in ``tests/test_repo_hygiene.py``.
 """
 
 import importlib.util
