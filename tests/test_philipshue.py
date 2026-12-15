@@ -1,6 +1,8 @@
 """Unit tests for johomu.philipshue (Hue)."""
 
 import logging
+import traceback
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 import pytest
 import requests
@@ -457,6 +459,36 @@ class TestHueTokenRedaction:
             "HTTPSConnectionPool(host='bridge-under-test', port=443): Max retries "
             "exceeded with url: /api/<redacted> (Caused by ConnectTimeoutError())"
         )
+
+    @pytest.mark.parametrize(
+        "method, call",
+        [
+            ("get", lambda hue: hue.get_data_from_hue_bridge()),
+            ("put", lambda hue: hue.mcp_set_device_state("Kitchen", on=True)),
+        ],
+    )
+    def test_a_traceback_of_a_connection_error_does_not_carry_the_token(self, sample_settings, method, call):
+        """The cause holds the URL unredacted, and an uncaught error prints its whole chain.
+
+        A control that could not reach its bridge as it started died with a traceback that
+        wrote the token to the journal on every restart, though its own message was redacted.
+        """
+        hue = self._hue(sample_settings)
+        boom = requests.exceptions.ConnectionError(
+            f"HTTPSConnectionPool(host='bridge-under-test', port=443): Max retries "
+            f"exceeded with url: /api/{self.TOKEN} (Caused by NameResolutionError())"
+        )
+        lights = {"1": {"name": "Kitchen", "type": "Extended color light", "state": {"on": False}}}
+        with (
+            patch.object(hue.session, "get", side_effect=boom if method == "get" else None),
+            patch.object(hue.session, "put", side_effect=boom),
+            patch.object(hue, "_fetch_lights", return_value=lights) if method == "put" else nullcontext(),
+            pytest.raises(SourceConnectionError) as excinfo,
+        ):
+            call(hue)
+        printed = "".join(traceback.format_exception(excinfo.value))
+        assert self.TOKEN not in printed
+        assert "/api/<redacted>" in printed
 
     def test_an_error_list_redacts_the_token_and_cannot_forge_a_line(self, sample_settings):
         """The bridge writes this description, and since the duplicate log went it is the only

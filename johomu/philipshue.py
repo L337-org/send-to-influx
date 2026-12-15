@@ -794,10 +794,11 @@ class Hue(DataHandler):
         Everything but the token is preserved verbatim, so a failure stays
         diagnosable from the log alone: host, status and underlying cause survive.
 
-        Note the wrapped cause (``raise ... from e``) still holds the unredacted
-        message. That is deliberate - the cause chain has to be preserved - and is
-        only exposed by printing a traceback, which no code path does for these
-        errors.
+        So every error carrying a bridge response is raised ``from None``, never ``from e``:
+        the cause would still hold the unredacted message, and any traceback prints it.  The
+        message keeps the cause's own words, redacted, so nothing is lost for diagnosis.  A
+        control that could not reach its bridge as it started once printed exactly such a
+        traceback, writing the token to the journal on every restart.
 
         Args:
             message (str): message that may contain the token
@@ -859,7 +860,7 @@ class Hue(DataHandler):
             # and the MCP write tools' device discovery, which share this method.)
             raise SourceConnectionError(
                 self._redact(f"Hue Bridge returned an unparseable response: {render_external(e)}")
-            ) from e
+            ) from None
         except requests.exceptions.RequestException as e:
             # **Raised, not logged as well.** Every caller of this handler reports a failed
             # read itself, and at the level its own situation deserves: the collector worker
@@ -868,7 +869,8 @@ class Hue(DataHandler):
             # an ERROR in front of each of them, saying the same words at a severity none of
             # them agreed with - during a five-minute bridge outage, one control produced two
             # ERRORs a cycle from this line alone.  Everything this said is in the exception.
-            raise SourceConnectionError(self._redact(render_external(e))) from e
+            # From None: the cause holds the token unredacted (see _redact).
+            raise SourceConnectionError(self._redact(render_external(e))) from None
         # A successful GET returns a dict (sensors/lights); a list only ever comes
         # back on error. Guard the indexing: an empty list, or a list whose first
         # item isn't the documented {"error": {...}} shape, is unexpected and must
@@ -1381,9 +1383,10 @@ class Hue(DataHandler):
             # RequestException but not a ValueError, so it still falls through.)
             raise SourceConnectionError(
                 self._redact(f"Hue Bridge returned an unparseable response to a write: {render_external(e)}")
-            ) from e
+            ) from None
         except requests.exceptions.RequestException as e:
-            raise SourceConnectionError(self._redact(render_external(e))) from e
+            # From None: the cause holds the token unredacted (see _redact).
+            raise SourceConnectionError(self._redact(render_external(e))) from None
         # The CLIP API always answers a state PUT with a JSON *list* of per-key
         # success/error items. A non-list body is unexpected and must fail cleanly
         # rather than being read as success (an empty error list) by the scan below.

@@ -16,6 +16,7 @@ import signal
 import sys
 import threading
 import time
+from unittest.mock import patch
 from collections import deque
 from types import SimpleNamespace
 
@@ -819,6 +820,36 @@ class TestTheRestartDecisionItself:
             clock=clock,
             backoff=lambda failures: 10.0 * failures,
         )
+
+    def test_a_control_whose_devices_were_unreachable_as_it_started_is_said_so_and_restarted(
+        self, state_directory, caplog
+    ):
+        """Its exit status says why it went, where the pipe closing says only that it did."""
+        from johomu.control_process import STARTING_STATE_EXIT
+
+        clock = self._Clock()
+        _two_controls(state_directory)
+        supervisor = Supervisor(
+            ["conservatory"],
+            settings_file=state_directory.settings_file,
+            enabled=_enabled(state_directory),
+            argv_for=lambda name: ["/bin/sh", "-c", f"exit {STARTING_STATE_EXIT}"],
+            clock=clock,
+            backoff=lambda failures: 10.0 * failures,
+        )
+        child = supervisor.children["conservatory"]
+        with patch.object(supervisor, "make_safe"), caplog.at_level(logging.ERROR):
+            supervisor.start("conservatory")
+            for _ in range(50):
+                supervisor.poll(timeout=0.1)
+                if child.process is None:
+                    break
+        assert child.process is None, "the control never exited"
+        assert (
+            "exited 2: its devices could not be reached to put them in their starting state. Restarting in 10s"
+            in caplog.text
+        )
+        assert child.restart_at == clock.now + 10
 
     def test_a_control_is_restarted_once_its_backoff_has_passed(self, state_directory, monkeypatch):
         clock = self._Clock()

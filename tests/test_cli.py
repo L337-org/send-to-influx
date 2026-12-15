@@ -3275,6 +3275,20 @@ class TestControlCannotBeCombinedWithTheDebuggingModes:
         assert not ran.called, "the control loop was entered despite the refusal"
         assert "--control cannot be combined" in caplog.text
 
+    def test_devices_unreachable_as_it_starts_exits_two_with_one_error_and_no_traceback(self, caplog):
+        from johomu.control_process import StartingStateError
+
+        args = argparse.Namespace(settings=None, control="conservatory", heartbeat_fd=None, print=False, dump=False)
+        failure = StartingStateError("its devices could not be put in their starting state: bridge unreachable")
+        with patch("johomu.cli.run_control", side_effect=failure), caplog.at_level(logging.INFO):
+            with pytest.raises(SystemExit) as exit_code:
+                cli._run_control_and_exit(args)
+        assert exit_code.value.code == 2
+        assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+            ("ERROR", f"Control 'conservatory' has not started: {failure!r}")
+        ]
+        assert not any(r.exc_info for r in caplog.records)
+
     def test_an_ordinary_control_run_is_unaffected(self):
         """The guard must be the two debugging flags and nothing else."""
         args = argparse.Namespace(settings=None, control="conservatory", heartbeat_fd=None, print=False, dump=False)

@@ -43,7 +43,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from johomu.control_process import command_devices
+from johomu.control_process import STARTING_STATE_EXIT, command_devices
 from johomu.controls import (
     DEFAULT_CYCLE_SECONDS,
     actuators_may_be_one,
@@ -978,6 +978,10 @@ class Supervisor:
             self.make_safe(child.name)
             return
         pid, status = self._release(child)
+        if status == STARTING_STATE_EXIT:
+            # The pipe closing says only that it went; the status says why, and it has
+            # already logged the device and the error.
+            reason = "its devices could not be reached to put them in their starting state"
         child.failures += 1
         delay = self._backoff(child.failures)
         child.restart_at = self._clock() + delay

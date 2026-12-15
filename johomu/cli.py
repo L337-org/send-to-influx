@@ -46,7 +46,7 @@ from johomu.influx import InfluxWriteError, escape_key_or_tag_value, worker_labe
 from johomu.exceptions import ConfigError, NotPublishedError, SourceConnectionError
 from johomu.control_record import log_record_destination
 from johomu.controls import control_dir, controls_enabled, list_controls, validate_stored_controls
-from johomu.control_process import heartbeat_writer, run_control
+from johomu.control_process import STARTING_STATE_EXIT, StartingStateError, heartbeat_writer, run_control
 from johomu.supervision import DEFAULT_POLL_SECONDS, Supervisor
 
 try:
@@ -1396,10 +1396,15 @@ def _run_control_and_exit(args):
     beat = heartbeat_writer(args.heartbeat_fd) if args.heartbeat_fd is not None else None
     try:
         run_control(args.control, settings_file=args.settings, heartbeat=beat)
+    except StartingStateError as exc:
+        # Said once, as an error and not a traceback: a bridge that is down as the service
+        # starts is an ordinary event, and its supervisor starts this control again later.
+        logging.error("Control %r has not started: %r", args.control, exc)
+        sys.exit(STARTING_STATE_EXIT)
     except ConfigError as exc:
-        # A configuration fault, so no retry helps and the supervisor should not respawn
-        # this one until somebody has changed something. Reported as the operator's problem
-        # rather than as a traceback.
+        # A configuration fault, so no retry helps until somebody has changed something.
+        # Reported as the operator's problem rather than as a traceback.  The supervisor
+        # restarts every exit with a growing delay, this one included.
         logging.critical("Control %r cannot run: %r", args.control, exc)
         sys.exit(1)
     sys.exit(0)

@@ -76,6 +76,12 @@ from johomu import logs, writer
 #: because a restart to pick up an edit or a new build takes seconds and this covers it
 #: generously, while a machine that has been down long enough for the room to change looks at
 #: the room instead. Erring short costs only the settling time a restart already costs today.
+# The exit status of a control process whose devices could not be put in their starting
+# state, so that it never started.  Two, as --dump uses for a source it could not reach: a
+# connection problem that a later attempt may not have, so its supervisor starts it again
+# after a delay rather than treating it as a fault in the document.
+STARTING_STATE_EXIT = 2
+
 RESUMABLE_CYCLES = 5
 
 #: The share of a cycle reading the forecasts and making a plan may take. Both happen before the
@@ -511,6 +517,10 @@ def _timings(began, read, ended, allowance):
         f" (reading the stored forecasts from InfluxDB took {reads:.1f} s and planning {planning:.1f} s, of"
         f" {allowance:.0f} s allowed; {remedy})"
     )
+
+
+class StartingStateError(SourceConnectionError):
+    """A control could not put its devices in their starting state, so it has not started."""
 
 
 class ControlProcess:
@@ -1644,7 +1654,7 @@ class ControlProcess:
             self.record.session.close()
 
 
-def run_control(name, settings_file=None, heartbeat=None, cycles=None, sleep=time.sleep) -> None:  # noqa: DOC502
+def run_control(name, settings_file=None, heartbeat=None, cycles=None, sleep=time.sleep) -> None:  # noqa: DOC502,DOC503
     """Run one control until it is stopped, or for a fixed number of cycles.
 
     The process entry point. It asserts the safe state before the first cycle, beats once
@@ -1665,6 +1675,8 @@ def run_control(name, settings_file=None, heartbeat=None, cycles=None, sleep=tim
 
     Raises:
         ConfigError: where the control cannot run at all
+        StartingStateError: where its devices could not be reached to put them in their
+            starting state, before anything else was done
     """
     # This process's own spool, named for the control, so no two processes ever share one.
     # **Configured before the control is built, and that order is the point.** Its exit
@@ -1680,7 +1692,14 @@ def run_control(name, settings_file=None, heartbeat=None, cycles=None, sleep=tim
         # active period - and a control starting outside its window belongs in its end state
         # rather than its safe state. Clock only: nothing is read from a sensor before the
         # devices are in a known condition.
-        control.guard.assert_starting_state(control.gate.starting_state(datetime.datetime.now(datetime.UTC)))
+        try:
+            control.guard.assert_starting_state(control.gate.starting_state(datetime.datetime.now(datetime.UTC)))
+        except SourceConnectionError as exc:
+            # Nothing has been read or decided yet, so this is a failed start rather than a
+            # failed cycle, and the cycle's own handling never sees it.
+            raise StartingStateError(
+                f"its devices could not be put in their starting state: {render_external(exc)}"
+            ) from exc
         # The file as well as the name: it is what an operator edits, and a state directory
         # that is not the one they expect is otherwise invisible until they go looking.
         logging.info(

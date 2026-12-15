@@ -1146,7 +1146,7 @@ Usage
 |------|---------|
 | 0 | Normal exit |
 | 1 | A condition that requires manual intervention and never resolves itself by waiting: a fatal configuration error (missing/invalid settings, unknown source name), or nothing to collect (`sources:` empty/absent with no `-s`/`--source`, or every configured instance of a requested source is unusable - e.g. a Hue install whose bridges have no tokens), or every collector has stopped on a configuration problem while it runs.  With the MCP server enabled and no `-s`/`--source`, neither nothing to collect nor every collector stopped exits: the service keeps running and says so, so the log can be read and collectors added or fixed through the MCP server. Under the packaged systemd service, this exit code is marked `RestartPreventExitStatus`, so the service is not respawned for any of these causes - see "After installing" below. |
-| 2 | Connection error (a transient failure talking to a source's API or InfluxDB) in `--dump` mode only - there's no worker loop to retry a one-shot dump with backoff. In continuous mode (single- or multi-source), connection errors are always retried with backoff instead of exiting. |
+| 2 | Connection error (a transient failure talking to a source's API or InfluxDB) in `--dump` mode, where there's no worker loop to retry a one-shot dump with backoff; or a control process (`--control`) that could not reach its devices to put them in their starting state, which the service starts again after a growing delay. In continuous mode (single- or multi-source), connection errors are always retried with backoff instead of exiting. |
 
 Upgrading
 ---------
