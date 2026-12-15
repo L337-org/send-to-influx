@@ -640,6 +640,20 @@ class WorkerControl:
         """bool: whether the worker has been asked to stop."""
         return self._retired
 
+    def mark_stopped(self, stopped, unit) -> None:
+        """Add the worker's unit to the pool's stopped set, unless the worker has been retired.
+
+        Under the lock :meth:`retire` takes, so the pool's retire-then-discard cannot fall
+        between the check and the add and leave a stale mark for a later worker of that unit.
+
+        Args:
+            stopped (set): the pool's stopped units
+            unit (tuple): the worker's unit
+        """
+        with self._lock:
+            if not self._retired:
+                stopped.add(unit)
+
     def take_rebuild(self):
         """Return whether a rebuild was asked for, and clear the request.
 
@@ -780,10 +794,9 @@ class _SourceWorker:
         maybe_send_heartbeat(
             self.args, self.handler, self.source, ok=False, consecutive_failures=self.failure_count + 1
         )
-        if not self.control.retired:
-            # A retired worker's unit belongs to the pool no longer, or to a new worker, whose
-            # state this must not decide.
-            self.stopped_sources.add(self.unit)
+        # Not where it has been retired: its unit belongs to the pool no longer, or to a new
+        # worker, whose state this must not decide.
+        self.control.mark_stopped(self.stopped_sources, self.unit)
 
     def _build(self) -> None:
         """Build the handler from the settings as they now are, and schedule from them."""
