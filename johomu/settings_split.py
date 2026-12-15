@@ -95,6 +95,19 @@ def classify(section, key=None):
     return COLLECTOR if key in _COLLECTOR_KEYS[section] else FIXED
 
 
+def collector_keys():
+    """Return every collector setting by name: what an MCP client may change.
+
+    Returns:
+        dict: ``top_level``, the sorted keys that are collector settings as a whole, and
+        ``sections``, each section that is split key by key mapped to its sorted collector keys
+    """
+    return {
+        "top_level": sorted(_COLLECTOR_TOP_LEVEL),
+        "sections": {section: sorted(keys) for section, keys in sorted(_COLLECTOR_KEYS.items())},
+    }
+
+
 def _split_section(section):
     """Return whether a section is divided between the two files key by key.
 

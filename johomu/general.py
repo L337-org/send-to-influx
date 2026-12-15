@@ -1707,6 +1707,7 @@ def validate_settings(settings, source=None, settings_path="settings.yaml", warn
     errors.extend(_validate_mqtt_block(settings, sources))
     errors.extend(mcp_block_errors(settings))
     errors.extend(_validate_controls_block(settings))
+    errors.extend(_validate_collectors_block(settings))
     _log_config_warnings(hue_warnings, settings_path, warn)
     if errors:
         for error in errors if report else ():
@@ -1747,6 +1748,48 @@ def _validate_controls_block(settings):
         for key in ("enabled", "mcp_write")
         if key in block and not isinstance(block[key], bool)
     ] + record_settings_errors(settings)
+
+
+def _validate_collectors_block(settings):
+    """Return errors for the ``collectors`` block, which holds the opt-in to edit them over MCP.
+
+    A fixed setting, in ``settings.yaml``, so nothing the service can write grants it.  Read
+    with a strict ``is True`` for the reason :func:`_validate_controls_block` gives, so a
+    quoted ``"true"`` is an error here rather than silently off.
+
+    Args:
+        settings (dict): the parsed settings document
+
+    Returns:
+        list: error strings for the block, empty when it is usable
+    """
+    block = settings.get("collectors")
+    if block is None:
+        return []
+    if not isinstance(block, dict):
+        return [f"collectors must be a mapping of settings (got {type(block).__name__})"]
+    errors = []
+    if "mcp_write" in block and not isinstance(block["mcp_write"], bool):
+        errors.append(f"collectors.mcp_write must be true or false (got {block['mcp_write']!r})")
+    unknown = sorted(str(key) for key in block if key != "mcp_write")
+    if unknown:
+        errors.append(f"collectors holds settings it does not accept: {render_values(unknown)}")
+    return errors
+
+
+def collector_writes_enabled(settings):
+    """Whether an MCP client may change the collector settings here.
+
+    Exactly ``true`` and nothing else, as for ``controls.mcp_write``.
+
+    Args:
+        settings (dict): the merged settings
+
+    Returns:
+        bool: True where ``collectors.mcp_write`` is exactly true
+    """
+    block = settings.get("collectors")
+    return isinstance(block, dict) and block.get("mcp_write") is True
 
 
 def _contains_real_secret(settings):
@@ -1954,7 +1997,7 @@ def settings_path_for(settings_file=None):
     return settings_path
 
 
-def load_settings(settings_file=None, report=True):
+def load_settings(settings_file=None, report=True, collectors=None):
     """Load settings from a YAML file and return as a dictionary.
 
     When the resolved path does not exist and ends with ``.yaml``, the function
@@ -1966,6 +2009,8 @@ def load_settings(settings_file=None, report=True):
         report (bool): whether to log a refusal at CRITICAL before raising it.  Startup needs
             that, since the service exits on it before its own logging is set up; a caller that
             carries on after a refusal, and reports it once itself, passes False
+        collectors (dict or None): collector settings to use in place of ``collectors.yaml``,
+            to check a change before it is written; None reads the file
 
     Returns:
         dict: parsed settings dictionary
@@ -1986,7 +2031,7 @@ def load_settings(settings_file=None, report=True):
 
         raw_settings_snapshot = copy.deepcopy(settings)
         _enforce_settings_file_permissions(settings_path, raw_settings_snapshot)
-        settings = _with_collector_settings(settings, settings_path, settings_file, report)
+        settings = _with_collector_settings(settings, settings_path, settings_file, report, collectors)
         settings = apply_credential_substitution(settings)
         settings = _clear_unsubstituted_credential_sentinels(settings)
 
@@ -2006,7 +2051,7 @@ def load_settings(settings_file=None, report=True):
         raise ConfigError(f"Error in {settings_path} - {render_external(e)}") from e
 
 
-def _with_collector_settings(settings, settings_path, settings_file, report=True):  # noqa: DOC503
+def _with_collector_settings(settings, settings_path, settings_file, report=True, collectors=None):  # noqa: DOC503
     """Return the fixed settings combined with the collector settings beside them.
 
     The collector settings live in their own file in the state directory, which the service can
@@ -2020,6 +2065,7 @@ def _with_collector_settings(settings, settings_path, settings_file, report=True
         settings_file (str or None): the settings path the process was started with, which
             anchors the state directory off systemd
         report (bool): whether to log a refusal before raising it; see :func:`load_settings`
+        collectors (dict or None): collector settings to use in place of the file
 
     Returns:
         dict: the merged settings
@@ -2029,20 +2075,8 @@ def _with_collector_settings(settings, settings_path, settings_file, report=True
             setting that belongs in the other
     """
     collectors_file = collectors_path(resolve_state_dir(settings_file))
-    try:
-        with open(collectors_file, encoding="utf8") as f:
-            collectors = yaml.safe_load(f)
-    except FileNotFoundError:
-        collectors = None
-    except yaml.YAMLError as e:
-        raise _refused(f"Error in {collectors_file} - {render_external(e)}", report) from e
-    except OSError as e:
-        # Most often a hand run by a user who cannot enter the service's state directory.
-        raise _refused(
-            f"could not read the collector settings in {collectors_file}: {render_external(e)}.  "
-            "Run it as root or as the service's user, or name another directory with --state-dir",
-            report,
-        ) from e
+    if collectors is None:
+        collectors = read_collectors_file(collectors_file, report)
     if collectors is None:
         collectors = {}
     if not isinstance(collectors, dict):
@@ -2063,6 +2097,35 @@ def _with_collector_settings(settings, settings_path, settings_file, report=True
             "; ".join(errors) + '.  See the README\'s "Settings files" section for which settings go where.', report
         )
     return merge(settings, collectors)
+
+
+def read_collectors_file(collectors_file, report=True):  # noqa: DOC503
+    """Return the parsed collector settings file, or None where there is none yet.
+
+    Args:
+        collectors_file (str): its path
+        report (bool): whether to log a refusal before raising it; see :func:`load_settings`
+
+    Returns:
+        object: what the file holds, or None
+
+    Raises:
+        ConfigError: the file is unparseable or cannot be read
+    """
+    try:
+        with open(collectors_file, encoding="utf8") as f:
+            return yaml.safe_load(f)
+    except FileNotFoundError:
+        return None
+    except yaml.YAMLError as e:
+        raise _refused(f"Error in {collectors_file} - {render_external(e)}", report) from e
+    except OSError as e:
+        # Most often a hand run by a user who cannot enter the service's state directory.
+        raise _refused(
+            f"could not read the collector settings in {collectors_file}: {render_external(e)}.  "
+            "Run it as root or as the service's user, or name another directory with --state-dir",
+            report,
+        ) from e
 
 
 def _refused(message, report=True):

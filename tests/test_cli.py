@@ -1521,7 +1521,7 @@ class TestMaybeStartMcpServer:
         args = SimpleNamespace(print=False, dump=False, settings="/etc/johomu/settings.yaml")
         with patch("johomu.mcpserver.start_mcp_server_thread") as start:
             result = cli.maybe_start_mcp_server(self.ENABLED_SETTINGS, args)
-        start.assert_called_once_with(self.ENABLED_SETTINGS, "/etc/johomu/settings.yaml", supervisor=None)
+        start.assert_called_once_with(self.ENABLED_SETTINGS, "/etc/johomu/settings.yaml", supervisor=None, pool=None)
         assert result is start.return_value
 
     def test_main_does_not_start_mcp_server_when_nothing_configured(self):
@@ -2081,7 +2081,7 @@ class TestReloadingThePool:
         controls = {unit: entry[0] for unit, entry in pool._workers.items()}
         changed = {**self.SETTINGS, "speedtest": {"db": "s", "interval": 300}}
         outcome, create = self._reload(pool, changed)
-        assert outcome == {"applied": True, "started": [], "rebuilt": ["speedtest"], "stopped": []}
+        assert outcome == {"applied": True, "started": [], "rebuilt": ["speedtest"], "stopped": [], "notes": []}
         assert controls[("speedtest", None)].take_rebuild()
         assert not controls[("openmeteo", None)].take_rebuild()
         assert not controls[("openmeteo", None)].wake.is_set()
@@ -2094,7 +2094,13 @@ class TestReloadingThePool:
         pool.last_activity[("openmeteo", None)] = 1.0
         changed = {**self.SETTINGS, "sources": ["speedtest", "carbonintensity"], "stagger_seconds": 7}
         outcome, create = self._reload(pool, changed)
-        assert outcome == {"applied": True, "started": ["carbonintensity"], "rebuilt": [], "stopped": ["openmeteo"]}
+        assert outcome == {
+            "applied": True,
+            "started": ["carbonintensity"],
+            "rebuilt": [],
+            "stopped": ["openmeteo"],
+            "notes": [],
+        }
         assert removed.retired
         assert set(pool._workers) == {("speedtest", None), ("carbonintensity", None)}
         assert ("openmeteo", None) not in pool.last_activity
@@ -2113,7 +2119,7 @@ class TestReloadingThePool:
     def test_unchanged_settings_change_nothing(self):
         pool = self._pool(self.SETTINGS)
         outcome, create = self._reload(pool, dict(self.SETTINGS))
-        assert outcome == {"applied": True, "started": [], "rebuilt": [], "stopped": []}
+        assert outcome == {"applied": True, "started": [], "rebuilt": [], "stopped": [], "notes": []}
         assert not any(entry[0].wake.is_set() for entry in pool._workers.values())
         create.assert_not_called()
 

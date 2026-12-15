@@ -3,13 +3,16 @@ state persistence, login throttling, and the HTTP surface)."""
 
 import base64
 import hashlib
+import http.client
 import json
 import logging
 import os
 import re
 import secrets
+import socket
+import threading
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import anyio
@@ -25,7 +28,9 @@ from johomu.mcpserver import (
     LOGIN_FAILURE_LIMIT,
     LOGIN_TXN_TTL_SECONDS,
     MCP_HTTP_PATH,
+    LiveSettings,
     LoginThrottle,
+    McpServerRunner,
     OAuthStateStore,
     JohomuOAuthProvider,
     app_options,
@@ -34,6 +39,7 @@ from johomu.mcpserver import (
     run_options,
     start_mcp_server_thread,
 )
+from johomu.mcp_common import configured_sources
 
 MCP_PUBLIC_URL = "https://mcp.example.org"
 # The protected resource these tokens are for. One constant, because a test that spelt it
@@ -442,6 +448,207 @@ class TestServerThreadLifecycle:
         # Two calls: the RuntimeError was retried rather than killing the thread,
         # then the ConfigError on the retry stopped it.
         assert build.call_count == 2
+
+
+class TestLiveSettings:
+    def test_a_read_sees_the_settings_last_put_in_place(self):
+        live = LiveSettings({"sources": ["hue"]})
+        assert live["sources"] == ["hue"]
+        live.replace({"sources": ["speedtest"], "stagger_seconds": 3})
+        assert live["sources"] == ["speedtest"]
+        assert dict(live) == {"sources": ["speedtest"], "stagger_seconds": 3}
+        assert configured_sources(live) == ["speedtest"]
+
+
+class FakeUvicorn:
+    """Stands in for the uvicorn server a runner is serving, to see whether it is told to stop."""
+
+    should_exit = False
+
+
+class TestTheRunnerFollowsAReload:
+    """What McpServerRunner does when the collector settings are reloaded under it."""
+
+    @staticmethod
+    def _runner(settings, surface):
+        runner = McpServerRunner(settings)
+        runner._server = object()
+        runner._uvicorn = FakeUvicorn()
+        return runner, patch("johomu.mcpserver.advertised_surface", side_effect=surface)
+
+    def test_a_change_that_leaves_sources_alone_builds_nothing_and_keeps_every_session(self):
+        runner, surface = self._runner({"sources": ["hue"]}, AssertionError("no comparison expected"))
+        with surface, patch("johomu.mcpserver.build_mcp_server", side_effect=AssertionError("no build expected")):
+            note = runner.on_reload({"sources": ["hue"]}, {"sources": ["hue"], "hue": {"interval": 60}})
+        assert note is None
+        assert runner.settings["hue"] == {"interval": 60}
+        assert runner._uvicorn.should_exit is False
+
+    def test_a_sources_change_that_offers_the_same_keeps_every_session(self):
+        same = {"tools": ["list_sources"], "resources": [], "templates": [], "prompts": []}
+        runner, surface = self._runner({"sources": ["hue"]}, [same, same])
+        with surface, patch("johomu.mcpserver.build_mcp_server") as build:
+            note = runner.on_reload({"sources": ["hue"]}, {"sources": ["hue", "openmeteo"]})
+        assert note is None
+        assert build.call_count == 1
+        assert runner._next is None
+        assert runner._uvicorn.should_exit is False
+
+    def test_a_sources_change_that_alters_what_is_offered_replaces_the_server(self, caplog):
+        caplog.set_level(logging.INFO)
+        before = {"tools": ["list_sources"], "resources": [], "templates": [], "prompts": []}
+        after = {"tools": ["list_sources", "speedtest_run"], "resources": [], "templates": [], "prompts": []}
+        runner, surface = self._runner({"sources": ["hue"]}, [before, after])
+        with (
+            surface,
+            patch("johomu.mcpserver.build_mcp_server") as build,
+            patch("johomu.mcpserver.REBUILD_DELAY_SECONDS", 0.01),
+        ):
+            note = runner.on_reload({"sources": ["hue"]}, {"sources": ["hue", "speedtest"]})
+            deadline = time.monotonic() + 5
+            while not runner._uvicorn.should_exit and time.monotonic() < deadline:
+                time.sleep(0.01)
+        assert runner._next is build.return_value
+        assert runner._uvicorn.should_exit is True
+        assert note is not None and "'speedtest_run'" in note and "reconnect" in note
+        assert any("MCP server rebuilding" in r.getMessage() for r in caplog.records)
+
+    def test_a_second_change_before_the_first_is_served_stops_the_server_only_once(self):
+        before = {"tools": ["list_sources"], "resources": [], "templates": [], "prompts": []}
+        middle = {"tools": ["list_sources", "speedtest_run"], "resources": [], "templates": [], "prompts": []}
+        after = {
+            "tools": ["hue_set_light", "list_sources", "speedtest_run"],
+            "resources": [],
+            "templates": [],
+            "prompts": [],
+        }
+        runner, surface = self._runner({"sources": ["hue"]}, [before, middle, middle, after])
+        with surface, patch("johomu.mcpserver.build_mcp_server", side_effect=["first", "second"]):
+            with patch("johomu.mcpserver.threading.Timer"):
+                first = runner.on_reload({"sources": ["hue"]}, {"sources": ["hue", "speedtest"]})
+                second = runner.on_reload({"sources": ["hue", "speedtest"]}, {"sources": ["hue", "speedtest", "x"]})
+        # The second is compared with the replacement already waiting, not the server serving.
+        assert first is not None and "'speedtest_run'" in first
+        assert second is not None and "'hue_set_light'" in second and "speedtest_run" not in second
+        assert runner._next == "second"
+        runner._stop_current()
+        assert runner._uvicorn.should_exit is True
+        # The replacement is now being served: a stop left over from the first change does nothing.
+        runner._next, runner._uvicorn = None, FakeUvicorn()
+        runner._stop_current()
+        assert runner._uvicorn.should_exit is False
+
+    def test_the_replacement_keeps_the_oauth_provider(self):
+        runner = McpServerRunner({"sources": []})
+        provider = object()
+        runner._server = type("Built", (), {"johomu_provider": provider})()
+        with patch("johomu.mcpserver.build_mcp_server") as build:
+            runner._build()
+        assert build.call_args.kwargs["provider"] is provider
+
+    def test_the_runner_listens_to_the_pool(self):
+        pool = MagicMock()
+        runner = McpServerRunner({"sources": []}, pool=pool)
+        pool.subscribe.assert_called_once_with(runner.on_reload)
+
+
+def _free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _request(port, method, path, body=None, headers=None):
+    """Send one request to a local port as the reverse proxy would, with the public Host header.
+
+    Returns:
+        tuple: (status, body text), or (None, the error) where nothing is listening yet
+    """
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request(
+            method, path, body=body, headers={"Host": urlparse(MCP_PUBLIC_URL).hostname or "", **(headers or {})}
+        )
+        response = connection.getresponse()
+        return response.status, response.read().decode("utf-8", "replace")
+    except OSError as exc:
+        return None, str(exc)
+    finally:
+        connection.close()
+
+
+def _wait_until_serving(port):
+    deadline = time.monotonic() + 10
+    while _request(port, "GET", "/.well-known/oauth-authorization-server")[0] != 200:
+        assert time.monotonic() < deadline, "the server did not start listening"
+        time.sleep(0.05)
+
+
+class TestARealServerIsReplaced:
+    """A real server on a real port, replaced by a reload that adds a tool."""
+
+    def test_a_client_s_token_still_works_after_the_server_is_replaced(self, mcp_settings):
+        port = _free_port()
+        settings = {
+            **mcp_settings,
+            "mcp": {**mcp_settings["mcp"], "bind_address": f"127.0.0.1:{port}"},
+            "sources": [],
+            "speedtest": {"db": "speedtest_db", "interval": 3600, "mcp_read_write": True},
+        }
+        runner = McpServerRunner(settings)
+        served = []
+
+        def serve():
+            while True:
+                replaced = runner.serve_once()
+                served.append(replaced)
+                if not replaced:
+                    return
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        _wait_until_serving(port)
+        first = runner._server
+        assert first is not None
+        # The token is issued by the first server's provider, through an app of its own.
+        with TestClient(first.streamable_http_app(**app_options(settings)), base_url=MCP_PUBLIC_URL) as client:
+            _client_id, tokens = _full_token_flow(client)
+        with patch("johomu.mcpserver.REBUILD_DELAY_SECONDS", 0.01):
+            note = runner.on_reload(settings, {**settings, "sources": ["speedtest"]})
+        assert note is not None and "state://speedtest" in note
+        deadline = time.monotonic() + 15
+        while (runner._server is first or not served) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert served == [True]
+        _wait_until_serving(port)
+        assert "state://speedtest" in mcpserver.advertised_surface(runner._server)["resources"]
+        status, body = _request(
+            port,
+            "POST",
+            "/mcp",
+            body=json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "0"},
+                    },
+                }
+            ),
+            headers={
+                "Authorization": f"Bearer {tokens['access_token']}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+        )
+        assert status == 200, body
+        assert '"result"' in body
+        runner._uvicorn.should_exit = True
+        thread.join(15)
+        assert not thread.is_alive()
 
 
 class TestHttpSurface:

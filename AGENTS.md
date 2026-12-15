@@ -196,6 +196,10 @@ Read-only by default: the read tools, the dashboard tool, resources and prompts.
 writable only when it is `MCP_WRITABLE` *and* the operator sets `<source>.mcp_read_write: true`. A
 disabled capability is not registered at all rather than registered-and-refusing:
 `tests/test_mcp_write.py::TestWriteToolRegistration::test_no_write_tools_when_nothing_enabled`.
+`update_collector_settings` needs `collectors.mcp_write: true` and can change only what
+`collectors.yaml` holds; never return the merged settings from it, since they carry the
+credentials. A reload that changes what the server offers rebuilds the server
+(`McpServerRunner`), keeping the OAuth provider.
 
 - **Per-source domain knowledge lives on the `DataHandler` subclass** as class attributes
   (`MCP_MEASUREMENT`, `MCP_TAG_FILTERS`, `MCP_INSTANCE_TAG`, `MCP_FIELD_METADATA`, `MCP_DESCRIPTION`,

@@ -916,7 +916,7 @@ def signal_handler(sig, _frame):
     sys.exit(0)
 
 
-def maybe_start_mcp_server(settings, args, supervisor=None):
+def maybe_start_mcp_server(settings, args, supervisor=None, pool=None):
     """Start the embedded MCP server thread when enabled and in a collection mode.
 
     ``--print`` and ``--dump`` are interactive debugging modes that never touch
@@ -930,6 +930,8 @@ def maybe_start_mcp_server(settings, args, supervisor=None):
         args (argparse.Namespace): parsed CLI arguments
         supervisor (Supervisor or None): the running control supervisor, where there is
             one, so the control tools can report whether a control's process is up
+        pool (WorkerPool or None): the collectors' pool, where they run in one, so a change to
+            the collector settings can be applied and the server can follow it
 
     Returns:
         threading.Thread or None: the server thread, or None when not started
@@ -940,7 +942,7 @@ def maybe_start_mcp_server(settings, args, supervisor=None):
         return None
     from johomu.mcpserver import start_mcp_server_thread
 
-    return start_mcp_server_thread(settings, args.settings, supervisor=supervisor)
+    return start_mcp_server_thread(settings, args.settings, supervisor=supervisor, pool=pool)
 
 
 def _configure_logging_or_exit(settings, args):
@@ -1561,22 +1563,26 @@ def main() -> None:
         # Before anything can write: the collectors and the MCP server share this process's
         # spool. --print and --dump never write, so they take no spool and leave none.
         johomu.writer.configure("main", settings, args.settings)
+    stagger = settings.get("stagger_seconds", DEFAULT_STAGGER_SECONDS)
+    # Made before the MCP server, which applies collector settings through it; a source named
+    # on the command line with one worker runs without one, and its settings are not reloaded.
+    pool = None if args.dump or (args.source and len(units) == 1) else WorkerPool(units, args, stagger, settings)
     supervisor = _start_control_supervisor(settings, args)
-    maybe_start_mcp_server(settings, args, supervisor=supervisor)
+    maybe_start_mcp_server(settings, args, supervisor=supervisor, pool=pool)
     if args.dump:
         if len(requested) > 1:
             logging.error("The --dump option requires --source when running in multi-source mode.")
             sys.exit(1)
         _dump_source_and_exit(units, args)
 
-    if args.source and len(units) == 1:
+    if pool is None:
         # A source named on the command line runs on this thread, so that a signal unwinds
         # through a streaming source's finally and it disconnects. Everything from the sources:
         # list goes to the pool, even one worker, because that is what can take on a second when
         # the list changes.
         run_one_worker(units[0], args)
         return
-    run_workers(units, args, settings.get("stagger_seconds", DEFAULT_STAGGER_SECONDS), settings)
+    run_workers(units, args, stagger, settings, pool=pool)
 
 
 def _dump_source_and_exit(units, args):
@@ -1686,7 +1692,7 @@ def run_one_worker(unit, args) -> None:
         time.sleep(sleep_time)
 
 
-def run_workers(units, args, stagger_seconds, settings=None):
+def run_workers(units, args, stagger_seconds, settings=None, pool=None):
     """Run every work unit concurrently, with staggered start offsets.
 
     One thread per unit, so a source with several instances (a multi-bridge Hue install)
@@ -1700,8 +1706,11 @@ def run_workers(units, args, stagger_seconds, settings=None):
         stagger_seconds (int): delay between worker start offsets (coerced to int)
         settings (dict or None): parsed settings dict, used to read each source's own ``interval`` for the stall
             watchdog's threshold; None (the default) falls back to STALL_WARNING_SECONDS for every worker
+        pool (WorkerPool or None): a pool already made for these units, where something else
+            was given it before the workers start; None makes one
     """
-    pool = WorkerPool(units, args, stagger_seconds, settings)
+    if pool is None:
+        pool = WorkerPool(units, args, stagger_seconds, settings)
     pool.start()
     pool.run()
 
@@ -1800,6 +1809,16 @@ class WorkerPool:
         # unit -> [control, worker function, thread]
         self._workers = {}
         self._requests = queue.SimpleQueue()
+        self._listeners = []
+
+    def subscribe(self, listener) -> None:
+        """Have something told whenever a reload is applied, on the pool's own thread.
+
+        Args:
+            listener (collections.abc.Callable): called with the settings before and after;
+                may return a note for whoever asked for the reload, or None
+        """
+        self._listeners.append(listener)
 
     def start(self) -> None:
         """Start every unit's worker, staggered."""
@@ -1880,7 +1899,8 @@ class WorkerPool:
 
         Returns:
             dict: ``applied`` (bool); where applied, the labels of the workers ``started``,
-            ``rebuilt`` and ``stopped``; where not, ``error``, saying why
+            ``rebuilt`` and ``stopped``, and the ``notes`` listeners returned; where not,
+            ``error``, saying why
         """
         try:
             # Quietly: load_settings logs a refusal at CRITICAL for startup, which exits on it,
@@ -1916,12 +1936,13 @@ class WorkerPool:
         for index, unit in enumerate(started):
             self._start(unit, self.stagger * index)
         self.units = units
-        self.settings = settings
+        previous, self.settings = self.settings, settings
         outcome = {
             "applied": True,
             "started": [worker_label(*unit) for unit in started],
             "rebuilt": [worker_label(*unit) for unit in rebuilt],
             "stopped": [worker_label(*unit) for unit in stopped],
+            "notes": self._tell_listeners(previous, settings),
         }
         logging.info(
             "Collector settings reloaded: started %s; rebuilt %s; stopped %s",
@@ -1950,6 +1971,30 @@ class WorkerPool:
             if unit in self._workers and _unit_settings(settings, unit[0]) != _unit_settings(self.settings, unit[0])
         ]
         return stopped, rebuilt, started
+
+    def _tell_listeners(self, previous, settings):
+        """Tell each listener about an applied reload, and collect what they have to say.
+
+        A listener that fails is logged and passed over: the reload has been applied, and the
+        collectors must not stop supervising because something else could not keep up.
+
+        Args:
+            previous (dict or None): the settings before
+            settings (dict): the settings now
+
+        Returns:
+            list: the notes listeners returned
+        """
+        notes = []
+        for listener in self._listeners:
+            try:
+                note = listener(previous, settings)
+            except Exception:  # pylint: disable=broad-exception-caught
+                logging.exception("Something told of the reload of the collector settings could not act on it")
+                continue
+            if note:
+                notes.append(note)
+        return notes
 
     @staticmethod
     def _refuse(reason):

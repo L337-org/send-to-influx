@@ -393,6 +393,53 @@ Sources offered there come from `configured_sources()`, the same list the collec
 input is read from stored data: a source nothing collects has nothing to read, and offering it
 describes a different installation.
 
+## Collector-settings tools (`johomu/mcp_collectors.py`, `register_collector_tools()`)
+
+`get_collector_settings` is always registered; `update_collector_settings` only where
+`collectors.mcp_write` is exactly `true`. The opt-in is a section of its own in `settings.yaml`,
+and `settings_split` classifies the `collectors` section as fixed because it does not know it,
+which is the direction it fails in.
+
+**The boundary is the storage, not the tool.** The service writes only `collectors.yaml`, and
+everything a credential travels to, and every opt-in, is in `/etc`. The tool refuses a change
+naming a fixed setting (`misplaced(changes, COLLECTOR)`) so the caller hears why, but a file it
+wrote with one would be refused at startup anyway. Reading is bounded the same way: the read tool
+returns `split(stored)[1]`, so a fixed setting pasted into `collectors.yaml` by hand is named and
+its value never returned. Do not return the merged settings from either tool: they hold the
+credentials after substitution.
+
+**A change is a merge patch (RFC 7396) on the stored file**, checked whole before it is written:
+`load_settings(collectors=candidate)` runs every startup check on the merged result, then nothing
+left to collect is refused, then the stored controls are validated against it. A control already
+invalid under the settings in use does not block every change: only a new problem refuses. The
+write is a temporary file renamed into place, under a lock, since two changes checked against the
+same file could each pass and the second would undo the first.
+
+**Applying it is the pool's job.** The tool asks `WorkerPool.request_reload()` and waits up to
+`RELOAD_WAIT_SECONDS`; `in_effect` reports the outcome. If the pool refuses, the old file is put
+back, so the stored settings never describe something that is not running. Without a pool (one
+source named with `-s`) the change waits for a restart, and the result says so. Comments in the
+file are lost on the first write, an accepted limitation: PyYAML does not keep them, a
+round-tripping YAML library is a dependency for one file, and the header points at
+`example_collectors.yaml`, which documents every setting.
+
+**The MCP server follows a reload rather than restarting with it.** Registration happens once,
+so the tools read settings through a `LiveSettings` mapping that `McpServerRunner.on_reload()`
+swaps a whole generation at a time. What a server offers depends on the collector settings only
+through `sources:`, which decides whose resources and write tools exist, so only a change there
+builds a candidate server. Its `advertised_surface()` is compared with the running server's, and
+only a difference replaces it: the runner tells uvicorn to stop after `REBUILD_DELAY_SECONDS`,
+so the reply to the call that caused it goes out first, and the next `serve_once()` serves the
+candidate. Sessions drop and clients list the tools again on reconnecting. Removing a resource
+in place is not possible: the SDK's resource manager has no removal, and per-session list-changed
+notifications would leave the other sessions stale.
+
+**The OAuth provider carries over**, so access tokens, login transactions and the login throttle
+survive a rebuild, and a reconnecting client needs no new login.
+`tests/test_mcpserver.py::TestARealServerIsReplaced` checks this on a real port. Uvicorn is run
+directly, as `MCPServer.run()` runs it, so the runner holds the server it must stop, with
+`timeout_graceful_shutdown` so open event streams cannot hold a rebuild up.
+
 ## Read tools (`johomu/mcp_read.py`, `register_read_tools()`)
 
 `list_sources`, `list_fields`, `query_history`, `get_current_state`, `get_data_range` and
@@ -892,7 +939,7 @@ rather than to ordinary documentation standards: a model reads it to choose what
 byte is paid for on each session that loads it.
 
 `tests/test_mcp_surface.py` guards the prose half across every registration module - it builds the
-surface from all six registrars, so a tool that registers nowhere in that fixture is measured by
+surface from all seven registrars, so a tool that registers nowhere in that fixture is measured by
 nothing. It enforces:
 
 - a description and a distinct title on everything registered;
@@ -907,7 +954,7 @@ Line wrapping is normalised away before matching: a docstring keeps its newlines
 `changes nothing` split across a break would fail a guard the description satisfies.
 
 The fixture registers everything an install can advertise: two sources, both write-enabled, and both
-control switches on, so all six registrars contribute. **Read the ceilings in
+control switches on and `collectors.mcp_write` on, so all seven registrars contribute. **Read the ceilings in
 `tests/test_mcp_surface.py` for the current figures rather than trusting a number written here** -
 they are asserted on every run, and a number in prose is only right on the day it is typed.
 
