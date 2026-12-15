@@ -348,28 +348,87 @@ def test_the_supported_python_floor_is_declared_consistently():
 
 
 # Tools the maintainer scripts run that are not Essential, and the package that provides each.
-# postrm is left out: on purge its dependencies may already be gone, so it guards each call
-# instead of relying on Depends:.
+# Only the tools listed here are checked: a script that starts running another one needs it
+# adding here as well as to the control file.  postrm is left out: on purge its dependencies may
+# already be gone, so it guards each call instead.
 MAINTAINER_SCRIPT_TOOLS = {"adduser": "adduser", "addgroup": "adduser", "db_get": "debconf"}
+
+
+def _runs(source, tool):
+    """Whether a shell script runs a tool as a command, wherever a command can start.
+
+    Args:
+        source (str): The script's text.
+        tool (str): The command's name.
+
+    Returns:
+        bool: True if the tool is run at the start of a line or after ``;``, ``&&``, ``||``,
+        ``|``, ``$(``, ``!`` or a keyword that starts a command.
+    """
+    start = r"(?:^|[;&|(]|\b(?:if|then|elif|else|do|while|until)\b)"
+    return re.search(rf"{start}\s*(?:!\s*)?{re.escape(tool)}\b", source, re.MULTILINE) is not None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "adduser x",
+        "    adduser x",
+        "getent passwd x || adduser --system x",
+        "true && adduser x",
+        "if ! adduser x; then",
+        "elif adduser x; then",
+        "! adduser x",
+        "x=$(adduser x)",
+        "if ! getent passwd x; then adduser x; fi",
+    ],
+)
+def test_a_tool_is_found_wherever_a_command_can_start(line):
+    assert _runs(line, "adduser")
+
+
+@pytest.mark.parametrize("line", ["# adduser is a Depends:", 'echo "run adduser"', "deluser x", "myadduser x"])
+def test_a_tool_merely_mentioned_is_not_counted(line):
+    assert not _runs(line, "adduser")
+
+
+def _control_field(build, field):
+    """The package names in the johomu control file's field, the first such line in build-deb.sh.
+
+    Args:
+        build (str): build-deb.sh's text.
+        field (str): The field, such as ``Depends``.
+
+    Returns:
+        set: The package names, without version constraints; empty if the field is absent.
+    """
+    found = re.search(rf"^{field}: (.*)$", build, re.MULTILINE)
+    return {part.split()[0] for part in found.group(1).split(",")} if found else set()
 
 
 def test_every_tool_the_maintainer_scripts_need_is_a_dependency():
     """A maintainer script that runs a tool outside Essential has the package declare it.
 
-    Debian guarantees only Essential packages and declared dependencies while a package is
-    configured, so a tool a normal install happens to have can still be missing on a minimal
-    image, and the configure then fails halfway.
+    Debian guarantees only Essential packages and declared dependencies, so a tool a normal
+    install happens to have can still be missing on a minimal image, and the script then fails
+    halfway.  ``preinst`` runs before ``Depends:`` are unpacked, so its tools need
+    ``Pre-Depends:``; ``config``, ``postinst`` and ``prerm`` can rely on ``Depends:``.
     """
     build = (REPO_ROOT / "packaging/deb/build-deb.sh").read_text(encoding="utf-8")
-    depends = re.search(r"^Depends: (.*)$", build, re.MULTILINE)
+    depends = _control_field(build, "Depends")
     assert depends, "could not find the johomu control file's Depends: line in build-deb.sh"
-    declared = {part.split()[0] for part in depends.group(1).split(",")}
+    pre_depends = _control_field(build, "Pre-Depends")
     missing = []
-    for script in ("preinst", "config", "postinst", "prerm"):
+    for script, declared, field in (
+        ("preinst", pre_depends, "Pre-Depends:"),
+        ("config", depends | pre_depends, "Depends:"),
+        ("postinst", depends | pre_depends, "Depends:"),
+        ("prerm", depends | pre_depends, "Depends:"),
+    ):
         source = (REPO_ROOT / "packaging/deb" / script).read_text(encoding="utf-8")
         for tool, package in MAINTAINER_SCRIPT_TOOLS.items():
-            if re.search(rf"^\s*(?:if !?\s*)?{re.escape(tool)}\b", source, re.MULTILINE) and package not in declared:
-                missing.append(f"{script} runs {tool}, from {package}, which Depends: does not name")
+            if _runs(source, tool) and package not in declared:
+                missing.append(f"{script} runs {tool}, from {package}, which {field} does not name")
     assert not missing, "\n".join(missing)
 
 
