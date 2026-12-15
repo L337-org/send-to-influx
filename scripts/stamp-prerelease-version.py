@@ -26,6 +26,10 @@ import re
 import sys
 from pathlib import Path
 
+__author__ = "Gavin Lucas"
+__copyright__ = "Copyright (C) 2026 Gavin Lucas"
+__license__ = "MIT"
+
 # The [project] table's version line, which is the first top-level `version =` in the file.
 PYPROJECT_VERSION = re.compile(r'^version = "(?P<version>[^"]*)"$', re.MULTILINE)
 
