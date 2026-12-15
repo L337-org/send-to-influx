@@ -1564,9 +1564,9 @@ def main() -> None:
         # spool. --print and --dump never write, so they take no spool and leave none.
         johomu.writer.configure("main", settings, args.settings)
     stagger = settings.get("stagger_seconds", DEFAULT_STAGGER_SECONDS)
-    # Made before the MCP server, which applies collector settings through it; a source named
-    # on the command line with one worker runs without one, and its settings are not reloaded.
-    pool = None if args.dump or (args.source and len(units) == 1) else WorkerPool(units, args, stagger, settings)
+    # Made before the MCP server, which applies collector settings through it.  Not for sources
+    # named on the command line: they override sources:, so a reload could not follow the list.
+    pool = None if args.dump or args.source else WorkerPool(units, args, stagger, settings)
     supervisor = _start_control_supervisor(settings, args)
     maybe_start_mcp_server(settings, args, supervisor=supervisor, pool=pool)
     if args.dump:
@@ -1575,7 +1575,7 @@ def main() -> None:
             sys.exit(1)
         _dump_source_and_exit(units, args)
 
-    if pool is None:
+    if args.source and len(units) == 1:
         # A source named on the command line runs on this thread, so that a signal unwinds
         # through a streaming source's finally and it disconnects. Everything from the sources:
         # list goes to the pool, even one worker, because that is what can take on a second when

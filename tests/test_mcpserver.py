@@ -476,13 +476,39 @@ class TestTheRunnerFollowsAReload:
         runner._uvicorn = FakeUvicorn()
         return runner, patch("johomu.mcpserver.advertised_surface", side_effect=surface)
 
-    def test_a_change_that_leaves_sources_alone_builds_nothing_and_keeps_every_session(self):
-        runner, surface = self._runner({"sources": ["hue"]}, AssertionError("no comparison expected"))
-        with surface, patch("johomu.mcpserver.build_mcp_server", side_effect=AssertionError("no build expected")):
+    def test_a_change_that_offers_the_same_keeps_every_session_and_logs_nothing_of_the_candidate(self, caplog):
+        caplog.set_level(logging.INFO)
+        same = {"tools": ["list_sources"], "resources": [], "templates": [], "prompts": []}
+        runner, surface = self._runner({"sources": ["hue"]}, [same, same])
+
+        def build(*_args, **_kwargs):
+            logging.info("candidate registration line")
+
+        with surface, patch("johomu.mcpserver.build_mcp_server", side_effect=build):
             note = runner.on_reload({"sources": ["hue"]}, {"sources": ["hue"], "hue": {"interval": 60}})
         assert note is None
         assert runner.settings["hue"] == {"interval": 60}
         assert runner._uvicorn.should_exit is False
+        assert not any("candidate registration line" in r.getMessage() for r in caplog.records)
+
+    def test_a_change_outside_sources_that_alters_what_is_offered_replaces_the_server(self, mcp_settings, caplog):
+        """A forecast turned on adds its resources with sources: unchanged."""
+        caplog.set_level(logging.INFO)
+        settings = {
+            **mcp_settings,
+            "sources": ["openmeteo"],
+            "openmeteo": {"db": "w", "interval": 900, "latitude": 51.5, "longitude": -0.1},
+        }
+        runner = McpServerRunner(settings)
+        runner._server = runner._build()
+        runner._uvicorn = FakeUvicorn()
+        changed = {**settings, "openmeteo": {**settings["openmeteo"], "forecast_hours": [1, 24]}}
+        with patch("johomu.mcpserver.threading.Timer"):
+            note = runner.on_reload(settings, changed)
+        assert note is not None and "schema://openmeteo_forecast" in note
+        assert runner._next is not None
+        # The candidate is used, so what building it logged is logged.
+        assert any("MCP server rebuilding" in r.getMessage() for r in caplog.records)
 
     def test_a_sources_change_that_offers_the_same_keeps_every_session(self):
         same = {"tools": ["list_sources"], "resources": [], "templates": [], "prompts": []}

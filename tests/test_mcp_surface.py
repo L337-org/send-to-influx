@@ -238,8 +238,8 @@ WRITE_EFFECT_PHRASES = {
 # tool reaches it, so a client diagnosing a control had the operator paste the journal across.
 # Most of the bytes are the parameter list and the `oldest`/`truncated` pair, without which a
 # caller reads "no entries" as "nothing happened" rather than "the log does not reach back".
-# **Raised 23,250 -> 24,400 (total 26,500 -> 27,700) for the two collector-settings tools**, at
-# 1,157 bytes together.  Without them, changing an interval meant the operator editing a file
+# **Raised 23,250 -> 24,400 (total 26,500 -> 27,700) for the two collector-settings tools.**
+# Without them, changing an interval meant the operator editing a file
 # and restarting the service; the read tool is also what tells a caller which settings are fixed,
 # and the update tool's refusal list is what stops a model trying a credential or a host.
 MAX_TOOL_BYTES = 24_400

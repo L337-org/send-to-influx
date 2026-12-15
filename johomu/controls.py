@@ -3192,8 +3192,8 @@ def _check_one_key_per_actuator(document, devices, errors) -> None:
                 )
 
 
-def validate_stored_controls(settings_file=None, settings=None):
-    """Check every stored control, reporting all of their problems at once.
+def stored_control_problems(settings_file=None, settings=None):
+    """Return every stored control's problems, and its warnings, without raising.
 
     Args:
         settings_file (str or None): the settings path the process was started with
@@ -3201,13 +3201,8 @@ def validate_stored_controls(settings_file=None, settings=None):
             checked against this installation as well as against the build
 
     Returns:
-        list: warnings about controls that are valid but worth a second look, empty where
-        there is nothing to say. Returned rather than logged, because this runs before
-        logging is configured on the --check-config path and the caller knows where its
-        output goes
-
-    Raises:
-        ConfigError: one or more stored controls is unreadable or structurally wrong
+        tuple: ``(problems, warnings)``, two lists of strings; no problems means every stored
+        control can start
     """
     problems: list = []
     warnings: list = []
@@ -3230,6 +3225,27 @@ def validate_stored_controls(settings_file=None, settings=None):
             # fault - or invent one, since its devices section may be the thing that is wrong.
             documents[name] = document
     problems.extend(shared_actuator_problems(documents))
+    return problems, warnings
+
+
+def validate_stored_controls(settings_file=None, settings=None):
+    """Check every stored control, reporting all of their problems at once.
+
+    Args:
+        settings_file (str or None): the settings path the process was started with
+        settings (dict or None): the parsed settings, so each control's sources can be
+            checked against this installation as well as against the build
+
+    Returns:
+        list: warnings about controls that are valid but worth a second look, empty where
+        there is nothing to say. Returned rather than logged, because this runs before
+        logging is configured on the --check-config path and the caller knows where its
+        output goes
+
+    Raises:
+        ConfigError: one or more stored controls is unreadable or structurally wrong
+    """
+    problems, warnings = stored_control_problems(settings_file, settings)
     if problems:
         raise ConfigError("\n  ".join(["control configuration is invalid:"] + problems))
     return warnings

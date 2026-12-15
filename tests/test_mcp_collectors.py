@@ -277,12 +277,12 @@ class TestAChangeThatFailsTheChecks:
 
         def controls_check(_settings_file, merged):
             if "carbonintensity" not in merged["sources"]:
-                raise ConfigError("control configuration is invalid: control 'x' reads carbonintensity")
-            return []
+                return ["control 'x': reads carbonintensity"], []
+            return [], []
 
         with (
             patch("johomu.mcp_collectors.controls_enabled", return_value=True),
-            patch("johomu.mcp_collectors.validate_stored_controls", side_effect=controls_check),
+            patch("johomu.mcp_collectors.stored_control_problems", side_effect=controls_check),
         ):
             before = installation.text()
             with pytest.raises(ToolParamError, match="stored control unable to start"):
@@ -291,16 +291,57 @@ class TestAChangeThatFailsTheChecks:
 
     def test_a_control_already_broken_does_not_block_every_change(self, installation):
         def controls_check(_settings_file, _merged):
-            raise ConfigError("control configuration is invalid: control 'x' is broken anyway")
+            return ["control 'x': is broken anyway"], []
 
         with (
             patch("johomu.mcp_collectors.controls_enabled", return_value=True),
-            patch("johomu.mcp_collectors.validate_stored_controls", side_effect=controls_check),
+            patch("johomu.mcp_collectors.stored_control_problems", side_effect=controls_check),
         ):
             result = _update_result(
                 {"openmeteo": {"interval": 300}}, installation.settings, installation.settings_file, FakePool()
             )
         assert result["in_effect"] is True
+
+    def test_mending_one_broken_control_is_not_refused_for_another_left_broken(self, installation):
+        def controls_check(_settings_file, merged):
+            problems = ["control 'b': is broken anyway"]
+            if merged["openmeteo"]["interval"] != 300:
+                problems.insert(0, "control 'a': needs openmeteo every 300 seconds")
+            return problems, []
+
+        with (
+            patch("johomu.mcp_collectors.controls_enabled", return_value=True),
+            patch("johomu.mcp_collectors.stored_control_problems", side_effect=controls_check),
+        ):
+            result = _update_result(
+                {"openmeteo": {"interval": 300}}, installation.settings, installation.settings_file, FakePool()
+            )
+        assert result["in_effect"] is True
+
+    def test_only_the_problem_the_change_adds_is_named(self, installation):
+        def controls_check(_settings_file, merged):
+            problems = ["control 'b': is broken anyway"]
+            if "carbonintensity" not in merged["sources"]:
+                problems.append("control 'a': reads carbonintensity")
+            return problems, []
+
+        with (
+            patch("johomu.mcp_collectors.controls_enabled", return_value=True),
+            patch("johomu.mcp_collectors.stored_control_problems", side_effect=controls_check),
+        ):
+            with pytest.raises(ToolParamError, match="reads carbonintensity") as caught:
+                _update_result(
+                    {"sources": ["openmeteo"]}, installation.settings, installation.settings_file, FakePool()
+                )
+        assert "broken anyway" not in str(caught.value)
+
+    def test_a_reload_part_way_through_a_call_cannot_mix_two_generations(self, installation):
+        from johomu.mcpserver import LiveSettings
+
+        live = LiveSettings(installation.settings)
+        snapshot = live.snapshot()
+        live.replace({"sources": []})
+        assert snapshot["sources"] == ["openmeteo", "carbonintensity"]
 
 
 class TestWhenTheChangeCannotBeApplied:
@@ -387,6 +428,12 @@ class TestRegistration:
     @pytest.mark.parametrize("value", ["true", 1, None, False])
     def test_only_exactly_true_opts_in(self, value):
         assert "update_collector_settings" not in self._tools({"collectors": {"mcp_write": value}})
+
+    def test_the_update_tool_is_marked_destructive(self):
+        server = MCPServer(name="collectors-hints")
+        register_collector_tools(server, {"collectors": {"mcp_write": True}}, None)
+        tool = next(t for t in anyio.run(server.list_tools) if t.name == "update_collector_settings")
+        assert tool.annotations is not None and tool.annotations.destructive_hint is True
 
     def test_the_opt_in_is_a_fixed_setting(self):
         from johomu.settings_split import FIXED, classify

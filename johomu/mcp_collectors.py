@@ -35,7 +35,7 @@ import threading
 
 import yaml
 
-from johomu.controls import controls_enabled, validate_stored_controls
+from johomu.controls import controls_enabled, stored_control_problems
 from johomu.exceptions import ConfigError, ToolParamError
 from johomu.general import (
     collector_writes_enabled,
@@ -59,8 +59,8 @@ RELOAD_WAIT_SECONDS = 15.0
 # Written above the settings, since writing them through PyYAML drops any comments the file had.
 _HEADER = (
     "# Collector settings, last written by an MCP client.  What each setting means is in\n"
-    "# example_collectors.yaml, installed with the documentation.  Comments written here are\n"
-    "# kept until the next change from an MCP client.\n"
+    "# example_collectors.yaml, beside example_settings.yaml: /usr/share/johomu on the packaged\n"
+    "# install.  Comments written here are kept until the next change from an MCP client.\n"
 )
 
 # One change at a time: each is checked against the file as it stands, so two at once could each
@@ -100,7 +100,7 @@ def register_collector_tools(server, settings, settings_file=None, pool=None):
         For collected data use `get_current_state`. Reads a file and changes nothing; fails
         only where the file cannot be read.
         """
-        return await anyio.to_thread.run_sync(_get_result, settings, settings_file)
+        return await anyio.to_thread.run_sync(_get_result, _snapshot(settings), settings_file)
 
     if not collector_writes_enabled(settings):
         # Absent rather than refusing: get_collector_settings says why, as `writable`.
@@ -112,8 +112,10 @@ def register_collector_tools(server, settings, settings_file=None, pool=None):
     @register_tool(
         server,
         title="Update Collector Settings",
+        # Destructive: `null` removes settings, a `sources` change stops collectors, the file's
+        # comments are lost on the first write, and a change can end every client's session.
         annotations=ToolAnnotations(
-            read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+            read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
         ),
     )
     async def update_collector_settings(changes: dict) -> dict:  # noqa: DOC101,DOC103,DOC108,DOC201
@@ -129,9 +131,22 @@ def register_collector_tools(server, settings, settings_file=None, pool=None):
         the tools, `notes` says the MCP server restarts: reconnect. Changing nothing writes
         nothing.
         """
-        return await anyio.to_thread.run_sync(_update_result, changes, settings, settings_file, pool)
+        return await anyio.to_thread.run_sync(_update_result, changes, _snapshot(settings), settings_file, pool)
 
     return server
+
+
+def _snapshot(settings):
+    """Return one generation of the settings, which a reload cannot change part-way through a call.
+
+    Args:
+        settings (collections.abc.Mapping): the live settings, or a plain dict
+
+    Returns:
+        dict: the merged settings as they are now
+    """
+    snapshot = getattr(settings, "snapshot", None)
+    return snapshot() if snapshot is not None else dict(settings)
 
 
 def _collectors_file(settings_file):
@@ -171,7 +186,7 @@ def _in_effect(settings, settings_file):
     """Say whether the stored collector settings are the ones running.
 
     Args:
-        settings (collections.abc.Mapping): the merged settings in use
+        settings (dict): the merged settings in use, as one generation
         settings_file (str or None): the settings path the process was started with
 
     Returns:
@@ -181,7 +196,7 @@ def _in_effect(settings, settings_file):
         stored = load_settings(settings_file, report=False)
     except ConfigError as exc:
         return {"in_effect": False, "reason": f"the stored settings would be refused: {render_external(exc)}"}
-    if split(stored)[1] == split(dict(settings))[1]:
+    if split(stored)[1] == split(settings)[1]:
         return {"in_effect": True}
     return {
         "in_effect": False,
@@ -193,7 +208,7 @@ def _get_result(settings, settings_file):  # noqa: DOC502 - ConfigError propagat
     """Build what ``get_collector_settings`` returns.
 
     Args:
-        settings (collections.abc.Mapping): the merged settings in use
+        settings (dict): the merged settings in use, as one generation
         settings_file (str or None): the settings path the process was started with
 
     Returns:
@@ -282,7 +297,7 @@ def _check(candidate, settings, settings_file):
 
     Args:
         candidate (dict): the collector settings as changed
-        settings (collections.abc.Mapping): the merged settings in use
+        settings (dict): the merged settings in use, as one generation
         settings_file (str or None): the settings path the process was started with
 
     Raises:
@@ -299,33 +314,35 @@ def _check(candidate, settings, settings_file):
         _check_controls(merged, settings, settings_file)
 
 
-def _check_controls(merged, settings, settings_file):
+def _check_controls(merged, current, settings_file):
     """Refuse a change that leaves a stored control unable to start where it could before.
+
+    Compared problem by problem, so a change that mends one broken control while another stays
+    broken is not refused for the one it left alone.
 
     Args:
         merged (dict): the merged settings as changed
-        settings (collections.abc.Mapping): the merged settings in use
+        current (dict): the merged settings in use
         settings_file (str or None): the settings path the process was started with
 
     Raises:
-        ToolParamError: a stored control is invalid under the change and was not before
+        ToolParamError: the change gives a stored control a problem it did not have
     """
-    try:
-        validate_stored_controls(settings_file, merged)
-    except ConfigError as exc:
-        try:
-            validate_stored_controls(settings_file, dict(settings))
-            already = None
-        except ConfigError as current:
-            already = str(current)
-        if already != str(exc):
-            raise ToolParamError(
-                f"the change was refused and nothing was written, as it leaves a stored control unable to start: "
-                f"{render_external(exc)}"
-            ) from exc
+    after, _ = stored_control_problems(settings_file, merged)
+    before = set(stored_control_problems(settings_file, current)[0]) if after else set()
+    added = [problem for problem in after if problem not in before]
+    if added:
+        raise ToolParamError(
+            "the change was refused and nothing was written, as it leaves a stored control unable to start: "
+            + "; ".join(render_external(problem) for problem in added)
+        )
+    if after:
         # Already true of the settings in use, so not this change's doing: refusing would stop
         # every collector change until a control is mended.
-        logging.info("Collector settings change accepted with a control already invalid: %s", render_external(exc))
+        logging.info(
+            "Collector settings change accepted with stored controls already invalid: %s",
+            "; ".join(render_external(problem) for problem in after),
+        )
 
 
 def _write(collectors_file, document):
@@ -387,7 +404,7 @@ def _update_result(changes, settings, settings_file, pool):  # noqa: DOC503 - Co
 
     Args:
         changes (dict): the merge patch
-        settings (collections.abc.Mapping): the merged settings in use
+        settings (dict): the merged settings in use, as one generation
         settings_file (str or None): the settings path the process was started with
         pool (WorkerPool or None): the collectors' pool
 
@@ -444,8 +461,8 @@ def _applied(pool, collectors_file, stored):
     if pool is None:
         return {
             "in_effect": False,
-            "reason": "the collectors were started for a source named on the command line, "
-            "so the change applies at the next restart",
+            "reason": "the collectors were started for sources named on the command line, which "
+            "override the sources: list, so the change applies at the next restart without them",
         }
     outcome = _apply(pool)
     if outcome is None:

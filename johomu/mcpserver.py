@@ -970,9 +970,10 @@ class LiveSettings(Mapping):
     """The merged settings as they are now, for the MCP server's tools to read.
 
     The tools are registered once, with the settings they read on each call; this lets those
-    follow a change to the collector settings without registering anything again.  Each read
-    sees one whole generation of the settings: :meth:`replace` swaps the reference, never the
-    contents.
+    follow a change to the collector settings without registering anything again.
+    :meth:`replace` swaps the reference, never the contents, so one lookup sees one generation;
+    a caller reading several keys that must agree takes :meth:`snapshot` first, since a swap
+    can fall between two lookups.
     """
 
     def __init__(self, settings):
@@ -990,6 +991,14 @@ class LiveSettings(Mapping):
             settings (dict): the merged settings, as just applied
         """
         self._current = settings
+
+    def snapshot(self):
+        """Return the settings as they are now, as one generation that later swaps leave alone.
+
+        Returns:
+            dict: the merged settings
+        """
+        return self._current
 
     def __getitem__(self, key):
         """Return one top-level setting.
@@ -1039,6 +1048,56 @@ def advertised_surface(server):
         }
 
     return anyio.run(gather)
+
+
+class _HeldLogs(logging.Filter):
+    """Hold back what this thread logs through the root logger, to be released or dropped later.
+
+    Only this thread's records, so the collectors and the server carry on logging as usual.
+    """
+
+    def __init__(self):
+        """Hold nothing yet."""
+        super().__init__()
+        self._thread = threading.get_ident()
+        self._records = []
+
+    def filter(self, record):
+        """Keep this thread's records back, and let every other thread's through.
+
+        Args:
+            record (logging.LogRecord): the record
+
+        Returns:
+            bool: False for a record held back
+        """
+        if record.thread != self._thread:
+            return True
+        self._records.append(record)
+        return False
+
+    def __enter__(self):
+        """Start holding.
+
+        Returns:
+            _HeldLogs: this filter, to release later
+        """
+        logging.getLogger().addFilter(self)
+        return self
+
+    def __exit__(self, *exc_info):
+        """Stop holding; what is held stays held until released.
+
+        Args:
+            *exc_info (object): the exception, if one is leaving the block
+        """
+        logging.getLogger().removeFilter(self)
+
+    def release(self) -> None:
+        """Log what was held, as it would have been."""
+        for record in self._records:
+            logging.getLogger().handle(record)
+        self._records = []
 
 
 class McpServerRunner:
@@ -1127,19 +1186,23 @@ class McpServerRunner:
         Returns:
             str or None: a note for the caller where the server is being rebuilt
         """
+        del previous  # what is compared is what the servers offer, not the settings
         self.settings.replace(settings)
         with self._lock:
             # A replacement already waiting is what this one would replace, so compare with it.
             current = self._next or self._server
-        # What a server offers depends on the collector settings only through sources:, which
-        # decides whose resources and write tools exist; the rest is read on each call.  So only a
-        # change there is worth building a server to compare, which also logs what it enables.
-        if current is None or (previous or {}).get("sources") == settings.get("sources"):
+        if current is None:
             return None
-        candidate = self._build()
+        # Built on every reload rather than only when sources: changes: what is offered also
+        # follows settings such as a forecast's forecast_hours or octopus.charging_slots, and a
+        # shortcut that names the settings that matter goes stale when one more starts to.  What
+        # building logs describes the candidate, so it is held back unless the candidate is used.
+        with _HeldLogs() as held:
+            candidate = self._build()
         before, after = advertised_surface(current), advertised_surface(candidate)
         if before == after:
             return None
+        held.release()
         with self._lock:
             self._next = candidate
         timer = threading.Timer(REBUILD_DELAY_SECONDS, self._stop_current)

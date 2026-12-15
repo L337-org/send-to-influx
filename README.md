@@ -509,13 +509,15 @@ would be refused at startup, that leaves nothing to collect, or that removes a s
 control reads, is refused with the reason and changes nothing.  Every accepted change is logged
 at INFO, one line per setting with its old and new value.
 
-A change to `sources:` that adds or removes MCP tools or resources restarts the MCP server, which
-ends every client's session: the tool says so, and a client sees the new tools once it
-reconnects, without logging in again.  Any other change keeps every session.
+A change that adds or removes MCP tools or resources restarts the MCP server, which ends every
+client's session: the tool says so, and a client sees the new tools once it reconnects, without
+logging in again.  That is mostly a change to `sources:`, but also, for example, turning a
+forecast on or off.  A change that leaves what is offered alone keeps every session.
 
 Changing the file this way drops any comments in it, and the file gains a header pointing at
-`example_collectors.yaml`, which documents every setting.  A collector run by naming one source
-on the command line (`johomu -s hue`) does not apply a change until it is restarted.
+`example_collectors.yaml`, which documents every setting.  Collectors run by naming sources on
+the command line (`johomu -s hue`) do not apply a change until they are restarted, since the
+names given override `sources:`.
 
 ### Collecting at a time of day
 

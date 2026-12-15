@@ -2305,6 +2305,22 @@ class TestMultiBridgeWorkers:
             cli.main()
         mock_one.assert_not_called()
         assert mock_many.call_args[0][0] == [("hue", "only.example.com")]
+        assert mock_many.call_args.kwargs["pool"] is not None
+
+    def test_sources_named_on_the_command_line_offer_no_reload(self):
+        """Named sources override sources:, so the MCP server is given no pool to reload, even
+        where several bridges mean several workers."""
+        settings = self._settings(sources=["hue", "speedtest"])
+        with (
+            patch("johomu.cli.signal.signal"),
+            patch("johomu.cli.johomu.load_settings", return_value=settings),
+            patch("johomu.cli.run_workers") as mock_many,
+            patch("johomu.cli.maybe_start_mcp_server") as start,
+            patch("johomu.cli.sys.argv", ["johomu", "-s", "hue"]),
+        ):
+            cli.main()
+        assert start.call_args.kwargs["pool"] is None
+        assert mock_many.call_args.kwargs["pool"] is None
 
     def test_source_flag_collects_every_bridge(self):
         """--source hue must collect all bridges, not just the first."""

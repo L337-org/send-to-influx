@@ -87,9 +87,9 @@ own thread within a second, through `reload()`, and the request's `outcome` says
 - **What else must follow a reload subscribes to it** (`WorkerPool.subscribe()`), and is told on
   the pool's thread once one is applied; a note it returns reaches whoever asked, in the outcome's
   `notes`. A listener that fails is logged and passed over, since the workers have already moved.
-  The MCP server is the one listener (see mcp-server.md), so `main()` makes the pool before it
-  starts the server, and a single source named on the command line, which runs without a pool,
-  has no reload at all.
+  The MCP server is a listener (see mcp-server.md), so `main()` makes the pool before it starts
+  the server. Sources named on the command line override `sources:`, so their run offers no
+  reload at all.
 
 **A polled source's `at` setting picks the local time it collects at** once its interval has
 passed (`general.next_collection_time()`); both worker loops schedule through `_next_update()`.
