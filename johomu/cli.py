@@ -765,14 +765,25 @@ class _SourceWorker:
                 else:
                     self._collect()
             except ConfigError as exc:
-                logging.critical("'%s' has a configuration problem and will not be retried: %r", self.label, exc)
-                maybe_send_heartbeat(
-                    self.args, self.handler, self.source, ok=False, consecutive_failures=self.failure_count + 1
-                )
-                self.stopped_sources.add(self.unit)
+                self._give_up(exc)
                 return
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 self._back_off(exc)
+
+    def _give_up(self, exc) -> None:
+        """Report a configuration problem, which no retry fixes, and mark the unit stopped.
+
+        Args:
+            exc (ConfigError): what is wrong
+        """
+        logging.critical("'%s' has a configuration problem and will not be retried: %r", self.label, exc)
+        maybe_send_heartbeat(
+            self.args, self.handler, self.source, ok=False, consecutive_failures=self.failure_count + 1
+        )
+        if not self.control.retired:
+            # A retired worker's unit belongs to the pool no longer, or to a new worker, whose
+            # state this must not decide.
+            self.stopped_sources.add(self.unit)
 
     def _build(self) -> None:
         """Build the handler from the settings as they now are, and schedule from them."""
@@ -1808,8 +1819,8 @@ class WorkerPool:
 
         A worker that gave up on a configuration problem is left stopped.  Where it was the only
         one, the process exits 1: nothing is collecting, and waiting changes nothing.  A reload
-        never brings that about, since :meth:`reload` refuses settings that would leave only
-        stopped workers.
+        does not bring that about: :meth:`reload` refuses settings under which nothing would be
+        collecting, and a worker it retires never marks its unit stopped.
         """
         for unit, entry in self._workers.items():
             control, worker, thread = entry

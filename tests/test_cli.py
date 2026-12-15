@@ -1999,6 +1999,27 @@ class TestAWorkerPicksUpChangedSettings:
         assert not thread.is_alive()
         handler.get_data.assert_called_once()
 
+    def test_a_worker_retired_mid_collection_does_not_mark_its_unit_stopped(self):
+        """Its unit is no longer the pool's, or is a new worker's, whose restarts a stale mark
+        would stop."""
+        handler = self._handler(60)
+        control = cli.WorkerControl()
+
+        def collect():
+            control.retire()
+            raise ConfigError("the device has gone")
+
+        handler.get_data.side_effect = collect
+        stopped = set()
+        args = SimpleNamespace(print=False, dump=False, settings=None)
+        with (
+            patch("johomu.cli.johomu.get_class", return_value=handler),
+            patch("johomu.cli._pause"),
+            patch("johomu.cli.maybe_send_heartbeat"),
+        ):
+            cli.create_source_worker(("speedtest", None), 0, args, stopped, {}, control=control)()
+        assert stopped == set()
+
     def test_a_streaming_worker_reconnects_with_its_new_settings(self):
         old, new = MagicMock(STREAMING=True), MagicMock(STREAMING=True)
         for handler in (old, new):
