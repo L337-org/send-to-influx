@@ -46,6 +46,9 @@ isn't covered here, look in `architecture/`.
 │   ├── lookup.py           # a field's value at a moment: a fresh reading, else the freshest forecast covering it
 │   ├── credentials.py      # systemd-creds substitution into loaded settings
 │   ├── credential_cli.py   # johomu-set-credential
+│   ├── settings_split.py   # which settings are fixed and which are collector settings, and the two files
+│   ├── migrate_settings.py # splitting an install's old single settings file, run once by postinst
+│   ├── locations.py        # where the settings and state are run by hand, and running as their owner when root
 │   ├── influx.py           # DataHandler base class - owns send_data() (line protocol, handed to the writer)
 │   ├── writer.py           # the disk spool and the thread that posts it - the only thing that writes to InfluxDB
 │   ├── logs.py             # each process's recent log in the state directory, and reading it back for MCP
@@ -130,18 +133,23 @@ through it rather than inferring the shape from an existing source.
    sources belong there: an abstract parent that is registered will validate, construct, and then die
    with `AttributeError` on every cycle.
 3. **`johomu/__init__.py`** - add the import and re-export.
-4. **`example_settings.yaml`** - add a commented-out section showing the required and optional keys.
-   Any credential field also needs an entry in `CREDENTIAL_FIELDS` and `PLACEHOLDER_VALUES`
-   (`johomu/credentials.py`); that alone makes `send-to-influx-set-credential <name>` work, because
-   the machinery is fully table-driven.
-5. **`tests/test_newsource.py`** - unit tests using mocks, no real config or network, reusing the
+4. **`johomu/settings_split.py`** - list the source's collector settings in `_COLLECTOR_KEYS`.
+   Anything left out is fixed, so a credential, a host or URL it is sent to, or a switch that lets
+   the service change something stays out of the list.
+5. **`example_collectors.yaml`** and **`example_settings.yaml`** - add the section, commented out,
+   showing the required and optional keys: its collector settings in the first, anything fixed in
+   the second. `tests/test_settings_split.py` fails on a key in the wrong example, and on a collector
+   setting the example does not mention. Any credential field also needs an entry in
+   `CREDENTIAL_FIELDS` and `PLACEHOLDER_VALUES` (`johomu/credentials.py`); that alone makes
+   `johomu-set-credential <name>` work, because the machinery is fully table-driven.
+6. **`tests/test_newsource.py`** - unit tests using mocks, no real config or network, reusing the
    fixtures in `tests/conftest.py`.
 
 ### MCP metadata
 
 Needed for the read tools, the resources and `suggest_dashboard_panels`, which all derive from it.
 
-6. **`MCP_FIELD_METADATA`** on the class, from the UNITS.md entry: `unit` where the field has one,
+7. **`MCP_FIELD_METADATA`** on the class, from the UNITS.md entry: `unit` where the field has one,
    `codes` for any numeric-coded field, a `kind` on **every** entry (`gauge`, `interval`, `counter`
    or `state` - `interval` for a quantity accumulated over its reporting period, which is summed
    rather than averaged),
@@ -149,7 +157,7 @@ Needed for the read tools, the resources and `suggest_dashboard_panels`, which a
    field is. Add the UNITS.md row in the same change: `tests/test_field_metadata.py` fails on an entry
    with no kind, one saying nothing at all, a description whose every word comes from the field key,
    or a unit or code that disagrees with UNITS.md.
-7. **`MCP_DESCRIPTION`** - one line on what the source reports, surfaced by `list_sources`, the
+8. **`MCP_DESCRIPTION`** - one line on what the source reports, surfaced by `list_sources`, the
    documentation tool and the per-source resources.
 7a. **Only if the source's field keys are not knowable in advance** - because they are the operator's
    own device names, say - override `mcp_field_metadata()` instead of declaring a static table, and
@@ -158,20 +166,20 @@ Needed for the read tools, the resources and `suggest_dashboard_panels`, which a
    override: read InfluxDB, never the device (every schema tool touches InfluxDB and nothing else,
    and a device read answers differently between calls); and never raise, since metadata is an
    annotation and must degrade rather than fail the call.
-8. **`MCP_MEASUREMENT` and `MCP_TAG_FILTERS`** - only if the InfluxDB measurement is not the source's
+9. **`MCP_MEASUREMENT` and `MCP_TAG_FILTERS`** - only if the InfluxDB measurement is not the source's
    own name, or it shares a measurement with others.
-9. **`MCP_INSTANCE_TAG`** - only if several *producers* write to one measurement and a tag tells them
+10. **`MCP_INSTANCE_TAG`** - only if several *producers* write to one measurement and a tag tells them
    apart (Speedtest's collecting `host`). That makes the read tools enumerate it, accept `instance`,
    and report per producer instead of merging. Leave it `None` otherwise, which keeps the flat payload
    shape. A source setting it should also override `heartbeat_tags()`, or its `collector_status` points
    are attributable to no single writer and overwrite each other.
-10. **`MCP_LIVE_STATE`** - leave at its `True` default unless `get_data()` is expensive or pointless to
+11. **`MCP_LIVE_STATE`** - leave at its `True` default unless `get_data()` is expensive or pointless to
     call live (a full Speedtest run, or Octopus's ~24 h delayed data). Set `False` and current-state
     reads the latest InfluxDB point instead.
-11. **`settings_problems()`** - only if the section has a key only this source understands, such as
+12. **`settings_problems()`** - only if the section has a key only this source understands, such as
     a choice from a fixed list. `validate_settings()` calls it, so `--check-config` refuses a value
     the collector would otherwise misread at its first collection.
-12. **Forecasts**, only if the far end publishes one: set `FORECAST_MAX_LEAD_HOURS` and
+13. **Forecasts**, only if the far end publishes one: set `FORECAST_MAX_LEAD_HOURS` and
     `FORECAST_HEADER` (a measurement of its own, never the live one), implement
     `forecast_fields_for()` and `get_forecast()`, and give a forecast base name that is not a live
     field its unit in `FORECAST_UNITS`. Where a live field is forecast under another name, say so in
@@ -179,7 +187,7 @@ Needed for the read tools, the resources and `suggest_dashboard_panels`, which a
     `forecast_hours` validation, collection, writing and the
     read-only `<source>_forecast` MCP source then follow from the class. See
     `architecture/collectors.md`, "Forecasts".
-13. **`GRAFANA_UNITS`** (`johomu/mcp_dashboards.py`) - map the unit to a real Grafana identifier,
+14. **`GRAFANA_UNITS`** (`johomu/mcp_dashboards.py`) - map the unit to a real Grafana identifier,
     read out of a running Grafana rather than guessed. Where Grafana has none, use its custom-suffix
     form (`suffix:W/m²`) rather than leaving the panel unitless: an unrecognised id is *not* dropped,
     it renders as a literal suffix, so a typo appears on the axis rather than vanishing. Prefer
@@ -192,60 +200,60 @@ Needed for the read tools, the resources and `suggest_dashboard_panels`, which a
 Only if the source can be *controlled* or *actioned* and its vendor API has a documented write path.
 Most sources are read-only and skip this.
 
-14. Set **`MCP_WRITABLE = True`** and implement the vendor write logic as methods on the class, keeping
+15. Set **`MCP_WRITABLE = True`** and implement the vendor write logic as methods on the class, keeping
     the name-to-id, parameter and capability mapping there (see `Hue.mcp_set_device_state` or
     `Speedtest.mcp_trigger_run`).
-15. Add a per-source registrar to **`_WRITE_TOOL_REGISTRARS`** in `johomu/mcp_write.py`. A
+16. Add a per-source registrar to **`_WRITE_TOOL_REGISTRARS`** in `johomu/mcp_write.py`. A
     write-enabled source with no registrar is logged and skipped, not silently controllable.
-16. Every tool needs a **`title=`** distinct from its own name and an **`annotations=ToolAnnotations(...)`**
+17. Every tool needs a **`title=`** distinct from its own name and an **`annotations=ToolAnnotations(...)`**
     with `read_only_hint` set explicitly, plus `destructive_hint` when `read_only_hint=False`. A
     client's auto-permission logic and a registry review read these fields, never the description.
-17. Add **`<source>.mcp_read_write`** (bool, default false) to `example_settings.yaml`. The tools
+18. Add **`<source>.mcp_read_write`** (bool, default false) to `example_settings.yaml`. The tools
     appear once the operator opts in.
 
 ### The debconf install flow
 
 Mechanical, not a judgment call: every rule below is an existing tested convention.
 
-18. Add the source's name to the `sources-to-configure` multiselect `Choices` in
-    `packaging/deb/send-to-influx.templates`, **appending at the end**. The question-visibility
+19. Add the source's name to the `sources-to-configure` multiselect `Choices` in
+    `packaging/deb/johomu.templates`, **appending at the end**. The question-visibility
     scenario in `test-packaging.sh` selects sources by position number, so inserting mid-list silently
     retargets those tests.
-19. Credential, identity and connection fields get conditional questions (templates plus a
+20. Credential, identity and connection fields get conditional questions (templates plus a
     `case "$SOURCES"` block in `packaging/deb/config`), all at priority `high`. Debconf's default
     threshold is `high`, so anything lower is silently skipped on a normal install. Tuning fields
     (`interval`, `db`, `timeout`, `fields` lists) are **never** prompted for.
-20. Secrets are `Type: password` templates. `postinst` migrates them via
-    `send-to-influx-set-credential` and clears the stored answer with `db_set ""` immediately after
+21. Secrets are `Type: password` templates. `postinst` migrates them via
+    `johomu-set-credential` and clears the stored answer with `db_set ""` immediately after
     `db_get` - never `db_unregister`, which deletes the seen flag and causes blank re-prompts on every
     upgrade. Add every credential-bearing answer to the final unconditional sweep loop too.
-21. A *shared* infrastructure block (like `mqtt:`) is asked once, gated on any source needing it being
+22. A *shared* infrastructure block (like `mqtt:`) is asked once, gated on any source needing it being
     selected - not per source, and not unconditionally, which is InfluxDB's special status only. A
     credential already in systemd-creds satisfies a blank secret prompt on reconfigure, and non-secret
     fields provided alongside a blank secret are still applied.
-22. If the source introduces a **new settings section**, `postinst` must `--ensure-section` it before
+23. If the source introduces a **new settings section**, `postinst` must `--ensure-section` it before
     writing fields or enabling the source. `settings.yaml` is written once at install time and never
     rewritten by an upgrade, so a section added by a later release simply does not exist on existing
     installs: `--set-field` fails, `--enable-source` then writes the source into `sources:` with no
     block behind it, and `load_settings()` raises a fatal `ConfigError` that stops the **whole
     service**.
-23. Auto-enable with `--enable-source` only when every required field actually resolved and
+24. Auto-enable with `--enable-source` only when every required field actually resolved and
     `INFLUX_OK=1`. "Was it ticked" is not enough; otherwise print a specific "not fully configured"
     warning and leave it opt-in.
-24. Extend `packaging/deb/test-packaging.sh`: seed the new source's answers in the seeded-install
+25. Extend `packaging/deb/test-packaging.sh`: seed the new source's answers in the seeded-install
     scenario (asserting fields land in `settings.yaml`, credentials in the credstore, and the
     plaintext secret is absent from both `settings.yaml` and debconf's own database), and extend the
     question-visibility scenario.
 
 ### Documentation
 
-25. Update **README.md** (a short section on the source and any setup steps such as getting an API
+26. Update **README.md** (a short section on the source and any setup steps such as getting an API
     key) and **UNITS.md** (the fields it collects and their units).
-26. Update **AGENTS.md** and the relevant file under
+27. Update **AGENTS.md** and the relevant file under
     **`architecture/`**. `AGENTS.md` is the only instruction file to update: `CLAUDE.md` and
     `.github/copilot-instructions.md` are pointers to it and carry no rules of their own.
 
-If you are only adding a field or fixing a bug in an *existing* source, steps 2, 3 and 18-24 do not
+If you are only adding a field or fixing a bug in an *existing* source, steps 2, 3 and 19-25 do not
 apply, but the rest still do wherever relevant.
 
 ## Checklist when adding a module under `johomu/`
@@ -282,7 +290,7 @@ uv lock
 
 # Run the app
 .venv/bin/johomu --source hue --print   # print parsed data instead of sending it
-.venv/bin/johomu --check-config          # validate settings.yaml and exit
+.venv/bin/johomu --check-config          # validate both settings files and the controls, and exit
 
 # Tests
 .venv/bin/pytest -v

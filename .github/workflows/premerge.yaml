@@ -315,8 +315,12 @@ jobs:
       - name: Upload .deb artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: send-to-influx-deb
-          path: send-to-influx_*.deb
+          name: johomu-deb
+          # Both packages: johomu, and send-to-influx, the empty package that hands an install
+          # made under the old name over to it, which the packaging suite installs too.
+          path: |
+            johomu_*.deb
+            send-to-influx_*.deb
           if-no-files-found: error
           # Only the jobs of this run read it.
           retention-days: 1
@@ -372,7 +376,7 @@ jobs:
       - name: Download the .deb deb-build made
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: send-to-influx-deb
+          name: johomu-deb
 
       - name: Ensure rsyslog and logrotate are present
         # Recommends:, not Depends: (see build-deb.sh) - typically present on
@@ -411,7 +415,7 @@ jobs:
         # regressed, or nearly regressed, at least once - see PR #48.
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: sudo -E bash packaging/deb/test-packaging.sh send-to-influx_*_all.deb
+        run: sudo -E bash packaging/deb/test-packaging.sh johomu_*_all.deb
 
   debian-verify:
     # Same packaging scenario suite as arm64-verify, but inside Debian
@@ -446,7 +450,7 @@ jobs:
       - name: Download the .deb deb-build made
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: send-to-influx-deb
+          name: johomu-deb
           path: dist
 
       - name: Generate a random test secret for the Hue credential
@@ -470,5 +474,5 @@ jobs:
               apt-get update -q >/dev/null
               apt-get install -yq python3 systemd adduser curl rsyslog logrotate >/dev/null
               systemd-creds --version | head -1
-              bash /src/packaging/deb/test-packaging.sh /src/dist/send-to-influx_*_all.deb
+              bash /src/packaging/deb/test-packaging.sh /src/dist/johomu_*_all.deb
             '

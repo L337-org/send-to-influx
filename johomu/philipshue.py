@@ -206,7 +206,7 @@ def _bridge_for_slot(hue_settings, slot):
 def _credstore_caveat():
     """Return the systemd-creds caveat to append to an unset-token warning, or ``""``.
 
-    A credential migrated with ``send-to-influx-set-credential`` is mounted by systemd for
+    A credential migrated with ``johomu-set-credential`` is mounted by systemd for
     the service alone, so from any other context it reads as unset and this warning is a
     false alarm. Before multi-bridge support nothing validated the ``hue`` block, so the
     confusion is new and worth pre-empting.
@@ -228,8 +228,8 @@ def _credstore_caveat():
     if os.environ.get("CREDENTIALS_DIRECTORY"):
         return ""
     return (
-        ". If it is stored with send-to-influx-set-credential, it is not visible outside the "
-        "service and reads as unset here - run 'systemctl status send-to-influx' to see what "
+        ". If it is stored with johomu-set-credential, it is not visible outside the "
+        "service and reads as unset here - run 'systemctl status johomu' to see what "
         "the service itself reports"
     )
 
@@ -786,7 +786,7 @@ class Hue(DataHandler):
         failure ("Max retries exceeded with url: /api/<token>") and for an error
         status ("503 Server Error ... for url: https://host/api/<token>/..."),
         confirmed by reproduction. Without this, one unreachable bridge writes the
-        token to the journal and to /var/log/send-to-influx.log, again via the
+        token to the journal and to /var/log/johomu.log, again via the
         worker loop's own "Source '%s' failed" line, and - worst of the three -
         hands it to any connected MCP client, since a SourceConnectionError from a
         read or write tool is returned to the caller as the tool's error.

@@ -1,12 +1,12 @@
 #!/bin/sh
-# prerm for send-to-influx.deb
+# prerm for johomu.deb
 set -e
 
 # prerm is only ever invoked as remove/upgrade/deconfigure/failed-upgrade -
 # there is no prerm "purge" action (purge-time cleanup lives in postrm).
 if [ -d /run/systemd/system ] && [ "$1" = "remove" ]; then
-    systemctl stop send-to-influx || true
-    systemctl disable send-to-influx || true
+    systemctl stop johomu || true
+    systemctl disable johomu || true
 fi
 
 exit 0

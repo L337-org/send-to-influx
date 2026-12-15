@@ -7,6 +7,7 @@ __license__ = "MIT"
 # pylint: disable=import-outside-toplevel
 import copy
 import datetime
+import grp
 import ipaddress
 import logging
 import math
@@ -27,6 +28,7 @@ from johomu.credentials import (
     slot_credential_names,
 )
 from johomu.exceptions import ConfigError, JohomuError
+from johomu.settings_split import COLLECTOR, FIXED, collectors_path, merge, misplaced
 
 DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 3
@@ -80,7 +82,7 @@ class IndentedFormatter(logging.Formatter):
     """A formatter whose records cannot forge a second log entry.
 
     Every entry this project writes begins with a timestamp, and the packaged install sends
-    them to ``/var/log/send-to-influx.log`` through rsyslog - a plain, line-oriented file. So
+    them to ``/var/log/johomu.log`` through rsyslog - a plain, line-oriented file. So
     a newline anywhere in a record lets whatever follows it start a line of its own, and a
     line of its own can be written to look exactly like a genuine entry::
 
@@ -144,7 +146,7 @@ def configure_logging(
     # both the journal and an rsyslog rule copying it to a file stamp every line themselves.
     # Emitting ours as well put two timestamps on each line of an already long one:
     #
-    #   Sep 25 15:53:57 galahad send-to-influx[2309344]: 2026-09-25 15:53:57 ERROR    ...
+    #   Sep 25 15:53:57 galahad johomu[2309344]: 2026-09-25 15:53:57 ERROR    ...
     #
     # Deliberately not a tty check, which would get the common case backwards: output
     # redirected to a file by hand has nothing else stamping it, and is exactly where the
@@ -179,7 +181,7 @@ def configure_logging(
     # diagnostics are diagnostics, and splitting them across two streams by severity would
     # interleave unpredictably. Under systemd both streams reach the journal (the unit pins
     # neither), and the rsyslog rule matches on programname rather than stream, so
-    # journalctl and /var/log/send-to-influx.log are unaffected.
+    # journalctl and /var/log/johomu.log are unaffected.
     stderr_handler = logging.StreamHandler(sys.stderr)
     stderr_handler.setFormatter(stderr_fmt)
     stderr_handler._johomu_handler = True  # pyright: ignore[reportAttributeAccessIssue] - a marker of our own, read back with getattr
@@ -191,7 +193,7 @@ def configure_logging(
         except OSError as exc:
             raise ConfigError(
                 f"Cannot open logfile '{logfile}' for writing ({exc.strerror or exc}). If this is the "
-                "packaged systemd service, only /etc/send-to-influx/ is writable by default - see the "
+                "packaged systemd service, only /etc/johomu/ is writable by default - see the "
                 "README's 'Running as a systemd service' section for how to log to a file under systemd."
             ) from exc
         file_handler.setFormatter(fmt)
@@ -282,8 +284,8 @@ def resolve_state_dir(settings_file=None):
 
     Runtime state is what the service writes as it runs - OAuth client registrations,
     control configurations - as distinct from configuration, which an admin writes. The
-    two have different homes because they have different owners: ``/etc/send-to-influx``
-    is root-owned and the service runs as ``send-to-influx``, so nothing there is
+    two have different homes because they have different owners: ``/etc/johomu``
+    is root-owned and the service runs as ``johomu``, so nothing there is
     writable by it.
 
     Under systemd this is the unit's ``StateDirectory``, read from the environment rather
@@ -534,8 +536,8 @@ def disabled_source_problem(source, enabled):
     if source.lower() in enabled:
         return None
     return (
-        f"source {source!r} is disabled: it is not in the 'sources:' list in the settings file. "
-        f"Add it there to use it in a control"
+        f"source {source!r} is disabled: it is not in the 'sources:' list in the collector settings "
+        f"(collectors.yaml). Add it there to use it in a control"
     )
 
 
@@ -1017,7 +1019,7 @@ def mcp_block_errors(settings):
         errors.append(
             "mcp.user and mcp.password must be set together to enable the MCP server "
             "(one without the other is never valid). If the password was migrated to "
-            "systemd-creds, check 'send-to-influx-set-credential --list' - a missing "
+            "systemd-creds, check 'johomu-set-credential --list' - a missing "
             "credential file leaves the password blank here. Alternatively, set "
             "mcp.disabled: true to force the server off regardless of credential state."
         )
@@ -1690,7 +1692,7 @@ def validate_settings(settings, source=None, settings_path="settings.yaml", warn
         # and, since the write buffer is keyed by source name, sharing one buffer
         # without a lock. There's never a reason to list a source twice (both entries
         # would read the same settings block), so fail fast rather than race.
-        errors.append(f"sources contains duplicate entries: {', '.join(duplicates)}")
+        errors.append(f"sources contains duplicate entries: {render_values(duplicates)}")
     if source and source not in sources:
         sources = [*sources, source]
     for src in sources:
@@ -1782,11 +1784,33 @@ def _contains_real_secret(settings):
     return False
 
 
+def readable_beyond_the_service(st, service_gid):
+    """Whether a settings file can be read by anyone but its owner and the service itself.
+
+    Group read is the service's own when root owns the file and its group is the one the
+    service runs as: that is how a packaged install holds ``settings.yaml``, so the service can
+    read it and cannot change it.  Any other group may have members of its own.
+
+    Args:
+        st (os.stat_result): the file's status
+        service_gid (int): the group the service runs as
+
+    Returns:
+        bool: true if a group or everyone else can read it
+    """
+    if st.st_mode & stat.S_IROTH:
+        return True
+    if not st.st_mode & stat.S_IRGRP:
+        return False
+    return not (st.st_uid == 0 and st.st_gid == service_gid)
+
+
 def _enforce_settings_file_permissions(settings_path, raw_settings) -> None:
     """Warn, and optionally refuse, on a world-readable settings file holding a secret.
 
     Warns always; refuses when enforce_permissions is true. Applies when settings_path is
-    group or other readable and actually contains a real credential.
+    readable by anyone but its owner and the service (see :func:`readable_beyond_the_service`)
+    and actually contains a real credential.
 
     Takes an explicit snapshot of the raw, pre-substitution settings dict as a
     parameter rather than depending on being called before
@@ -1806,10 +1830,11 @@ def _enforce_settings_file_permissions(settings_path, raw_settings) -> None:
         ConfigError: if the file is group/other readable, contains a real credential, and enforce_permissions is true
     """
     try:
-        mode = os.stat(settings_path).st_mode
+        st = os.stat(settings_path)
     except OSError:
         return
-    if not (mode & (stat.S_IRGRP | stat.S_IROTH)):
+    mode = st.st_mode
+    if not readable_beyond_the_service(st, os.getegid()):
         return
     if not _contains_real_secret(raw_settings):
         return
@@ -1817,19 +1842,43 @@ def _enforce_settings_file_permissions(settings_path, raw_settings) -> None:
     # start, so a mistakenly-quoted "false" string (truthy in Python, but clearly not
     # what the user meant) must not be treated as enforcement being enabled.
     enforce = raw_settings.get("enforce_permissions", False) is True
+    advice = _restricting_advice(st, settings_path)
     logging.warning(
         "%s is readable by group/other (mode %s) and contains what looks like a real credential. "
-        "Run 'chmod 600 %s' to restrict access.%s",
+        "Run '%s' to restrict access.%s",
         settings_path,
         oct(mode & 0o777),
-        settings_path,
+        advice,
         " Refusing to start because enforce_permissions: true is set." if enforce else "",
     )
     if enforce:
         raise ConfigError(
             f"{settings_path} is group/other readable and contains a credential, and "
-            f"enforce_permissions is true; refusing to start. Run: chmod 600 {settings_path}"
+            f"enforce_permissions is true; refusing to start. Run: {advice}"
         )
+
+
+def _restricting_advice(st, settings_path):
+    """The command that restricts a settings file without locking the service out of it.
+
+    ``chmod 600`` is right when the service runs as the file's owner.  When root owns it and
+    the service does not run as root, as on a packaged install, it would leave the service
+    unable to read its own settings, so the file is given to the service's group instead.
+
+    Args:
+        st (os.stat_result): the file's status
+        settings_path (str): the file, for the command
+
+    Returns:
+        str: a shell command to run
+    """
+    if st.st_uid == 0 and os.geteuid() != 0:
+        try:
+            group = grp.getgrgid(os.getegid()).gr_name
+        except KeyError:
+            group = str(os.getegid())
+        return f"chown root:{group} {settings_path} && chmod 640 {settings_path}"
+    return f"chmod 600 {settings_path}"
 
 
 def _clear_unsubstituted_credential_sentinels(settings):
@@ -1878,11 +1927,29 @@ def _clear_unsubstituted_credential_sentinels(settings):
             raise ConfigError(
                 "influx.token was migrated to systemd-creds but could not be loaded in "
                 "this execution context (drop-in removed? not running under systemd?) - "
-                "run 'send-to-influx-set-credential --list' to check its status, or run "
+                "run 'johomu-set-credential --list' to check its status, or run "
                 "this under the packaged systemd service."
             )
         block[field] = ""
     return settings
+
+
+def settings_path_for(settings_file=None):
+    """Return the file :func:`load_settings` reads for a given ``--settings`` value.
+
+    Args:
+        settings_file (str or None): as for :func:`load_settings`
+
+    Returns:
+        str: the absolute path; the ``.yml`` spelling where only that exists
+    """
+    base_dir = os.path.abspath(os.path.dirname(__file__) + "/..")
+    settings_path = os.path.join(base_dir, settings_file or "settings.yaml")
+    if not os.path.exists(settings_path) and settings_path.endswith(".yaml"):
+        fallback_path = settings_path[:-5] + ".yml"
+        if os.path.exists(fallback_path):
+            settings_path = fallback_path
+    return settings_path
 
 
 def load_settings(settings_file=None):
@@ -1901,15 +1968,7 @@ def load_settings(settings_file=None):
     Raises:
         ConfigError: the file is missing, unparseable, or does not hold a non-empty mapping
     """
-    if not settings_file:
-        settings_file = "settings.yaml"
-    base_dir = os.path.abspath(os.path.dirname(__file__) + "/..")
-    settings_path = os.path.join(base_dir, settings_file)
-
-    if not os.path.exists(settings_path) and settings_path.endswith(".yaml"):
-        fallback_path = settings_path[:-5] + ".yml"
-        if os.path.exists(fallback_path):
-            settings_path = fallback_path
+    settings_path = settings_path_for(settings_file)
 
     try:
         with open(settings_path, encoding="utf8") as f:
@@ -1921,6 +1980,7 @@ def load_settings(settings_file=None):
 
         raw_settings_snapshot = copy.deepcopy(settings)
         _enforce_settings_file_permissions(settings_path, raw_settings_snapshot)
+        settings = _with_collector_settings(settings, settings_path, settings_file)
         settings = apply_credential_substitution(settings)
         settings = _clear_unsubstituted_credential_sentinels(settings)
 
@@ -1934,6 +1994,78 @@ def load_settings(settings_file=None):
     except yaml.YAMLError as e:
         logging.critical("Error in %s - %s", settings_path, e)
         raise ConfigError(f"Error in {settings_path} - {render_external(e)}") from e
+
+
+def _with_collector_settings(settings, settings_path, settings_file):  # noqa: DOC503
+    """Return the fixed settings combined with the collector settings beside them.
+
+    The collector settings live in their own file in the state directory, which the service can
+    write and ``/etc`` is not; see :mod:`johomu.settings_split`.  A missing file means no
+    collector settings yet, which validates as "nothing configured" rather than failing, so a
+    fresh install starts the same way it always has.
+
+    Args:
+        settings (dict): the parsed fixed settings
+        settings_path (str): where they were read from, for messages
+        settings_file (str or None): the settings path the process was started with, which
+            anchors the state directory off systemd
+
+    Returns:
+        dict: the merged settings
+
+    Raises:
+        ConfigError: the collector file is unparseable or not a mapping, or either file holds a
+            setting that belongs in the other
+    """
+    collectors_file = collectors_path(resolve_state_dir(settings_file))
+    try:
+        with open(collectors_file, encoding="utf8") as f:
+            collectors = yaml.safe_load(f)
+    except FileNotFoundError:
+        collectors = None
+    except yaml.YAMLError as e:
+        raise _refused(f"Error in {collectors_file} - {render_external(e)}") from e
+    except OSError as e:
+        # Most often a hand run by a user who cannot enter the service's state directory.
+        raise _refused(
+            f"could not read the collector settings in {collectors_file}: {render_external(e)}.  "
+            "Run it as root or as the service's user, or name another directory with --state-dir"
+        ) from e
+    if collectors is None:
+        collectors = {}
+    if not isinstance(collectors, dict):
+        raise _refused(f"{collectors_file} must hold a mapping of settings (got {type(collectors).__name__})")
+    errors = []
+    in_fixed = misplaced(settings, FIXED)
+    if in_fixed:
+        errors.append(
+            f"{settings_path} holds collector settings, which belong in {collectors_file}: {render_values(in_fixed)}"
+        )
+    in_collector = misplaced(collectors, COLLECTOR)
+    if in_collector:
+        errors.append(
+            f"{collectors_file} holds fixed settings, which belong in {settings_path}: {render_values(in_collector)}"
+        )
+    if errors:
+        raise _refused("; ".join(errors) + '.  See the README\'s "Settings files" section for which settings go where.')
+    return merge(settings, collectors)
+
+
+def _refused(message):
+    """Log a refusal of the collector settings and return the error to raise.
+
+    Logged as well as raised, as every other refusal in :func:`load_settings` is: the service
+    exits on it before its own logging is set up, and without this line the journal of a unit
+    that will not start says nothing at all.
+
+    Args:
+        message (str): what is wrong, naming the file
+
+    Returns:
+        ConfigError: the error to raise
+    """
+    logging.critical("%s", message)
+    return ConfigError(message)
 
 
 #: The two things in a failure message that move while the failure does not: an object's

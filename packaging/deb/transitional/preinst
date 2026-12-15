@@ -1,0 +1,47 @@
+#!/bin/sh
+# preinst for send-to-influx.deb, the empty package that hands an install made under the
+# project's previous name over to johomu.
+#
+# It replaces the last real send-to-influx release, so dpkg removes that release's code and
+# unit file as it unpacks.  The service is stopped first, so it is not left running code that
+# is being deleted, and disabled, so the old unit can never run alongside johomu's.
+#
+# johomu's postinst carries the old configuration and state across and then starts johomu if
+# the old service was running and enables it if it was enabled.  This script may run before
+# that, so it records both facts in /run for johomu's postinst to read.  Recorded only while
+# johomu has not yet carried the install across: afterwards there is nothing to tell it.
+set -e
+
+case "$1" in
+    install|upgrade) ;;
+    *) exit 0 ;;
+esac
+
+if [ -e /etc/johomu/settings.yaml ]; then
+    RECORD=0
+else
+    RECORD=1
+fi
+
+if [ -L /etc/systemd/system/multi-user.target.wants/send-to-influx.service ] && [ "$RECORD" = 1 ]; then
+    : > /run/johomu.old-service-was-enabled
+fi
+
+if [ -d /run/systemd/system ]; then
+    if systemctl is-active --quiet send-to-influx 2>/dev/null; then
+        [ "$RECORD" = 1 ] && : > /run/johomu.old-service-was-active
+        systemctl stop send-to-influx \
+            || echo "send-to-influx: could not stop the old service before replacing it; continuing." >&2
+    fi
+    systemctl disable send-to-influx >/dev/null 2>&1 || true
+fi
+rm -f /etc/systemd/system/multi-user.target.wants/send-to-influx.service
+
+# The old venv holds files dpkg never installed: the per-minor Python links the old postinst
+# made, and the __pycache__ directories Python writes as it runs.  Left in place, dpkg cannot
+# remove the directories holding them as it removes the old release, and prints a warning for
+# each one.  Deleted here, before the unpack, as the old release's own preinst deletes its venv
+# before an upgrade.  Only code lived there; going back installs it afresh.
+rm -rf /opt/send-to-influx/venv
+
+exit 0

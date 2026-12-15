@@ -47,8 +47,8 @@ class TestDataHandler:
         """DataHandler __init__ forwards an explicit settings_file to load_settings()."""
         with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
-            DataHandler(source="hue", settings_file="/etc/send-to-influx/settings.yaml")
-            mock_load_settings.assert_called_once_with("/etc/send-to-influx/settings.yaml")
+            DataHandler(source="hue", settings_file="/etc/johomu/settings.yaml")
+            mock_load_settings.assert_called_once_with("/etc/johomu/settings.yaml")
 
     def test_init_defaults_settings_file_to_none(self, sample_settings):
         """DataHandler __init__ calls load_settings(None) when settings_file is omitted."""

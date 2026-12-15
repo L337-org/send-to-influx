@@ -10,7 +10,7 @@
 # the release: 4.4 becomes 4.4~dev<UTC timestamp>.g<short sha> (plus .dirty if
 # the work tree has uncommitted changes). "~" sorts BEFORE the bare version in
 # Debian ordering, so installing the real 4.4 over a 4.4~dev build is a normal
-# upgrade. `send-to-influx --version` reports the equivalent PEP 440 form
+# upgrade. `johomu --version` reports the equivalent PEP 440 form
 # (4.4.dev<timestamp>+g<sha>), since pip rejects "~".
 #
 # Usage: scripts/dev-build-deb.sh [--container|--native] [--release]
@@ -62,7 +62,7 @@ else
     DEB_VERSION="$BASE_VERSION"
     PY_VERSION="$BASE_VERSION"
 fi
-OUT_NAME="send-to-influx_${DEB_VERSION}_all.deb"
+OUT_NAME="johomu_${DEB_VERSION}_all.deb"
 
 find_engine() {
     if [ -n "${CONTAINER_ENGINE:-}" ]; then
@@ -94,7 +94,7 @@ mkdir -p "$REPO_ROOT/dist"
 # Always build from a copy with the version rewritten, never from the work tree
 # itself: build-deb.sh installs the source and then reads the version back out of
 # the installed metadata, so patching the copy is what makes
-# `send-to-influx --version` agree with the package version - and doing it in a
+# `johomu --version` agree with the package version - and doing it in a
 # copy means the work tree is never modified, even transiently. uv.lock records
 # the project's own version too, and build-deb.sh installs with --locked, so the
 # lock's entry is rewritten to match; each rewrite must hit exactly once, or the
@@ -143,7 +143,7 @@ if [ "$MODE" = container ]; then
             rm -rf build *.egg-info dist .venv .git
             python3 -c "$PATCH_VERSION" . "$PY_VERSION"
             bash packaging/deb/build-deb.sh "/out/$OUT_NAME"
-            chown "$HOST_UID:$HOST_GID" "/out/$OUT_NAME"
+            chown "$HOST_UID:$HOST_GID" "/out/$OUT_NAME" /out/send-to-influx_*_all.deb
         '
 else
     if ! command -v dpkg-deb >/dev/null 2>&1; then
@@ -165,7 +165,7 @@ fi
 
 echo
 echo "Built: dist/$OUT_NAME"
-[ "$STAMP" = 1 ] && echo "  (dev build - 'send-to-influx --version' reports $PY_VERSION)"
+[ "$STAMP" = 1 ] && echo "  (dev build - 'johomu --version' reports $PY_VERSION)"
 echo "Install for manual testing (on a DISPOSABLE machine/container):"
 echo "  sudo dpkg -i dist/$OUT_NAME"
 echo "Or run the destructive scenario suite against it (throwaway container/CI only):"

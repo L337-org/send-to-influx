@@ -40,6 +40,7 @@ from johomu.general import (
     validate_settings,
 )
 from johomu.exceptions import ConfigError
+from tests.harness.settings_files import write_settings
 
 
 class TestLoadSettings:
@@ -48,8 +49,8 @@ class TestLoadSettings:
     def test_returns_parsed_yaml(self, sample_settings):
         """load_settings returns the parsed YAML dictionary."""
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         try:
             result = load_settings(settings_file=path)
             assert result == sample_settings
@@ -59,8 +60,8 @@ class TestLoadSettings:
     def test_returns_correct_values(self, sample_settings):
         """load_settings returns dictionary with expected keys and values."""
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         try:
             result = load_settings(settings_file=path)
             assert result["sources"] == ["hue", "zappi", "speedtest"]
@@ -99,8 +100,8 @@ class TestLoadSettings:
     def test_loads_from_yaml_extension(self, sample_settings):
         """load_settings reads a file with the .yaml extension."""
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         try:
             result = load_settings(settings_file=path)
             assert result == sample_settings
@@ -112,8 +113,7 @@ class TestLoadSettings:
         with tempfile.TemporaryDirectory() as tmp:
             yml_path = os.path.join(tmp, "settings.yml")
             yaml_path = os.path.join(tmp, "settings.yaml")
-            with open(yml_path, "w", encoding="utf8") as f:
-                yaml.dump(sample_settings, f)
+            write_settings(yml_path, sample_settings)
             result = load_settings(settings_file=yaml_path)
             assert result == sample_settings
 
@@ -126,10 +126,8 @@ class TestLoadSettings:
         with tempfile.TemporaryDirectory() as tmp:
             yml_path = os.path.join(tmp, "settings.yml")
             yaml_path = os.path.join(tmp, "settings.yaml")
-            with open(yml_path, "w", encoding="utf8") as f:
-                yaml.dump(sample_settings, f)
-            with open(yaml_path, "w", encoding="utf8") as f:
-                yaml.dump(yaml_settings, f)
+            write_settings(yml_path, sample_settings)
+            write_settings(yaml_path, yaml_settings)
             result = load_settings(settings_file=yaml_path)
             assert result["stagger_seconds"] == 999
 
@@ -137,8 +135,8 @@ class TestLoadSettings:
         """load_settings labels validation error logs with the real resolved path, not 'settings.yaml'."""
         del sample_settings["influx"]["url"]
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         try:
             with caplog.at_level("CRITICAL"):
                 with pytest.raises(ConfigError):
@@ -405,8 +403,8 @@ class TestValidateSettings:
         del sample_settings["influx"]["url"]
         with caplog.at_level("CRITICAL"):
             with pytest.raises(ConfigError):
-                validate_settings(sample_settings, settings_path="/etc/send-to-influx/settings.yaml")
-        assert any("/etc/send-to-influx/settings.yaml: influx.url is required" in r.message for r in caplog.records)
+                validate_settings(sample_settings, settings_path="/etc/johomu/settings.yaml")
+        assert any("/etc/johomu/settings.yaml: influx.url is required" in r.message for r in caplog.records)
         assert not any("settings.yaml: influx.url is required" == r.message for r in caplog.records)
 
     def test_invalid_mqtt_broker_port_raises_config_error(self, sample_settings):
@@ -520,7 +518,7 @@ class TestConfigWarningCaveat:
     def test_under_the_service_the_caveat_is_omitted(self, monkeypatch, caplog):
         """With the directory present the value was substituted, so a warning really does
         mean unset - saying otherwise would be misdirection."""
-        monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/run/credentials/send-to-influx.service")
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/run/credentials/johomu.service")
         with caplog.at_level("WARNING"):
             validate_settings(dict(self.SETTINGS), warn=True)
         assert "not visible outside the service" not in caplog.text
@@ -671,10 +669,8 @@ class TestGetClass:
         with patch("johomu.influx.load_settings") as mock_load_settings:
             mock_load_settings.return_value = sample_settings
             with patch("johomu.philipshue.Hue") as mock_hue:
-                get_class("hue", settings_file="/etc/send-to-influx/settings.yaml")
-                mock_hue.assert_called_once_with(
-                    "hue", settings_file="/etc/send-to-influx/settings.yaml", instance=None
-                )
+                get_class("hue", settings_file="/etc/johomu/settings.yaml")
+                mock_hue.assert_called_once_with("hue", settings_file="/etc/johomu/settings.yaml", instance=None)
 
     def test_get_class_datahandler_is_not_selectable(self):
         """get_class('DataHandler') raises ConfigError - it's the abstract base, not a real source."""
@@ -1087,7 +1083,7 @@ class TestRenderValues:
 
 class TestLogRecordsCannotForgeAnEntry:
     """Every entry begins with a timestamp, and the packaged install sends them to
-    `/var/log/send-to-influx.log` through rsyslog - a plain, line-oriented file. A newline
+    `/var/log/johomu.log` through rsyslog - a plain, line-oriented file. A newline
     anywhere in a record therefore lets whatever follows start a line of its own, and that
     line can be written to look exactly like a genuine entry.
 
@@ -1599,7 +1595,7 @@ class TestWhichSourcesAreEnabled:
         assert disabled_source_problem("hue", frozenset({"hue"})) is None
         assert disabled_source_problem("Hue", frozenset({"hue"})) is None
         assert disabled_source_problem("hue", frozenset()) == (
-            "source 'hue' is disabled: it is not in the 'sources:' list in the settings file. "
+            "source 'hue' is disabled: it is not in the 'sources:' list in the collector settings (collectors.yaml). "
             "Add it there to use it in a control"
         )
 

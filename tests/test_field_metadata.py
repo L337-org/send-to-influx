@@ -370,14 +370,14 @@ class TestWhatTheExampleShips:
 
     @staticmethod
     def _example_settings():
-        """Return the shipped example settings.
+        """Return the shipped example collector settings, which hold every source's fields.
 
         Returns:
             dict: the parsed document
         """
         import yaml
 
-        with open(UNITS_MD.parent / "example_settings.yaml", encoding="utf-8") as handle:
+        with open(UNITS_MD.parent / "example_collectors.yaml", encoding="utf-8") as handle:
             return yaml.safe_load(handle)
 
     @classmethod

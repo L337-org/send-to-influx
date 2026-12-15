@@ -19,6 +19,7 @@ here are shipped.
 """
 
 import ast
+import json
 import os
 import re
 import subprocess
@@ -148,7 +149,9 @@ def test_at_least_one_file_is_searched():
     # The developer's own settings.yaml is gitignored and holds real credentials; it must never
     # be read by this test, whatever the pattern list says.
     assert "settings.yaml" not in names
+    assert "collectors.yaml" not in names
     assert "example_settings.yaml" in names
+    assert "example_collectors.yaml" in names
     # Files the first, suffix-allowlist version silently skipped. Named individually so the hole
     # cannot reopen: the maintainer scripts have no extension and are exactly where a comment
     # would cite an issue key.
@@ -161,8 +164,8 @@ def test_at_least_one_file_is_searched():
         "pyproject.toml",
         "uv.lock",
         "CODEOWNERS",
-        "send-to-influx.rsyslog",
-        "send-to-influx.logrotate",
+        "johomu.rsyslog",
+        "johomu.logrotate",
     ):
         assert expected in names, f"{expected} is tracked but not being checked"
 
@@ -521,9 +524,9 @@ def test_every_command_the_installed_system_runs_is_declared():
     assert declared, "could not find [project.scripts] in pyproject.toml"
 
     run = {}
-    unit = (REPO_ROOT / "packaging" / "send-to-influx.service").read_text(encoding="utf-8")
+    unit = (REPO_ROOT / "packaging" / "johomu.service").read_text(encoding="utf-8")
     starts = re.findall(r"^ExecStart=(\S+)", unit, re.M)
-    assert starts, "found no ExecStart= in packaging/send-to-influx.service"
+    assert starts, "found no ExecStart= in packaging/johomu.service"
     for command in starts:
         run[Path(command).name] = "the unit's ExecStart"
     build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
@@ -536,6 +539,29 @@ def test_every_command_the_installed_system_runs_is_declared():
     assert not missing, "commands an installed system runs that pyproject.toml does not declare:\n  " + "\n  ".join(
         f"{command!r}, from {where}" for command, where in sorted(missing.items())
     )
+
+
+def test_the_packaged_default_paths_are_the_unit_s():
+    """The paths build-deb.sh records for a hand run are the ones the service uses.
+
+    johomu run by hand on a packaged install reads its settings and state from the file
+    build-deb.sh writes into the venv (see johomu/locations.py).  If that drifted from the
+    unit's ExecStart= --settings and StateDirectory=, a hand --check-config would check files
+    the service never reads and could report a clean pass.
+    """
+    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    recorded = re.search(
+        r"^printf '(\{.*\})\\n' \\\n\s*> \"\$PKG_ROOT/opt/johomu/venv/johomu-paths.json\"", build, re.M
+    )
+    assert recorded, "found no johomu-paths.json written in packaging/deb/build-deb.sh; this test reads it"
+    paths = json.loads(recorded.group(1))
+    unit = (REPO_ROOT / "packaging" / "johomu.service").read_text(encoding="utf-8")
+    settings = re.search(r"^ExecStart=\S+ .*--settings (\S+)", unit, re.M)
+    state = re.search(r"^StateDirectory=(\S+)$", unit, re.M)
+    assert settings and state, "found no --settings in ExecStart= or no StateDirectory= in packaging/johomu.service"
+    assert paths["settings"] == settings.group(1)
+    # StateDirectory= is relative to /var/lib for a system unit.
+    assert paths["state_dir"] == f"/var/lib/{state.group(1)}"
 
 
 def test_releases_are_numbered_major_minor_patch_and_tagged_with_a_v():
@@ -1350,6 +1376,30 @@ RENDERER_HOME = Path("johomu") / "general.py"
 PRODUCT_CODE_ROOTS = ("johomu",)
 
 
+#: Lists a module gathers messages in before raising them joined together.  A message built
+#: here ends up in the raise just as surely as one built inside it, and the raise itself
+#: then joins prose, so it is the append the guard has to look at.
+MESSAGE_LISTS = frozenset({"errors", "problems", "failures", "reasons"})
+
+
+def _adds_to_a_message_list(node):
+    """Whether a node appends to one of the lists in ``MESSAGE_LISTS``.
+
+    Args:
+        node (ast.AST): any node
+
+    Returns:
+        bool: true for ``errors.append(...)`` and the like
+    """
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "append"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in MESSAGE_LISTS
+    )
+
+
 def _joins_inside_raises(source):
     """Find collections joined straight into the message of a raise.
 
@@ -1367,7 +1417,7 @@ def _joins_inside_raises(source):
     """
     found = []
     for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Raise):
+        if not (isinstance(node, ast.Raise) or _adds_to_a_message_list(node)):
             continue
         for piece in ast.walk(node):
             if not isinstance(piece, ast.JoinedStr):
@@ -1562,6 +1612,15 @@ class TestTheCollectionGuardActuallyDetects:
         # which joins strings the bridge wrote); the rest were left, and widening the
         # guard to logging needs that measurement doing first.
         assert _joins_inside_raises("def f(xs):\n    logging.warning(f'{\", \".join(xs)}')\n") == []
+
+    def test_a_join_in_a_message_gathered_for_a_raise_is_found(self):
+        # Messages gathered in a list and raised joined together: the raise joins our prose,
+        # so the bare join is in the append, where the guard once could not see it.
+        source = "def f(xs):\n    errors = []\n    errors.append(f'bad: {\", \".join(xs)}')\n"
+        assert len(_joins_inside_raises(source)) == 1
+
+    def test_a_join_appended_to_any_other_list_is_left_alone(self):
+        assert _joins_inside_raises("def f(w, xs):\n    where.append(f'{\" OR \".join(xs)}')\n") == []
 
     def test_the_sanctioned_renderer_is_not_flagged(self):
         assert _joins_inside_raises("def f(xs):\n    raise ValueError(f'bad: {render_values(xs)}')\n") == []
@@ -1836,10 +1895,10 @@ def test_every_source_declares_a_default_max_age():
     )
 
 
-def test_the_example_settings_quote_the_real_per_source_defaults():
+def test_the_example_collectors_quote_the_real_per_source_defaults():
     """A default written into the shipped example must be the one the code uses.
 
-    example_settings.yaml documents `minimum_interval` and `max_age` per source and names
+    example_collectors.yaml documents `minimum_interval` and `max_age` per source and names
     each default in the comment above it. Those numbers live on the handler classes, so a
     hand-written copy in a YAML comment is exactly the kind of thing that is right the day
     it is written and wrong six months later - and wrong in the file an operator trusts.
@@ -1848,7 +1907,7 @@ def test_the_example_settings_quote_the_real_per_source_defaults():
     """
     from johomu.general import known_sources, source_class
 
-    text = (REPO_ROOT / "example_settings.yaml").read_text(encoding="utf-8")
+    text = (REPO_ROOT / "example_collectors.yaml").read_text(encoding="utf-8")
     wrong, missing = [], []
     for source in sorted(known_sources()):
         handler = source_class(source)
@@ -1863,8 +1922,8 @@ def test_the_example_settings_quote_the_real_per_source_defaults():
                 missing.append(f"{source}.{key}")
             elif {int(found.group(1)), int(found.group(2))} != {expected}:
                 wrong.append(f"{source}.{key}: example says {found.group(1)}/{found.group(2)}, code says {expected}")
-    assert not missing, "sources documented in example_settings.yaml without these keys: " + ", ".join(missing)
-    assert not wrong, "example_settings.yaml disagrees with the handler classes: " + "; ".join(wrong)
+    assert not missing, "sources documented in example_collectors.yaml without these keys: " + ", ".join(missing)
+    assert not wrong, "example_collectors.yaml disagrees with the handler classes: " + "; ".join(wrong)
 
 
 def _pattern_text(node):

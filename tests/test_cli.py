@@ -6,13 +6,14 @@ import contextlib
 import itertools
 import json
 import logging
+import os
 import signal
 import sys
 import threading
 import time
 import zoneinfo
 from types import MethodType, SimpleNamespace
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, MagicMock, call, patch
 import pytest
 import requests
 from johomu import cli
@@ -24,6 +25,7 @@ from johomu.general import next_collection_time
 from johomu.speedtest import Speedtest
 from johomu.influx import DataHandler, InfluxWriteError
 from johomu.writer import InfluxWriter
+from tests.harness.settings_files import write_settings_text
 
 
 class TestSignalHandler:
@@ -189,12 +191,12 @@ class TestMain:
             patch("johomu.cli.time.sleep", side_effect=SystemExit(0)),
             patch(
                 "johomu.cli.sys.argv",
-                ["johomu", "-s", "zappi", "--settings", "/etc/send-to-influx/settings.yaml"],
+                ["johomu", "-s", "zappi", "--settings", "/etc/johomu/settings.yaml"],
             ),
         ):
             with pytest.raises(SystemExit):
                 cli.main()
-            mock_get_class.assert_called_once_with("zappi", "/etc/send-to-influx/settings.yaml", instance="zappi")
+            mock_get_class.assert_called_once_with("zappi", "/etc/johomu/settings.yaml", instance="zappi")
 
     def test_main_registers_sigterm_handler(self, mock_main_deps):
         """main registers signal_handler for both SIGINT and SIGTERM."""
@@ -335,7 +337,8 @@ class TestMain:
             mock_validate_settings.assert_called_once_with(
                 {"sources": ["hue"]}, source=None, settings_path="settings.yaml", warn=True
             )
-            mock_print.assert_called_once_with("Configuration OK")
+            # The verdict is the only thing on stdout; which files were checked goes to stderr.
+            assert [c for c in mock_print.call_args_list if "file" not in c.kwargs] == [call("Configuration OK")]
 
     def test_main_check_config_rejects_a_broken_stored_control(self, tmp_path, monkeypatch, capsys):
         """--check-config fails when a stored control is structurally wrong.
@@ -434,7 +437,9 @@ class TestMain:
         that's exactly the code path a fully-mocked test can't catch a gap in.
         """
         settings_path = tmp_path / "settings.yaml"
-        settings_path.write_text("""
+        write_settings_text(
+            settings_path,
+            """
 sources:
   - "hue"
 influx:
@@ -446,7 +451,8 @@ hue:
   interval: 300
 octopus:
   db: octopus_db
-""")
+""",
+        )
         with (
             patch("johomu.cli.signal.signal"),
             patch("johomu.cli.print") as mock_print,
@@ -475,7 +481,8 @@ octopus:
                 cli.main()
             mock_exit.assert_called_once_with(1)
             # On stderr, so --check-config's stdout carries only its verdict.
-            mock_print.assert_called_once_with("Configuration error: influx.url is required", file=sys.stderr)
+            mock_print.assert_called_with("Configuration error: influx.url is required", file=sys.stderr)
+            assert not [c for c in mock_print.call_args_list if "file" not in c.kwargs]
 
     def test_main_verbose_flag_forces_debug_loglevel(self, mock_main_deps):
         """main with -v/--verbose overrides the configured loglevel with DEBUG."""
@@ -510,7 +517,7 @@ octopus:
             patch("johomu.cli.johomu.configure_logging") as mock_configure_logging,
         ):
             mock_load_settings.return_value = {
-                "logfile": "/tmp/send-to-influx-test.log",
+                "logfile": "/tmp/johomu-test.log",
                 "log_max_bytes": 123,
                 "log_backup_count": 7,
             }
@@ -1478,7 +1485,7 @@ class TestConfigureLogging:
         before = set(root.handlers)
         try:
             with pytest.raises(ConfigError, match="Cannot open logfile"):
-                configure_logging(logfile="/nonexistent-directory/send-to-influx.log")
+                configure_logging(logfile="/nonexistent-directory/johomu.log")
         finally:
             self._remove_handlers(root, [h for h in root.handlers if h not in before])
 
@@ -1511,10 +1518,10 @@ class TestMaybeStartMcpServer:
         start.assert_not_called()
 
     def test_enabled_settings_start_the_server_thread(self):
-        args = SimpleNamespace(print=False, dump=False, settings="/etc/send-to-influx/settings.yaml")
+        args = SimpleNamespace(print=False, dump=False, settings="/etc/johomu/settings.yaml")
         with patch("johomu.mcpserver.start_mcp_server_thread") as start:
             result = cli.maybe_start_mcp_server(self.ENABLED_SETTINGS, args)
-        start.assert_called_once_with(self.ENABLED_SETTINGS, "/etc/send-to-influx/settings.yaml", supervisor=None)
+        start.assert_called_once_with(self.ENABLED_SETTINGS, "/etc/johomu/settings.yaml", supervisor=None)
         assert result is start.return_value
 
     def test_main_does_not_start_mcp_server_when_nothing_configured(self):
@@ -2087,16 +2094,151 @@ class TestOutputStreams:
         assert f"marker-{level}" in captured.err
         assert f"marker-{level}" not in captured.out
 
+    @pytest.mark.parametrize(
+        ("returncode", "verdict", "code"),
+        [pytest.param(0, "Configuration OK\n", 0, id="passes"), pytest.param(1, "", 1, id="fails")],
+    )
+    def test_a_check_needing_the_service_s_credentials_runs_under_systemd(
+        self, capsys, tmp_path, monkeypatch, returncode, verdict, code
+    ):
+        """Root checking the package's settings with credentials stored: the verdict and the exit
+        status are the run under systemd's, and nothing is checked here without them."""
+        from johomu.process import CommandResult
+
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        result = CommandResult(argv=["systemd-run"], returncode=returncode, stdout=verdict.encode(), stderr=b"why\n")
+        with (
+            patch("johomu.cli.service_credentials", return_value=["influx-password:/c/p.cred"]),
+            patch("johomu.cli.check_under_systemd_argv", return_value=["systemd-run", "x"]) as build,
+            patch("johomu.cli.run_command", return_value=result) as run,
+            patch("johomu.load_settings") as load,
+            patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(tmp_path / "s.yaml")]),
+            pytest.raises(SystemExit) as excinfo,
+        ):
+            cli.main()
+        captured = capsys.readouterr()
+        assert excinfo.value.code == code
+        assert captured.out == verdict
+        assert "checking under systemd as the service runs, so that its 1 stored credential(s)" in captured.err
+        assert "why" in captured.err
+        assert build.call_args.args[2] == ["influx-password:/c/p.cred"]
+        assert run.call_args.args[0] == ["systemd-run", "x"]
+        load.assert_not_called()
+        assert ("exited with status" in captured.err) is (code == 1)
+
+    def test_a_check_that_cannot_reach_systemd_says_so(self, capsys, tmp_path, monkeypatch):
+        from johomu.process import ProcessError
+
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        with (
+            patch("johomu.cli.service_credentials", return_value=["a:/c/a.cred"]),
+            patch("johomu.cli.check_under_systemd_argv", return_value=["systemd-run"]),
+            patch("johomu.cli.run_command", side_effect=ProcessError("took too long")),
+            patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(tmp_path / "s.yaml")]),
+            pytest.raises(SystemExit) as excinfo,
+        ):
+            cli.main()
+        assert excinfo.value.code == 1
+        assert "could not run the check under systemd: took too long" in capsys.readouterr().err
+
+    def test_check_config_reads_the_state_directory_it_is_given_and_says_so(self, capsys, tmp_path, monkeypatch):
+        """Laid out as a packaged install: the settings in one place, the collector settings
+        and the controls in another.  Without --state-dir the check would look beside the
+        settings, find no collector settings, and see none of the controls."""
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        etc, state = tmp_path / "etc", tmp_path / "state"
+        etc.mkdir()
+        state.mkdir()
+        write_settings_text(
+            etc / "settings.yaml",
+            "sources: [hue]\n"
+            "influx: {url: 'http://x', db: home, user: u, password: p}\n"
+            "hue: {host: h, user: t, interval: 5, db: home}\n",
+            state_dir=str(state),
+        )
+        argv = ["johomu", "--check-config", "--settings", str(etc / "settings.yaml"), "--state-dir", str(state)]
+        with patch("johomu.cli.sys.argv", argv), pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        captured = capsys.readouterr()
+        assert excinfo.value.code == 0, captured.err
+        assert captured.out.strip() == "Configuration OK"
+        assert f"Checking the fixed settings in {etc / 'settings.yaml'}" in captured.err
+        assert f"Checking the collector settings in {state / 'collectors.yaml'}" in captured.err
+        assert f"Checking the controls stored in {state}" in captured.err
+        assert "Checked 0 stored controls" in captured.err
+
+    @pytest.mark.parametrize(
+        ("fixed", "collectors", "expected"),
+        [
+            pytest.param(
+                "sources: [speedtest]\n",
+                None,
+                "holds collector settings, which belong in",
+                id="a-collector-setting-in-the-fixed-file",
+            ),
+            pytest.param("", "sources: [speedtest\n", "Error in", id="collector-settings-that-do-not-parse"),
+            pytest.param("", "- speedtest\n", "must hold a mapping of settings", id="collector-settings-not-a-mapping"),
+            pytest.param(
+                "", "influx: {db: home}\n", "holds fixed settings, which belong in", id="a-fixed-setting-moved"
+            ),
+        ],
+    )
+    def test_the_service_says_why_it_refuses_the_collector_settings(
+        self, caplog, tmp_path, monkeypatch, fixed, collectors, expected
+    ):
+        """Started as the service, not as a check: the refusal reaches the journal.  The
+        service exits on it before its own logging is set up, and a unit that will not start
+        with an empty journal is the failure this guards against."""
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        settings = tmp_path / "settings.yaml"
+        settings.write_text("influx: {url: 'http://x', db: home, user: u, password: p}\n" + fixed, encoding="utf-8")
+        settings.chmod(0o600)
+        if collectors is not None:
+            (tmp_path / "collectors.yaml").write_text(collectors, encoding="utf-8")
+        with (
+            caplog.at_level(logging.CRITICAL),
+            patch("johomu.cli.sys.argv", ["johomu", "--settings", str(settings)]),
+            pytest.raises(SystemExit) as excinfo,
+        ):
+            cli.main()
+        assert excinfo.value.code == 1
+        refusals = [r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL]
+        assert any(expected in message for message in refusals), refusals
+
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode 000 file")
+    def test_unreadable_collector_settings_are_a_configuration_error(self, capsys, tmp_path, monkeypatch):
+        """What a user who cannot enter the service's state directory sees from a hand check:
+        the file and what to do, not a traceback."""
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        settings = tmp_path / "settings.yaml"
+        settings.write_text("influx: {url: 'http://x', db: home, user: u, password: p}\n", encoding="utf-8")
+        settings.chmod(0o600)
+        collectors = tmp_path / "collectors.yaml"
+        collectors.write_text("sources: [speedtest]\n", encoding="utf-8")
+        collectors.chmod(0)
+        try:
+            with (
+                patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(settings)]),
+                pytest.raises(SystemExit) as excinfo,
+            ):
+                cli.main()
+        finally:
+            collectors.chmod(0o600)
+        captured = capsys.readouterr()
+        assert excinfo.value.code == 1
+        assert f"could not read the collector settings in {collectors}" in captured.err
+        assert "Traceback" not in captured.err
+
     def test_check_config_verdict_on_stdout_failure_on_stderr(self, capsys, tmp_path):
         """The verdict answers the question asked, so it belongs on stdout; the failure is
         diagnostics. Exit codes unchanged either way."""
         good = tmp_path / "good.yaml"
-        good.write_text(
+        write_settings_text(
+            good,
             "sources: [hue]\n"
             "influx: {url: 'http://x', db: home, user: u, password: p}\n"
-            "hue: {host: h, user: t, interval: 5, db: home}\n"
+            "hue: {host: h, user: t, interval: 5, db: home}\n",
         )
-        good.chmod(0o600)
         with patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(good)]):
             with pytest.raises(SystemExit) as excinfo:
                 cli.main()
@@ -3413,7 +3555,9 @@ class TestCollectingAtATimeOfDay:
     def test_check_config_refuses_a_malformed_time(self, tmp_path, capsys):
         """End to end through the real validation, as an operator meets it."""
         settings_path = tmp_path / "settings.yaml"
-        settings_path.write_text("""
+        write_settings_text(
+            settings_path,
+            """
 sources:
   - "speedtest"
 influx:
@@ -3424,7 +3568,8 @@ speedtest:
   db: speedtest_db
   interval: 82800
   at: 23:59
-""")
+""",
+        )
         with (
             patch("johomu.cli.signal.signal"),
             patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(settings_path)]),

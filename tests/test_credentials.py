@@ -9,7 +9,6 @@ import stat
 import tempfile
 from pathlib import Path
 import pytest
-import yaml
 from johomu.credentials import (
     CREDENTIAL_FIELDS,
     apply_credential_substitution,
@@ -24,8 +23,9 @@ from johomu.credentials import (
     slot_credential_names,
 )
 from johomu.exceptions import InternalError
-from johomu.general import load_settings
+from johomu.general import _restricting_advice, load_settings, readable_beyond_the_service
 from johomu.exceptions import ConfigError
+from tests.harness.settings_files import write_settings
 
 
 class TestApplyCredentialSubstitution:
@@ -123,13 +123,51 @@ class TestApplyCredentialSubstitution:
         assert result["influx"] == []
 
 
+class TestReadableBeyondTheService:
+    """Which group read the permission check accepts as the service's own.
+
+    Tested on a status built for the purpose, because a test cannot make a file root owns.
+    """
+
+    SERVICE_GID = 4321
+
+    @staticmethod
+    def _status(mode, uid, gid):
+        return os.stat_result((stat.S_IFREG | mode, 0, 0, 1, uid, gid, 0, 0, 0, 0))
+
+    @pytest.mark.parametrize(
+        ("mode", "uid", "gid", "readable"),
+        [
+            pytest.param(0o640, 0, SERVICE_GID, False, id="root-owned-read-through-the-service-group"),
+            pytest.param(0o600, 1000, 1000, False, id="owner-only"),
+            pytest.param(0o644, 0, SERVICE_GID, True, id="everyone-can-read"),
+            pytest.param(0o640, 0, 5555, True, id="another-group"),
+            pytest.param(0o640, 1000, SERVICE_GID, True, id="service-group-but-not-root-owned"),
+            pytest.param(0o604, 0, SERVICE_GID, True, id="others-but-not-the-group"),
+        ],
+    )
+    def test_only_a_root_owned_file_read_through_the_service_group_is_the_service_s_own(self, mode, uid, gid, readable):
+        assert readable_beyond_the_service(self._status(mode, uid, gid), self.SERVICE_GID) is readable
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="the advice differs when the service runs as root")
+    def test_the_advice_for_a_root_owned_file_keeps_the_service_able_to_read_it(self):
+        """chmod 600 on a file root owns would lock out a service that is not root."""
+        advice = _restricting_advice(self._status(0o644, 0, 0), "/etc/x/settings.yaml")
+        assert advice.startswith("chown root:")
+        assert advice.endswith("chmod 640 /etc/x/settings.yaml")
+
+    def test_the_advice_for_a_file_the_service_owns_is_owner_only(self):
+        advice = _restricting_advice(self._status(0o644, os.geteuid() or 1000, 0), "/srv/settings.yaml")
+        assert advice == "chmod 600 /srv/settings.yaml"
+
+
 class TestSettingsFilePermissionCheck:
     """Integration tests for _enforce_settings_file_permissions via load_settings()."""
 
     def _write_settings(self, settings, mode):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(settings, f)
             path = f.name
+        write_settings(path, settings)
         os.chmod(path, mode)
         return path
 
@@ -292,8 +330,8 @@ class TestClearUnsubstitutedCredentialSentinels:
         sample_settings["hue"]["host2"] = "bridge2.example.com"
         sample_settings["hue"]["user2"] = sentinel_for("hue-user2")
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         try:
             result = load_settings(settings_file=path)
@@ -309,8 +347,8 @@ class TestClearUnsubstitutedCredentialSentinels:
         sample_settings["influx"]["user"] = sentinel_for("influx-user")
         sample_settings["influx"]["password"] = sentinel_for("influx-password")
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         try:
             with pytest.raises(ConfigError):
@@ -334,8 +372,8 @@ class TestClearUnsubstitutedCredentialSentinels:
         sample_settings["sources"] = ["zappi"]
         sample_settings["zappi"] = {"interval": 300, "bucket": "zappi_bucket", "serial": "12345"}
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
-            yaml.dump(sample_settings, f)
             path = f.name
+        write_settings(path, sample_settings)
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
         try:
             with pytest.raises(ConfigError, match="migrated to systemd-creds but could not be loaded"):

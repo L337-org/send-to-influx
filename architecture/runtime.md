@@ -8,6 +8,18 @@ Read this before changing `johomu/cli.py` or `johomu/general.py`.
 
 ## Entry point (`johomu/cli.py`)
 
+**Settle the locations before anything is read or written** (`johomu/locations.py`).  The state
+directory goes into `STATE_DIRECTORY`, which everything that keeps state reads and control
+processes inherit: `--state-dir`, else the unit's own, else the package's default from
+`johomu-paths.json` in the venv, which applies only with the package's own settings file.  A
+hand run on a packaged install therefore checks and writes the service's files, and
+`--check-config` names each file it checks, so checking the wrong place cannot read as a pass.
+Run as root, the process becomes the state directory's owner first, so no file it writes is left
+owned by root where the service cannot use it.  Root running `--check-config` on the package's
+own settings, with credentials listed in the credentials drop-in and none decrypted, re-runs the
+check in a transient unit (`systemd-run`) given those credentials: systemd decrypts them only for
+a unit, and decrypting them here would put the secrets where the service never puts them.
+
 **Expand source names into work units through `expand_sources()`** (`johomu/general.py`) and
 key everything off the unit, never the source name. A unit is `(source, instance)`, the same
 shape as `DataHandler.worker_key`. Most sources expand to one `(name, None)`; a source in
@@ -25,7 +37,7 @@ list, otherwise nothing. There is no `default_source` fallback.
 process when every requested source expands to nothing (Hue with no usable bridge) or nothing
 was requested at all. Log those two causes distinctly - the journal must tell "nothing
 configured" from "configured but unusable". Both exit 1, the code a fatal `ConfigError` uses,
-and `packaging/send-to-influx.service` marks it `RestartPreventExitStatus` so the packaged
+and `packaging/johomu.service` marks it `RestartPreventExitStatus` so the packaged
 service is not respawned for any of them.
 
 Log the startup INFO line - `Starting johomu vX (workers=...)` - *before* that check, so
@@ -74,7 +86,7 @@ Flags:
   output depends on the operator's bridge count. Exits 2 if any bridge failed.
 - `--print`: parsed data to stdout instead of InfluxDB.
 - `--settings <path>`: a settings file elsewhere than `settings.yaml` in the project root, e.g.
-  `/etc/send-to-influx/settings.yaml`. Threaded through `johomu.get_class()`/`load_settings()`.
+  `/etc/johomu/settings.yaml`. Threaded through `johomu.get_class()`/`load_settings()`.
 - `--version`: prints `__version__` and exits, parsed before settings load so it works with
   no `settings.yaml` present.
 - `--check-config`: validates via `load_settings()`, through `_check_config_and_exit()` (split
@@ -247,7 +259,7 @@ still holds that pipe is not going to close it. Output produced before that poin
 Format every record through `IndentedFormatter`, which indents each line after the first. Do not
 replace it with `logging.Formatter`.
 
-Entries start with a timestamp and rsyslog writes them to `/var/log/send-to-influx.log`, a
+Entries start with a timestamp and rsyslog writes them to `/var/log/johomu.log`, a
 line-oriented file, so an un-indented continuation line can pose as a genuine entry. Records
 carry text from outside - an exception's message, a device name, a document a YAML parser quotes
 back - and `!r` covers only values this project interpolates itself, never a traceback, whose
@@ -273,7 +285,7 @@ Each long-running process also writes its lines to `<state directory>/logs/<proc
 MCP `read_logs` tool can read them back. `<process>` is `main` for the service and
 `control-<name>` for a control, the names the spool uses.
 
-- **Why not the journal or `/var/log/send-to-influx.log`:** the service user can read neither, and
+- **Why not the journal or `/var/log/johomu.log`:** the service user can read neither, and
   reading the journal would need `systemd-journal` membership, which grants every unit's log. A
   file per process in the state directory needs no new access at all.
 - **Only this project's own records**, through `OwnRecordsOnly`: the root logger and anything
@@ -308,8 +320,8 @@ MCP `read_logs` tool can read them back. `<process>` is `main` for the service a
 
 A control is a closed loop holding something at a target by actuating a device: one YAML
 document per control, under the installation's **state directory** rather than `/etc`. They are
-written by the running service and by an MCP client on its behalf, and `/etc/send-to-influx` is
-root-owned while the service runs as `send-to-influx`.
+written by the running service and by an MCP client on its behalf, and `/etc/johomu` is
+root-owned while the service runs as `johomu`.
 
 `resolve_state_dir()` (`johomu/general.py`) is the single answer to where runtime state lives:
 systemd's `$STATE_DIRECTORY` when there is one, otherwise beside the settings file. The MCP

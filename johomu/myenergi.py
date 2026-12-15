@@ -10,7 +10,7 @@ import requests
 from requests.auth import HTTPDigestAuth
 from johomu.influx import DataHandler, escape_key_or_tag_value
 from johomu.exceptions import ConfigError, SourceConnectionError
-from johomu.general import render_external
+from johomu.general import render_external, render_values
 
 # The device types that share the `myenergi` measurement, each its own source and settings
 # block. Used to check label uniqueness across all three, since a label is the `device` tag
@@ -399,7 +399,7 @@ def duplicate_label_errors(settings):
     for label, sources in sorted(owners.items()):
         if len(sources) > 1:
             errors.append(
-                f"MyEnergi label {label!r} is used by more than one source ({', '.join(sorted(sources))}); "
+                f"MyEnergi label {label!r} is used by more than one source ({render_values(sources)}); "
                 f"labels are the shared `device` tag, so they must be unique across zappi, eddi and harvi"
             )
     return errors

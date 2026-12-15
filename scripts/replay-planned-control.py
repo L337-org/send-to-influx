@@ -68,7 +68,7 @@ file with an InfluxDB 2.x token is refused.
 
   replay-planned-control.py fetch --control conservatory_heating \\
       --from 2026-12-04T23:00:00Z --to 2026-12-05T07:00:00Z --document doc.json --output night.json
-  replay-planned-control.py fetch --settings /etc/send-to-influx/settings.yaml --control ...
+  replay-planned-control.py fetch --settings /etc/johomu/settings.yaml --control ...
   replay-planned-control.py estimator doc.json night.json
   replay-planned-control.py plans doc.json night.json --input car_charging=0 --at 02:01
   replay-planned-control.py simulate doc.json --start 2026-12-04T23:30:00Z --offset -0.8 \\

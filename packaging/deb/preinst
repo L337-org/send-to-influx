@@ -1,5 +1,5 @@
 #!/bin/sh
-# preinst for send-to-influx.deb
+# preinst for johomu.deb
 set -e
 
 # Only "upgrade" (and "install" over a still-configured leftover) matter here;
@@ -37,14 +37,14 @@ fi
 # The marker is in /run, so a reboot clears it. One left behind by an upgrade
 # that failed after this point is what the next successful configure should
 # act on: the service was running before that upgrade began.
-UPGRADE_MARKER=/run/send-to-influx.restart-after-upgrade
+UPGRADE_MARKER=/run/johomu.restart-after-upgrade
 if [ -d /run/systemd/system ]; then
-    state=$(systemctl is-active send-to-influx 2>/dev/null || true)
+    state=$(systemctl is-active johomu 2>/dev/null || true)
     case "$state" in
         active|activating|reloading)
             : > "$UPGRADE_MARKER"
-            if ! systemctl stop send-to-influx; then
-                echo "send-to-influx: stopping the service before the upgrade failed (state was '$state'); continuing - it will be restarted once the upgrade completes." >&2
+            if ! systemctl stop johomu; then
+                echo "johomu: stopping the service before the upgrade failed (state was '$state'); continuing - it will be restarted once the upgrade completes." >&2
             fi
             ;;
     esac
@@ -54,7 +54,7 @@ fi
 # one.
 #
 # The venv is entirely package-owned and recreated by every install: no
-# configuration (that is /etc/send-to-influx), no credentials (the credstore), and
+# configuration (that is /etc/johomu), no credentials (the credstore), and
 # nothing user-editable lives in it. Replacing it wholesale rather than letting dpkg
 # merge over it removes a whole class of failure at once:
 #
@@ -79,6 +79,6 @@ fi
 # start - dpkg has no copy of the old one to restore. Recovery is to install the
 # package again, which rebuilds it. Judged better than the alternative, where a
 # half-replaced venv can run silently with a mix of old and new modules.
-rm -rf /opt/send-to-influx/venv
+rm -rf /opt/johomu/venv
 
 exit 0

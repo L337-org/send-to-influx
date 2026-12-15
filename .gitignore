@@ -55,5 +55,6 @@ Thumbs.db
 /settings.json
 /settings.yaml
 /settings.yml
+/collectors.yaml
 /mcp-oauth-state.json
 *.deb

@@ -1,4 +1,4 @@
-"""send-to-influx-set-credential: the credential CLI for the packaged install.
+"""johomu-set-credential: the credential CLI for the packaged install.
 
 Manages secrets in systemd-creds for the packaged .deb/systemd install, and makes small
 direct edits to settings.yaml alongside them.
@@ -14,6 +14,7 @@ __copyright__ = "Copyright (C) 2025 Gavin Lucas"
 __license__ = "MIT"
 
 import argparse
+import errno
 import getpass
 import logging
 import os
@@ -30,6 +31,7 @@ import yaml
 from johomu.exceptions import ConfigError
 from johomu.general import render_external, render_values
 from johomu.process import MAX_CAPTURED_BYTES, ProcessError, run_command
+from johomu.settings_split import COLLECTOR, classify
 from johomu.credentials import (
     CANONICAL_SLOT_SUFFIX_RE,
     CREDENTIAL_FIELDS,
@@ -42,11 +44,16 @@ from johomu.credentials import (
     slot_credential_names,
 )
 
-DEFAULT_SETTINGS_PATH = "/etc/send-to-influx/settings.yaml"
+DEFAULT_SETTINGS_PATH = "/etc/johomu/settings.yaml"
 # The pristine example the package ships; postinst copies it into place on a fresh
 # install and --ensure-section below back-fills individual sections from it on an
 # upgrade (settings.yaml itself is never rewritten wholesale - see build-deb.sh).
-DEFAULT_EXAMPLE_PATH = "/usr/share/send-to-influx/example_settings.yaml"
+DEFAULT_EXAMPLE_PATH = "/usr/share/johomu/example_settings.yaml"
+# The collector settings, in the service's state directory, and the example they are back-filled
+# from, which ships beside the settings example.  See johomu/settings_split.py for which settings
+# live where.
+DEFAULT_COLLECTORS_PATH = "/var/lib/johomu/collectors.yaml"
+COLLECTORS_EXAMPLE_NAME = "example_collectors.yaml"
 # Timeouts for the commands this CLI runs. Sized to the work rather than shared:
 # a version banner is immediate, a TPM-backed encrypt or decrypt is not, and a
 # daemon-reload on a busy machine is the slowest of the three. None of these existed
@@ -55,8 +62,8 @@ VERSION_TIMEOUT_SECONDS = 10
 CREDS_TIMEOUT_SECONDS = 30
 DAEMON_RELOAD_TIMEOUT_SECONDS = 60
 
-CREDSTORE_DIR = "/etc/send-to-influx/credstore.encrypted"
-DROPIN_DIR = "/etc/systemd/system/send-to-influx.service.d"
+CREDSTORE_DIR = "/etc/johomu/credstore.encrypted"
+DROPIN_DIR = "/etc/systemd/system/johomu.service.d"
 DROPIN_PATH = os.path.join(DROPIN_DIR, "50-credentials.conf")
 MIN_SYSTEMD_CREDS_VERSION = 250
 HTTP_TIMEOUT_SECONDS = 5
@@ -243,12 +250,9 @@ def _regenerate_dropin(credstore_dir=None, dropin_path=None, exclude=None) -> No
         dropin_path = DROPIN_PATH
 
     lines = ["[Service]"]
-    for name in sorted(CREDENTIAL_FIELDS):
-        if name == exclude:
-            continue
-        cred_path = _cred_path(name, credstore_dir)
-        if os.path.isfile(cred_path):
-            lines.append(f"LoadCredentialEncrypted={name}:{cred_path}")
+    for name in _credentials_to_load(credstore_dir):
+        if name != exclude:
+            lines.append(f"LoadCredentialEncrypted={name}:{_cred_path(name, credstore_dir)}")
 
     try:
         if len(lines) == 1:
@@ -259,6 +263,32 @@ def _regenerate_dropin(credstore_dir=None, dropin_path=None, exclude=None) -> No
         _atomic_write(dropin_path, "\n".join(lines) + "\n")
     except OSError as exc:
         raise CredentialCliError(f"could not update {dropin_path}: {render_external(exc)}") from exc
+
+
+def _credentials_to_load(credstore_dir):
+    """Return the name of every credential stored in credstore_dir that this tool manages.
+
+    Every one, numbered slots (``hue-user2``, ...) included: listing only the fixed names left a
+    second bridge's credential out of the drop-in, so the service never saw it.
+
+    Args:
+        credstore_dir (str): the systemd credential store directory
+
+    Returns:
+        list: the names, in name order; empty when the store does not exist
+
+    Raises:
+        CredentialCliError: the store exists but cannot be listed.  An empty answer instead
+            would remove the drop-in and every credential with it.
+    """
+    try:
+        entries = sorted(os.listdir(credstore_dir))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise CredentialCliError(f"could not list the credentials in {credstore_dir}: {render_external(exc)}") from exc
+    names = [entry.removesuffix(".cred") for entry in entries if entry.endswith(".cred")]
+    return [name for name in names if is_credential_name(name) and os.path.isfile(_cred_path(name, credstore_dir))]
 
 
 def _reload_systemd():
@@ -400,13 +430,53 @@ def _decrypt_credential(name, credstore_dir=None):
 # --------------------------------------------------------------------------- #
 
 
+def _in_trusted_directory(path):
+    """Return whether only root, or whoever runs this, can change the directory holding path.
+
+    The collector settings live in the service's state directory, which the service user owns.
+    A symlink found there could have been planted by a compromised service to make this tool,
+    running as root, read or replace a file of root's choosing.  So a symlink is followed only
+    where nobody else could have put it.
+
+    Args:
+        path (str): the file whose directory to check
+
+    Returns:
+        bool: True when the directory is owned by root or by the current user and is not group
+        or other writable
+    """
+    try:
+        st = os.stat(os.path.dirname(os.path.abspath(path)))
+    except OSError:
+        return False
+    return st.st_uid in (0, os.geteuid()) and not st.st_mode & (stat_module.S_IWGRP | stat_module.S_IWOTH)
+
+
+def _open_settings(path):  # noqa: DOC502
+    """Open a settings file for reading, refusing a symlink in a directory someone else controls.
+
+    Args:
+        path (str): the file to open
+
+    Returns:
+        file: the open file, as text
+
+    Raises:
+        OSError: it could not be opened, including ELOOP for a refused symlink
+    """
+    if _in_trusted_directory(path):
+        return open(path, encoding="utf8")
+    return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf8")
+
+
 def _atomic_write(path, content):  # noqa: DOC503
     """Write content to path atomically, preserving the original file's owner and mode.
 
     Uses a temp file plus os.replace. A naive rewrite would otherwise land owned by
-    whoever ran this script instead of send-to-influx:send-to-influx 0600/0644.
+    whoever ran this script, with its umask, instead of as the file was.
 
-    If path is a symlink, writes through to its resolved target instead of
+    If path is a symlink in a directory only root or the caller can change (see
+    _in_trusted_directory), writes through to its resolved target instead of
     replacing the symlink itself - some admins manage settings.yaml as a symlink
     into a separately-managed config source (e.g. a checked-out dotfiles repo).
     os.replace() operates on the given path as a directory entry, not through it,
@@ -415,25 +485,39 @@ def _atomic_write(path, content):  # noqa: DOC503
     updated - breaking whatever was managing it that way.
 
     Args:
-        path (str): the file to write, followed through if it is a symlink
+        path (str): the file to write, followed through if it is a symlink in a trusted
+            directory and replaced as a directory entry, never followed, anywhere else
         content (str): the complete new contents
 
     Raises:
-        OSError: the write, the ownership fix-up or the rename failed; the temporary file is removed before the original
-            error propagates
+        OSError: the write or the rename failed, or a symlink appeared at path in a directory that is not trusted;
+            the temporary file is removed before the original error propagates
     """
-    target = os.path.realpath(path) if os.path.islink(path) else path
+    follow = _in_trusted_directory(path)
+    target = os.path.realpath(path) if follow and os.path.islink(path) else path
     directory = os.path.dirname(target) or "."
     fd, tmp_path = tempfile.mkstemp(dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf8") as f:
             f.write(content)
-        try:
-            st = os.stat(target)
-            os.chown(tmp_path, st.st_uid, st.st_gid)
-            os.chmod(tmp_path, stat_module.S_IMODE(st.st_mode))
-        except OSError:
-            pass
+            try:
+                st = os.stat(target) if follow else os.lstat(target)
+            except FileNotFoundError:
+                st = None
+            if st is not None and stat_module.S_ISLNK(st.st_mode):
+                # Only possible where not following: a symlink appeared since the read.  Refused
+                # rather than replaced, because it means something else is writing here.
+                raise OSError(errno.ELOOP, "refusing to replace a symlink", target)
+            if st is not None:
+                try:
+                    # Through the open file, never the path: in a directory the service owns, the
+                    # temporary file's name could be swapped for a symlink before a path-based
+                    # chown, which would then hand a file of the service's choosing to the service
+                    # user.
+                    os.fchown(f.fileno(), st.st_uid, st.st_gid)
+                    os.fchmod(f.fileno(), stat_module.S_IMODE(st.st_mode))
+                except OSError:
+                    pass
         os.replace(tmp_path, target)
     except BaseException:
         os.unlink(tmp_path)
@@ -635,7 +719,7 @@ def _rewrite_settings_field(settings_path, top_key, field, new_value) -> None:
             missing file or a permissions problem
     """
     try:
-        with open(settings_path, encoding="utf8") as f:
+        with _open_settings(settings_path) as f:
             text = f.read()
     except OSError as exc:
         raise CredentialCliError(f"could not read {settings_path}: {render_external(exc)}") from exc
@@ -707,7 +791,7 @@ def _compose_settings_mapping(settings_path):
             AttributeError/TypeError instead
     """
     try:
-        with open(settings_path, encoding="utf8") as f:
+        with _open_settings(settings_path) as f:
             text = f.read()
     except OSError as exc:
         raise CredentialCliError(f"could not read {settings_path}: {render_external(exc)}") from exc
@@ -778,7 +862,7 @@ def _load_sources_sequence(settings_path):
 
 
 def _enable_source(name, settings_path=None):
-    """Idempotently append `name` to settings.yaml's top-level `sources:` sequence.
+    """Idempotently append `name` to collectors.yaml's top-level `sources:` sequence.
 
     Preserves the rest of the file untouched, and is a no-op if already present, so a
     later dpkg-reconfigure re-running this does not duplicate entries.
@@ -788,7 +872,7 @@ def _enable_source(name, settings_path=None):
 
     Args:
         name (str): the source to enable
-        settings_path (str or None): path to the settings file
+        settings_path (str or None): path to the collector settings file; None means the packaged one
 
     Returns:
         bool: True if the file was actually changed, False if `name` was already present (so callers - e.g. the CLI -
@@ -798,7 +882,7 @@ def _enable_source(name, settings_path=None):
         CredentialCliError: see _load_sources_sequence(), plus if settings_path can't be written back
     """
     if settings_path is None:
-        settings_path = DEFAULT_SETTINGS_PATH
+        settings_path = DEFAULT_COLLECTORS_PATH
     text, sources_key, sources_node = _load_sources_sequence(settings_path)
     escaped = _yaml_double_quoted_escape(name)
 
@@ -954,12 +1038,12 @@ def _ensure_influx_storage(name, settings_path=None, credstore_dir=None) -> None
     # a network call, or a decrypt could raise (OSError, yaml.YAMLError, AttributeError
     # on a non-mapping parse result, requests.RequestException, CredentialCliError, ...).
     try:
-        with open(settings_path, encoding="utf8") as f:
+        with _open_settings(settings_path) as f:
             settings = yaml.safe_load(f)
         influx = (settings or {}).get("influx") or {}
         url = influx.get("url", "").rstrip("/")
         if not url:
-            logging.warning("send-to-influx-set-credential: no influx.url configured, skipping storage creation")
+            logging.warning("johomu-set-credential: no influx.url configured, skipping storage creation")
             return
         # Must match johomu/influx.py's own verify=not insecure - otherwise this
         # would fail (falls into the broad except below, logged as an opaque TLS
@@ -1156,7 +1240,7 @@ def _read_settings_or_empty(settings_path):
         dict: the parsed settings, or an empty dict if absent or unparseable
     """
     try:
-        with open(settings_path, encoding="utf8") as handle:
+        with _open_settings(settings_path) as handle:
             settings = yaml.safe_load(handle)
     except (OSError, yaml.YAMLError):
         return {}
@@ -1281,7 +1365,7 @@ def _ensure_section(settings_path, name, example_path):
         CredentialCliError: if either file can't be read/written, or the example doesn't contain the requested section
     """
     try:
-        with open(settings_path, encoding="utf8") as f:
+        with _open_settings(settings_path) as f:
             current = f.read()
     except OSError as exc:
         raise CredentialCliError(f"could not read {settings_path}: {render_external(exc)}") from exc
@@ -1309,14 +1393,44 @@ def _ensure_section(settings_path, name, example_path):
     return True
 
 
-def _cmd_ensure_section(name, settings_path, example_path):
-    if _ensure_section(settings_path, name, example_path):
-        print(f"Added the '{name}:' section to {settings_path} from {example_path}.")
-    else:
-        print(f"'{name}:' already present in {settings_path} - nothing to do.")
+def _cmd_ensure_section(name, settings_path, example_path, collectors_path=None):
+    # A section can have a half in each file; ensure each half its example has.
+    pairs = (
+        (settings_path, example_path),
+        (
+            collectors_path or DEFAULT_COLLECTORS_PATH,
+            os.path.join(os.path.dirname(example_path), COLLECTORS_EXAMPLE_NAME),
+        ),
+    )
+    present = [(path, example) for path, example in pairs if _example_has_section(example, name)]
+    if not present:
+        raise CredentialCliError(f"{example_path}: no '{name}:' section to copy from")
+    for path, example in present:
+        if _ensure_section(path, name, example):
+            print(f"Added the '{name}:' section to {path} from {example}.")
+        else:
+            print(f"'{name}:' already present in {path} - nothing to do.")
 
 
-def _cmd_set_field(dotted_path, value, settings_path):
+def _example_has_section(example_path, name):
+    """Return whether a shipped example has a top-level section.
+
+    Args:
+        example_path (str): the example file
+        name (str): the section
+
+    Returns:
+        bool: True when it has one; False also when the example is missing, which the caller
+        reports once for both files rather than per file
+    """
+    try:
+        with open(example_path, encoding="utf8") as f:
+            return _extract_section(f.read(), name) is not None
+    except OSError:
+        return False
+
+
+def _cmd_set_field(dotted_path, value, settings_path, collectors_path=None):
     top_key, _, field = dotted_path.partition(".")
     if not field:
         raise CredentialCliError(f"'{dotted_path}' must be in the form <section>.<field>, e.g. hue.host")
@@ -1328,8 +1442,10 @@ def _cmd_set_field(dotted_path, value, settings_path):
         raise CredentialCliError(
             f"'{dotted_path}' is a credential field - --set-field only writes plain, "
             f"non-secret values, and would put it back into {settings_path} in plaintext. "
-            f"Use 'send-to-influx-set-credential {credential_name}' instead."
+            f"Use 'johomu-set-credential {credential_name}' instead."
         )
+    if field and classify(top_key, field) == COLLECTOR:
+        settings_path = collectors_path or DEFAULT_COLLECTORS_PATH
     _rewrite_settings_field(settings_path, top_key, field, value)
     print(f"Updated {top_key}.{field} in {settings_path}.")
 
@@ -1348,6 +1464,7 @@ def _cmd_ensure_influx_storage(name, settings_path):
 
 
 def _cmd_enable_source(name, settings_path):
+    # settings_path here is the collector settings: sources is one.
     if _enable_source(name, settings_path=settings_path):
         print(f"Enabled '{name}' in {settings_path}.")
     else:
@@ -1406,11 +1523,16 @@ def _build_parser():
     group.add_argument("--set-field", nargs=2, metavar=("PATH", "VALUE"), help="write a plain, non-secret YAML field")
     group.add_argument("--detect-influx-version", metavar="URL", help="probe URL and print v1/v2/unknown")
     group.add_argument("--ensure-influx-storage", metavar="NAME", help="best-effort create a v1 database/v2 bucket")
-    group.add_argument("--enable-source", metavar="NAME", help="add NAME to settings.yaml's sources: list")
+    group.add_argument("--enable-source", metavar="NAME", help="add NAME to collectors.yaml's sources: list")
     group.add_argument(
         "--ensure-section",
         metavar="NAME",
-        help="append top-level section NAME from the shipped example if settings.yaml lacks it",
+        help="append top-level section NAME from the shipped examples to whichever settings file lacks it",
+    )
+    parser.add_argument(
+        "--collectors",
+        default=DEFAULT_COLLECTORS_PATH,
+        help="collectors.yaml to update (default: %(default)s)",
     )
     parser.add_argument(
         "--example", default=DEFAULT_EXAMPLE_PATH, help="example settings to copy sections from (default: %(default)s)"
@@ -1421,7 +1543,7 @@ def _build_parser():
 
 def _require_root():
     if os.geteuid() != 0:
-        raise CredentialCliError("must be run as root (sudo) - it writes /etc/send-to-influx and systemd unit config")
+        raise CredentialCliError("must be run as root (sudo) - it writes /etc/johomu and systemd unit config")
 
 
 def main(argv=None):
@@ -1444,7 +1566,7 @@ def main(argv=None):
             _cmd_detect_influx_version(args.detect_influx_version)
             return 0
 
-        # Everything else writes to /etc/send-to-influx and/or systemd unit config,
+        # Everything else writes to /etc/johomu and/or systemd unit config,
         # or (--list) reads credstore_dir - which is 0700 root:root, so a non-root
         # caller wouldn't get a PermissionError here, just os.path.isfile() silently
         # returning False for every credential and --list misreporting everything
@@ -1455,16 +1577,16 @@ def main(argv=None):
             _cmd_list(settings_path=args.settings)
             return 0
         if args.set_field is not None:
-            _cmd_set_field(args.set_field[0], args.set_field[1], args.settings)
+            _cmd_set_field(args.set_field[0], args.set_field[1], args.settings, args.collectors)
             return 0
         if args.ensure_influx_storage is not None:
             _cmd_ensure_influx_storage(args.ensure_influx_storage, args.settings)
             return 0
         if args.ensure_section is not None:
-            _cmd_ensure_section(args.ensure_section, args.settings, args.example)
+            _cmd_ensure_section(args.ensure_section, args.settings, args.example, args.collectors)
             return 0
         if args.enable_source is not None:
-            _cmd_enable_source(args.enable_source, args.settings)
+            _cmd_enable_source(args.enable_source, args.collectors)
             return 0
 
         if args.remove:
@@ -1473,7 +1595,7 @@ def main(argv=None):
             _cmd_set(args.name, args.settings)
         return 0
     except CredentialCliError as exc:
-        print(f"send-to-influx-set-credential: {exc}", file=sys.stderr)
+        print(f"johomu-set-credential: {exc}", file=sys.stderr)
         return 1
 
 

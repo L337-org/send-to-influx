@@ -18,6 +18,8 @@ import os
 
 import yaml
 
+from tests.harness.settings_files import write_settings
+
 from johomu.controls import CONTROL_DIR_NAME
 
 #: The conservatory from the design note: two heaters on plugs, held at the greater of a
@@ -165,9 +167,7 @@ class Installation:
 
     def _write_settings(self) -> None:
         """Write the settings document, readable only by its owner."""
-        with open(self.settings_file, "w", encoding="utf-8") as handle:
-            yaml.safe_dump(self._settings, handle, sort_keys=False)
-        os.chmod(self.settings_file, 0o600)
+        write_settings(self.settings_file, self._settings, state_dir=self.state_dir)
 
     @property
     def settings(self):

@@ -23,7 +23,7 @@ being deliberate about are credential storage and TLS verification:
   security boundary, and risked the file being created less securely than `settings.yaml` itself. See
   `architecture/packaging.md`'s "Rejected: environment-variable secrets" for the full reasoning.
 - **`systemd-creds` for the packaged install**: on a systemd host (`systemd >= 250`),
-  `send-to-influx-set-credential <name>` moves a credential out of `settings.yaml` and into
+  `johomu-set-credential <name>` moves a credential out of `settings.yaml` and into
   `systemd-creds` - TPM-bound or host-derived encryption at rest, decrypted only into a restricted,
   in-memory location for the service's lifetime, a real security boundary rather than an
   organizational one. See the README's "Storing secrets in systemd-creds" section and
@@ -45,16 +45,16 @@ being deliberate about are credential storage and TLS verification:
   re-asked, blank and contextless, on every subsequent package upgrade.)
 - **`enforce_permissions` (settings.yaml key)**: if `settings.yaml` is readable by group/other *and*
   actually contains a real credential (not just placeholder or systemd-creds-sentinel text),
-  `johomu` always logs a warning. Setting `enforce_permissions: true` additionally refuses to
-  start until the permissions are fixed. This key defaults to `false` when absent, so any
-  `settings.yaml` from before this feature existed keeps working with just the warning; new installs
-  (packaged or a fresh copy of `example_settings.yaml`) ship it as `true`. The packaged install's
-  fresh-install default file mode is `644`, not `600` - safe specifically because a freshly-packaged
-  `settings.yaml` never contains a real secret (only placeholder text, or once systemd-creds is used, a
-  cosmetic sentinel) unless you hand-edit one in, which is exactly the case this check catches
-  regardless of file mode. An upgrade never resets permissions/ownership you've since changed
-  yourself - they're only set when `postinst` creates the file in the first place (a genuinely
-  fresh install, or a `settings.yaml` that's been deleted since).
+  `johomu` always logs a warning.  Setting `enforce_permissions: true` additionally refuses to
+  start until the permissions are fixed.  This key defaults to `false` when absent, so any
+  `settings.yaml` from before this feature existed keeps working with just the warning; new
+  installs (packaged or a fresh copy of `example_settings.yaml`) ship it as `true`.  A packaged
+  install's `settings.yaml` is `root:johomu 640`: the service reads it through its group and
+  cannot change it, and the check counts that group read as the service's own.  Any other group,
+  or anyone else, being able to read a file with a real credential in it is what the check
+  catches.  An upgrade never resets permissions or ownership you have since changed yourself:
+  they are set only when `postinst` creates the file (a fresh install, or a `settings.yaml` that
+  has been deleted since).
 - **TLS verification defaults differ by source, deliberately**: the `influx` block defaults to
   verifying TLS certificates (`insecure: true` is an explicit opt-out); the `hue` block defaults
   the other way (`insecure: true`, i.e. verification skipped), since Hue bridges are commonly
@@ -64,18 +64,19 @@ being deliberate about are credential storage and TLS verification:
 - **Hue bridge token in logs written before 5.2**: the Hue CLIP v1 API carries its whitelist token in
   the URL path, and `requests` includes the request URL in its exception messages. Versions before 5.2
   logged that message verbatim, so **any log recording a Hue connection failure contains the bridge
-  token** - in the journal, in `/var/log/send-to-influx.log` on a packaged install, in rotated copies,
+  token** - in the journal, in `/var/log/johomu.log` on a packaged install, in rotated copies,
   and anywhere those logs were shipped or attached to a bug report. The same message was also returned
   to connected MCP clients as a tool error. From 5.2 the token is replaced with `<redacted>` before the
   message is logged or raised, with the rest of the error preserved so failures stay diagnosable. If
   you ran an earlier version and your logs may have been read, copied or shared, treat the token as
   exposed: delete that whitelist user on the bridge, generate a new one, and store it with
-  `send-to-influx-set-credential hue-user`. Revoking on the bridge is what actually ends the exposure -
+  `johomu-set-credential hue-user`. Revoking on the bridge is what actually ends the exposure -
   rotating the stored copy alone does not.
 - **Packaged (`.deb`/systemd) deployments** run as a dedicated unprivileged system user with
   `NoNewPrivileges=true` and `ProtectSystem=strict` (mounts the filesystem read-only except for
-  paths explicitly listed). `/etc/send-to-influx` is the only path granted read-write access via
-  `ReadWritePaths=` - see `packaging/send-to-influx.service`.
+  paths explicitly listed). The only path it can write is its own state directory,
+  `/var/lib/johomu` (`StateDirectory=`); `/etc/johomu`, where the fixed settings and the
+  credentials live, stays read-only to it - see `packaging/johomu.service`.
 
 If you find a gap in any of the above (e.g. a credential that ends up somewhere it shouldn't,
 such as logs), please report it via the private flow above rather than a public issue.

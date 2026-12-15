@@ -1,5 +1,5 @@
 #!/bin/sh
-# postrm for send-to-influx.deb
+# postrm for johomu.deb
 set -e
 
 if [ "$1" = "purge" ]; then
@@ -19,43 +19,43 @@ if [ "$1" = "purge" ]; then
         db_purge || true
         db_stop || true
     fi
-    rm -rf /etc/send-to-influx
+    rm -rf /etc/johomu
     # systemd removes a StateDirectory only on `systemctl clean`, never on package
     # removal, so purge has to take it - it holds OAuth client registrations and hashed
     # refresh tokens, which must not outlive the package.
-    rm -rf /var/lib/send-to-influx
-    rm -rf /etc/systemd/system/send-to-influx.service.d
+    rm -rf /var/lib/johomu
+    rm -rf /etc/systemd/system/johomu.service.d
     # The dedicated logfile and its rotated/compressed backups are
     # created at runtime by rsyslog, not shipped by the package - dpkg only
-    # knows about (and removes) /etc/rsyslog.d/49-send-to-influx.conf and
-    # /etc/logrotate.d/send-to-influx themselves, via the conffile purge
+    # knows about (and removes) /etc/rsyslog.d/49-johomu.conf and
+    # /etc/logrotate.d/johomu themselves, via the conffile purge
     # mechanism, so the log data itself needs explicit cleanup here. Both
     # separator patterns are matched (not just log.*): an admin who edits the
     # shipped (conffile) logrotate config to add dateext would rotate to
-    # send-to-influx.log-YYYYMMDD.gz instead of the default log.N[.gz], and
+    # johomu.log-YYYYMMDD.gz instead of the default log.N[.gz], and
     # only matching the default pattern would leave those behind on purge.
-    rm -f /var/log/send-to-influx.log /var/log/send-to-influx.log.* /var/log/send-to-influx.log-*
-    if getent passwd send-to-influx >/dev/null 2>&1; then
-        deluser --system send-to-influx || true
+    rm -f /var/log/johomu.log /var/log/johomu.log.* /var/log/johomu.log-*
+    if getent passwd johomu >/dev/null 2>&1; then
+        deluser --system johomu || true
     fi
     # deluser removes only the user; the group that adduser --group created
     # needs its own removal (whether deluser also drops an empty group varies
     # by adduser version - hence the guard and the || true).
-    if getent group send-to-influx >/dev/null 2>&1; then
-        delgroup --system send-to-influx || true
+    if getent group johomu >/dev/null 2>&1; then
+        delgroup --system johomu || true
     fi
 fi
 
 # postinst creates the venv symlinks itself - the python3.X -> python3 ones and the
 # abi3 <name>.so.<arch> -> <name>.so ones (see
 # build-deb.sh), so dpkg doesn't know about them and won't remove them - which
-# would leave /opt/send-to-influx behind as a directory of dangling symlinks after
+# would leave /opt/johomu behind as a directory of dangling symlinks after
 # the package's own files are gone. Runs on remove as well as purge: the venv is
 # package-owned either way, and nothing user-created lives under it.
 case "$1" in
     remove|purge)
-        rm -rf /opt/send-to-influx/venv/lib
-        rmdir /opt/send-to-influx/venv /opt/send-to-influx 2>/dev/null || true
+        rm -rf /opt/johomu/venv/lib
+        rmdir /opt/johomu/venv /opt/johomu 2>/dev/null || true
         ;;
 esac
 

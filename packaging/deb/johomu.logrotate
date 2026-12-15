@@ -1,4 +1,4 @@
-/var/log/send-to-influx.log {
+/var/log/johomu.log {
     daily
     rotate 7
     missingok

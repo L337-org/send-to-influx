@@ -1,4 +1,11 @@
-# Settings for johomu
+# Fixed settings for johomu: credentials, database connections, every host, URL or broker a
+# credential is sent to, the MCP server's own settings, and every opt-in that lets the service
+# change something.  The service only reads this file.
+#
+# Everything else - which sources run, how often, which values are fetched and where each is
+# written - is a collector setting, in collectors.yaml (see example_collectors.yaml).  A setting
+# in the wrong file stops the service with a message naming the right one.  The rule for which
+# file a setting belongs in is in the README's "Settings files" section.
 
 # Refuse to start if settings.yaml is readable by group/other AND actually contains a
 # real credential (not just placeholder/systemd-creds-sentinel text). New installs
@@ -6,33 +13,13 @@
 # (warning-only) until you opt in - see SECURITY.md.
 enforce_permissions: true
 
-# The sources to collect. Nothing is enabled by default: johomu logs that
-# plainly and exits rather than silently collecting nothing useful. Uncomment the ones
-# you want - each also needs its own settings section below filled in with real values
-# rather than the placeholders this file ships with. A source left out of this list is
-# off for control loops too, even with its section filled in: a control that names it
-# is refused until it is listed here.
-sources:
-  # - "hue"
-  # - "speedtest"
-  # - "openmeteo"
-  # - "carbonintensity"
-  # - "zappi"
-  # - "harvi"
-  # - "eddi"
-  # - "octopus"
-  # - "nuki"
-
-# Optional stagger delay (seconds) between source starts
-# This avoids collectors with equal intervals running at exactly the same time
-stagger_seconds: 10
-
-# Optional log file path; if omitted, logs go to stdout only.
+# Optional log file path; if omitted, logs go to stderr only.
 # The file is rotated automatically once it reaches log_max_bytes.
-# If running under the packaged systemd service, only /etc/send-to-influx/ is writable by
-# default (e.g. "/etc/send-to-influx/send-to-influx.log") - see the README's "Running as a
-# systemd service" section before pointing this at /var/log or anywhere else.
-# logfile: "/var/log/send-to-influx.log"
+# The packaged service needs none of this: it already logs to /var/log/johomu.log through
+# rsyslog.  If you set it there anyway, only /var/lib/johomu/ is writable by the service (e.g.
+# "/var/lib/johomu/johomu.log"), and never /var/log/johomu.log itself - see the README's
+# "Running the script" section.
+# logfile: "/var/log/johomu.log"
 # log_max_bytes: 10485760
 # log_backup_count: 3
 
@@ -51,7 +38,7 @@ influx:
   # both blank (as shipped) for v1 - an empty token is falsy, so it's correctly
   # ignored rather than mistaken for real v2 config. token/org are shipped here as
   # real, empty keys rather than commented out specifically so the packaged
-  # install's debconf flow (send-to-influx-set-credential --set-field/the dedicated
+  # install's debconf flow (johomu-set-credential --set-field/the dedicated
   # credential subcommand) can write into them directly - a commented-out line
   # isn't a YAML key at all, so those tools have nothing to rewrite.
   token: ""
@@ -105,15 +92,15 @@ mcp:
   # Resource-owner login for the OAuth authorise page. Leave both blank to keep the
   # MCP server disabled. (Real, empty keys - like influx.token/org above - so the
   # packaged install's debconf flow has YAML keys to write into. password can be
-  # stored via 'send-to-influx-set-credential mcp-password' on the packaged install.)
+  # stored via 'johomu-set-credential mcp-password' on the packaged install.)
   user: ""
   password: ""
   # Where OAuth client registrations/refresh tokens persist across restarts.
-  # Defaults to /var/lib/send-to-influx/mcp-oauth-state.json on the packaged systemd
+  # Defaults to /var/lib/johomu/mcp-oauth-state.json on the packaged systemd
   # install (the unit's StateDirectory=, owned by the service user), and to
   # mcp-oauth-state.json next to this settings file when run by hand, where whoever
   # started the process can write there. Set this only to override both.
-  # state_file: "/var/lib/send-to-influx/mcp-oauth-state.json"
+  # state_file: "/var/lib/johomu/mcp-oauth-state.json"
 
 # Unattended control loops: one process per stored control, each holding something at a
 # target by switching devices. Off unless switched on here, because a control actuates
@@ -124,7 +111,7 @@ mcp:
 # governing both would force anyone wanting the first to accept the second.
 #
 # The controls themselves are not configured here: each is its own YAML document under the
-# state directory (/var/lib/send-to-influx/controls on the packaged install), created and
+# state directory (/var/lib/johomu/controls on the packaged install), created and
 # edited by the running service or by an MCP client on its behalf. See the README's
 # "Control loops" section.
 controls:
@@ -138,15 +125,9 @@ controls:
   # actuates devices unattended for as long as it exists. Has no effect unless the MCP
   # server is enabled (see the mcp block above) and "enabled" above is true.
   mcp_write: false
-  # The database the controls record their PID history to, one point per cycle, for tuning:
-  # the "control" measurement, tagged with each control's name, and each device's share of the
-  # cycle to "control_device". Leave it out and nothing is recorded. See CONTROLS.md, "Recording the PID history", for what each field means.
-  # db: "control_db"
 
 # Hue bridge settings
 hue:
-  # The database to use
-  db: "hue_db"
   # Opt in to letting the MCP server control Hue lights/plugs (on/off, brightness,
   # colour temperature and colour) via the hue_set_light tool. Off by default - the
   # MCP server is read-only unless you set this true. Has no effect unless the MCP
@@ -159,6 +140,8 @@ hue:
   # Hue bridge username.  See https://developers.meethue.com/develop/get-started-2/
   #   for instructions on how to generate this
   user: "your_hue_user"
+  #
+  # See the README's "Multiple Hue bridges" section for adding, removing and replacing one.
   #
   # MORE THAN ONE BRIDGE? Add host2/user2, host3/user3, and so on - one pair per bridge,
   # each with that bridge's own username (a username belongs to one bridge and is not
@@ -173,120 +156,16 @@ hue:
   #
   # host2: "upstairs.example.com"
   # user2: "your_hue_user"
-  #
-  # See the README's "Multiple Hue bridges" section for adding, removing and replacing
-  # one. Everything below this point applies to every bridge - there is no per-bridge
-  # timeout, TLS setting or units setting.
-  # Timeout for requests to the Hue bridge
-  timeout: 5
-  # Interval in seconds between data collection
-  interval: 300
-  # Uncomment the line below to change how often a control may read this source live (default: 10 seconds)
-  # minimum_interval: 10
-  # Uncomment the line below to change how long a reading stays usable by a control (default: 900 seconds)
-  # max_age: 900
-  # Temperature unit (C/F/K)
-  temperature_units: "C"
   # Skip TLS certificate verification. Defaults to true since Hue bridges are commonly
   # reached over a self-signed local certificate. Set to false if yours has a valid cert.
   insecure: true
-  # Optional name mappings for custom naming
-  # If not specified, the name in the Hue settings is used
-  # Any spaces will be replaced with underscores
-  sensors:
-    "Hue ambient light sensor 1": "Room1_Light_Sensor"
-    "Hue ambient light sensor 2": "Room2_Light_Sensor"
-    "Hue temperature sensor 1": "Room1_Temperature_Sensor"
-    "Hue temperature sensor 2": "Room2_Temperature_Sensor"
 
 # Speedtest settings
 speedtest:
-  # The database to use
-  db: "speedtest_db"
   # Opt in to letting the MCP server trigger a speed test on demand (the
   # speedtest_run tool). Runs on this host only. Off by default. Has no effect
   # unless the MCP server is enabled (see the mcp block above).
   mcp_read_write: false
-  # Interval in seconds between data collection
-  interval: 21600
-  # Uncomment to collect at a local time of day once the interval has passed: "HH:MM", "*:MM"
-  # for minutes past every hour, or "*" (the default) for as soon as it has. Quote it: YAML reads
-  # an unquoted 23:59 as a number. Make the interval a few hours short of the period you want,
-  # such as 72000 for once a day: exactly 86400 arms the next collection just after its slot,
-  # so it would collect every other day, and the day the clocks go forward is only 23 hours.
-  # Any source that polls accepts it; one that streams over MQTT does not.
-  # at: "03:17"
-  # Uncomment the line below to change how often a control may read this source live (default: 3600 seconds)
-  # minimum_interval: 3600
-  # Uncomment the line below to change how long a reading stays usable by a control (default: 86400 seconds)
-  # max_age: 86400
-  # Timeout for the speedtest scan
-  timeout: 5
-  # The fields to collect from the Speedtest results
-  
-  fields:
-    - "download"
-    - "upload"
-    - "ping"
-
-# Open-Meteo weather settings (no API key required)
-openmeteo:
-  # The database to use
-  db: "weather_db"
-  # Interval in seconds between data collection (15 minutes minimum recommended)
-  interval: 900
-  # Uncomment the line below to change how often a control may read this source live (default: 600 seconds)
-  # minimum_interval: 600
-  # Uncomment the line below to change how long a reading stays usable by a control (default: 3600 seconds)
-  # max_age: 3600
-  # Latitude and longitude for the weather location
-  latitude: 51.5
-  longitude: -2.6
-  # Timeout for requests to the Open-Meteo API
-  timeout: 10
-  # Fields to collect from the current weather response
-  # See https://open-meteo.com/en/docs for a full list of available variables
-  fields:
-    - "temperature_2m"
-    # The temperature the air would have to fall to for water to condense out of it. A
-    # conservatory held just above it does not stream with condensation, which is the
-    # motivating case for the control loops - see the README's "Control loops" section.
-    # Collected by default because it costs nothing extra: the API returns every requested
-    # variable in one response.
-    - "dew_point_2m"
-    - "relative_humidity_2m"
-    - "precipitation"
-    - "cloud_cover"
-    - "wind_speed_10m"
-    - "direct_radiation"
-  # Uncomment the line below to also record the hourly forecast of the fields above this many
-  # hours ahead (1-382), in the weather_forecast measurement. See UNITS.md, "Forecasts".
-  # forecast_hours: [3, 6, 12, 24]
-
-# National Grid Carbon Intensity settings (no API key required)
-carbonintensity:
-  # The database to use
-  db: "grid_db"
-  # Interval in seconds between data collection (half-hourly data, 1800 minimum)
-  interval: 1800
-  # Uncomment the line below to change how often a control may read this source live (default: 900 seconds)
-  # minimum_interval: 900
-  # Uncomment the line below to change how long a reading stays usable by a control (default: 3600 seconds)
-  # max_age: 3600
-  # Timeout for requests to the Carbon Intensity API
-  timeout: 10
-  # Set to true to also collect the national generation fuel mix percentages
-  # (gas, nuclear, wind, solar, coal, hydro, biomass, imports, other)
-  include_generation: true
-  # Intensity fields to collect (default: both)
-  fields:
-    - "intensity_actual"
-    # The forecast for the half-hour intensity_actual describes, read after the fact. Remove it
-    # if you record forecasts with forecast_hours below, which look ahead.
-    - "intensity_forecast"
-  # Uncomment the line below to also record the forward forecast this many hours ahead (1-47),
-  # in the carbonintensity_forecast measurement. See UNITS.md, "Forecasts".
-  # forecast_hours: [3, 6, 12, 24]
 
 # General Myenergi settings
 myenergi:
@@ -300,168 +179,13 @@ myenergi:
   dayhour_url: "https://s18.myenergi.net/cgi-jdayhour-Z"
   # The API key for the Myenergi API
   apikey: "your_api_key"
-  # Timeout for requests to the Myenergi API
-  timeout: 5
   # Optional. The serial sent as the API's digest username for every device. Normally
   # unnecessary: each device authenticates with its own serial, and the credential is
   # account-scoped rather than per device. Set this only if a device turns out not to
   # authenticate as itself - for instance if your account needs the hub's serial.
   #auth_serial: "your_hub_serial"
 
-# Zappi settings
-zappi:
-  # The database to use
-  db: "zappi_db"
-  # Interval in seconds between data collection
-  interval: 300
-  # Uncomment the line below to change how often a control may read this source live (default: 60 seconds)
-  # minimum_interval: 60
-  # Uncomment the line below to change how long a reading stays usable by a control (default: 300 seconds)
-  # max_age: 300
-  # The serial number of the Zappi device. This form - one serial at the top of the
-  # block - collects a single device and tags it device=zappi in InfluxDB, exactly as
-  # it always has. Add an optional `label:` here to tag it with a name of your own
-  # instead, remembering that changing a label starts a new series.
-  serial: "your_zappi_serial"
-  # For more than one Zappi, list the extra ones here. Each entry needs its own
-  # `label`, which becomes the InfluxDB `device` tag and the name the MCP tools use, so
-  # it must be unique across the zappi, eddi and harvi blocks - they share one
-  # measurement. An entry may carry its own `fields` list; without one it uses the
-  # block-level `fields` below.
-  #devices:
-  #  - serial: "your_second_zappi_serial"
-  #    label: "Driveway"
-  #  - serial: "your_third_zappi_serial"
-  #    label: "Garage"
-  #    fields: ["frq", "vol"]
-  # The fields to collect from the Zappi device
-  fields:
-    - "frq"
-    - "vol"
-    - "gen"
-    - "grd"
-    - "che"
-    - "sta"
-    - "pst"
-    - "wifiLink"
-    - "ethernetLink"
-    - "newAppAvailable"
-    - "newBootloaderAvailable"
-
-# Harvi settings (CT clamp energy monitor)
-harvi:
-  # The database to use
-  db: "myenergi_db"
-  # Interval in seconds between data collection
-  interval: 300
-  # Uncomment the line below to change how often a control may read this source live (default: 60 seconds)
-  # minimum_interval: 60
-  # Uncomment the line below to change how long a reading stays usable by a control (default: 300 seconds)
-  # max_age: 300
-  # The serial number of the Harvi device. Also sent as the MyEnergi API's digest
-  # username, which the API accepts for any device on the account. Add an optional
-  # `label:` to choose the InfluxDB `device` tag, or a `devices:` list for more than
-  # one - see the zappi block above.
-  serial: "your_harvi_serial"
-  # The fields to collect from the Harvi device
-  fields:
-    - "ectp1"
-    - "ectp2"
-    - "ectp3"
-    - "ectt1"
-    - "ectt2"
-    - "ectt3"
-
-# Eddi settings (hot water diverter)
-eddi:
-  # The database to use
-  db: "myenergi_db"
-  # Interval in seconds between data collection
-  interval: 300
-  # Uncomment the line below to change how often a control may read this source live (default: 60 seconds)
-  # minimum_interval: 60
-  # Uncomment the line below to change how long a reading stays usable by a control (default: 300 seconds)
-  # max_age: 300
-  # The serial number of the Eddi device. Also sent as the MyEnergi API's digest
-  # username, which the API accepts for any device on the account. Add an optional
-  # `label:` to choose the InfluxDB `device` tag, or a `devices:` list for more than
-  # one - see the zappi block above.
-  serial: "your_eddi_serial"
-  # The fields to collect from the Eddi device
-  fields:
-    - "frq"
-    - "vol"
-    - "div"
-    - "sta"
-    - "hno"
-    - "che"
-    - "tp1"
-    - "tp2"
-
 # Octopus Energy settings
 octopus:
-  # The database to use
-  db: "octopus_db"
-  # Interval in seconds between data collection (half-hourly data, 1800 minimum)
-  interval: 1800
-  # Uncomment the line below to change how often a control may read this source live (default: 1800 seconds)
-  # minimum_interval: 1800
-  # Uncomment the line below to change how long a reading stays usable by a control (default: 172800 seconds)
-  # max_age: 172800
   # Your Octopus Energy API key (from https://octopus.energy/dashboard/developer/)
   api_key: "your_octopus_api_key"
-  # Your electricity meter MPAN (13-digit number, found on your bill)
-  mpan: "your_mpan"
-  # Your electricity meter serial number (found on your bill or smart meter)
-  meter_serial: "your_meter_serial"
-  # Your gas meter MPRN (gas meter point reference number, found on your bill)
-  gas_mprn: "your_gas_mprn"
-  # Your gas meter serial number (found on your bill or smart meter)
-  gas_meter_serial: "your_gas_meter_serial"
-  # Timeout for requests to the Octopus Energy API
-  timeout: 10
-  # The tariff your MPAN is on is looked up from your account with the API key above, logged
-  # when the collector starts, and its current unit rate collected. Set product_code and
-  # tariff_code only if that lookup cannot work, for example where the account holds no single
-  # active import tariff for the MPAN: they are used only until the account has answered once,
-  # and a warning says so if they name a different tariff from the account's. Set both or
-  # neither. The products on sale are listed, with no key needed, at
-  #   https://api.oegb-kraken.energy/v1/products/
-  # and a product's tariff codes, one per region _A to _P, at
-  #   https://api.oegb-kraken.energy/v1/products/<product_code>/
-  # A tariff code is E-1R-<product_code>-<region letter>. A product no longer on sale is not in
-  # the first list, so check your account if you are on an older one.
-  # product_code: "AGILE-24-10-01"
-  # tariff_code: "E-1R-AGILE-24-10-01-C"
-  # Optional: also record every unit rate published ahead for that tariff, one point per
-  # half-hour, in the octopus_rates measurement, for a control to plan against. A tariff that
-  # publishes none gets a warning, and nothing is written.
-  # rates_ahead: true
-  # Optional: also record the smart-charging dispatches Octopus plans and completes for your
-  # account's devices (a car on Intelligent Octopus Go, a battery), read with the API key above:
-  # the latest plan in octopus_planned_dispatches, every revision of it in
-  # octopus_planned_dispatch_revisions, and the completed ones in octopus_completed_dispatches.
-  # Octopus revises a plan about every half-hour, so lower interval to between 300 and 900
-  # seconds when this is on; a completed dispatch leaves Octopus's API about 12 hours after it
-  # ends, so a longer gap loses it.
-  # charging_slots: true
-
-# Nuki smart lock settings (lock + door sensor state, via the shared MQTT broker above)
-nuki:
-  # The database to use
-  db: "nuki_db"
-  # How many seconds to wait for retained MQTT messages after subscribing - this is a
-  # collection window, not an HTTP request timeout. Nuki devices publish every state
-  # topic with the retain flag set, so the broker delivers the full last-known state
-  # of every provisioned lock immediately on subscribing; a few seconds is plenty.
-  timeout: 3
-  # Interval in seconds between data collection
-  interval: 300
-  # Uncomment the line below to change how often a control may read this source live (default: 0 seconds)
-  # minimum_interval: 0
-  # Uncomment the line below to change how long a reading stays usable by a control (default: 900 seconds)
-  # max_age: 900
-  # No per-lock configuration is needed: every lock provisioned to the broker
-  # publishes under its own topic namespace and is reported automatically, with
-  # fields prefixed by the lock's own name from the Nuki app - give each lock a
-  # distinct name there to keep the fields apart.

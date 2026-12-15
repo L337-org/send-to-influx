@@ -1,14 +1,14 @@
 [Unit]
-Description=send-to-influx - collect smart home/energy metrics and write to InfluxDB
+Description=johomu - collect smart home/energy metrics and write to InfluxDB
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=send-to-influx
-Group=send-to-influx
-WorkingDirectory=/opt/send-to-influx
-ExecStart=/opt/send-to-influx/venv/bin/send-to-influx --settings /etc/send-to-influx/settings.yaml
+User=johomu
+Group=johomu
+WorkingDirectory=/opt/johomu
+ExecStart=/opt/johomu/venv/bin/johomu --settings /etc/johomu/settings.yaml
 Restart=on-failure
 RestartSec=5
 # Exit code 1 covers every condition that needs manual intervention and never
@@ -26,8 +26,8 @@ RestartPreventExitStatus=1
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-# No ReadWritePaths for /etc/send-to-influx, deliberately. The daemon writes nothing there:
-# settings.yaml is written by postinst and by send-to-influx-set-credential, both run by an
+# No ReadWritePaths for /etc/johomu, deliberately. The daemon writes nothing there:
+# settings.yaml is written by postinst and by johomu-set-credential, both run by an
 # admin outside this unit; the settings permission check only reports what to fix rather than
 # chmod-ing anything; and the OAuth state file lives in StateDirectory below. ProtectSystem
 # =strict therefore leaves the whole of /etc read-only to this service, which is what should
@@ -36,20 +36,20 @@ ProtectHome=true
 
 # The MCP server's OAuth state (client registrations and hashed refresh tokens) lives
 # here, not in /etc: it is runtime state rather than configuration, and /etc is
-# root-owned. systemd creates /var/lib/send-to-influx owned by the service user and adds
+# root-owned. systemd creates /var/lib/johomu owned by the service user and adds
 # it to ReadWritePaths implicitly, which is what makes the state actually persist -
 # previously the write failed with PermissionError on every save, so a connected MCP
 # client had to re-authorize after every restart. 0700 because the file holds tokens.
-StateDirectory=send-to-influx
+StateDirectory=johomu
 StateDirectoryMode=0700
 
 # Pinned rather than left to systemd's default, which derives it from the executable name.
 # A control runs as its own child process of this service, and the shipped rsyslog rule
-# matches the identifier exactly (:programname, isequal, "send-to-influx") - so a child that
+# matches the identifier exactly (:programname, isequal, "johomu") - so a child that
 # arrived under any other name would have its logs escape the rule entirely and land back in
 # the shared daemon.log this package exists to keep them out of. Children inherit this
 # service's journal stream, so one identifier here covers the collector and every control.
-SyslogIdentifier=send-to-influx
+SyslogIdentifier=johomu
 
 # Sandbox hardening. Especially relevant since the MCP server made this the
 # project's first inbound-network-facing service (it binds a loopback TCP port).

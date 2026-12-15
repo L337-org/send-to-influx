@@ -26,8 +26,19 @@ from johomu.general import (
     listed_sources,
     next_collection_time,
     render_values,
+    resolve_state_dir,
+    settings_path_for,
     streams,
 )
+from johomu.settings_split import collectors_path
+from johomu.locations import (
+    CHECK_UNDER_SYSTEMD_TIMEOUT,
+    apply_locations,
+    check_under_systemd_argv,
+    run_as_state_owner,
+    service_credentials,
+)
+from johomu.process import ProcessError, run_command
 from johomu.influx import InfluxWriteError, escape_key_or_tag_value, worker_label
 from johomu.exceptions import ConfigError, NotPublishedError, SourceConnectionError
 from johomu.control_record import log_record_destination
@@ -767,6 +778,22 @@ def register_thread_dump_handler() -> None:
         logging.warning("Could not register SIGUSR1 thread-dump handler: %r", exc)
 
 
+def _collectors_file(args):
+    """Return the collector settings file this run reads, for messages that point at it.
+
+    Named in full because where it lives depends on how the process was started: the state
+    directory under systemd, beside the settings file otherwise.  An operator checking a
+    packaged install by hand is the one who needs to see which file was read.
+
+    Args:
+        args (argparse.Namespace): parsed CLI arguments
+
+    Returns:
+        str: the path
+    """
+    return collectors_path(resolve_state_dir(args.settings))
+
+
 def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
     """Stop with a clear message when there is nothing to collect.
 
@@ -777,7 +804,7 @@ def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
     supervisor over an empty list would look healthy while collecting nothing, which is the
     worst of the available outcomes - and neither cause resolves itself by waiting, so this
     exits (code 1, the same as a fatal ``ConfigError`` - see the exit-codes table in
-    AGENTS.md/README.md) rather than retrying. ``packaging/send-to-influx.service`` marks
+    AGENTS.md/README.md) rather than retrying. ``packaging/johomu.service`` marks
     that code ``RestartPreventExitStatus``, so the packaged service is not respawned for
     either cause.
 
@@ -801,7 +828,8 @@ def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
     if not requested:
         logging.critical(
             "No sources are configured - nothing to collect. Enable at least one source in "
-            "the 'sources:' list (see example_settings.yaml)."
+            "the 'sources:' list in %s (see example_collectors.yaml).",
+            _collectors_file(args),
         )
     else:
         logging.critical("Nothing to collect: no worker could be started for %s.", ", ".join(requested))
@@ -880,6 +908,8 @@ def _check_config_and_exit(settings, args):
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         sys.exit(1)
+    stored = list_controls(args.settings)
+    print(f"Checked {len(stored)} stored control{'' if len(stored) == 1 else 's'}", file=sys.stderr)
     for note in control_notes:
         # A warning rather than an error: the control runs, and for a slow plant against a
         # slow input this may be exactly what its operator meant. Said here because
@@ -892,11 +922,11 @@ def _check_config_and_exit(settings, args):
     if not _requested_sources(settings, args):
         print(
             "Configuration error: no sources are configured - nothing would be collected. "
-            "Enable at least one source in the 'sources:' list.",
+            f"Enable at least one source in the 'sources:' list in {_collectors_file(args)}.",
             file=sys.stderr,
         )
         sys.exit(1)
-    if not controls_enabled(settings) and list_controls(args.settings):
+    if not controls_enabled(settings) and stored:
         # Said here too, because this is where somebody checks when a control is not running
         # and "Configuration OK" is exactly the answer that sends them looking elsewhere.
         print(
@@ -1085,6 +1115,72 @@ def _run_control_and_exit(args):
     sys.exit(0)
 
 
+def _check_config_under_systemd_and_exit(args, credentials) -> None:
+    """Run ``--check-config`` as systemd runs the service, then exit with its verdict.
+
+    The service's stored credentials are decrypted by systemd for the service alone, so a check
+    by hand would find them missing and fail a configuration that works.  Run in a transient
+    unit given the same credentials, the check sees what the service sees.
+
+    Args:
+        args (argparse.Namespace): parsed CLI arguments, with ``settings`` settled
+        credentials (list): the service's ``name:path`` credentials, from
+            :func:`johomu.locations.service_credentials`
+    """
+    print(
+        f"johomu: checking under systemd as the service runs, so that its {len(credentials)} stored "
+        "credential(s) are decrypted for the check",
+        file=sys.stderr,
+    )
+    try:
+        argv = check_under_systemd_argv(settings_path_for(args.settings), resolve_state_dir(args.settings), credentials)
+        result = run_command(argv, timeout=CHECK_UNDER_SYSTEMD_TIMEOUT)
+    except (ConfigError, ProcessError) as exc:
+        print(f"Configuration error: could not run the check under systemd: {exc}", file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.write(result.stdout_text)
+    sys.stderr.write(result.stderr_text)
+    if not result.ok:
+        # systemd-run's own failures (no running systemd, say) come back on its stderr, above;
+        # this says what was being attempted, which its message does not.
+        print(f"johomu: the check under systemd exited with status {result.returncode}", file=sys.stderr)
+    sys.exit(0 if result.ok else 1)
+
+
+def _settle_locations_or_exit(args) -> None:
+    """Settle where the settings and the state are, and become their owner when run as root.
+
+    Before anything is read, so the settings come from the packaged default where none was
+    given, and before anything is written, so no file is left owned by root.  For
+    ``--check-config``, says which files it is about to check.
+
+    Args:
+        args (argparse.Namespace): parsed CLI arguments; ``settings`` is replaced by the path
+            to use
+    """
+    try:
+        args.settings = apply_locations(args.settings, args.state_dir)
+        credentials = service_credentials(args.settings) if args.check_config else []
+        if credentials:
+            _check_config_under_systemd_and_exit(args, credentials)
+        switched_to = run_as_state_owner(resolve_state_dir(args.settings))
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if switched_to:
+        print(
+            f"johomu: running as {switched_to!r} rather than root, since that user owns "
+            f"{resolve_state_dir(args.settings)}: anything written there stays usable by the service",
+            file=sys.stderr,
+        )
+    if args.check_config:
+        # Said first, so that whatever follows, an error included, is read against the files it
+        # is about: checking the wrong place must never look like a clean pass.
+        print(f"Checking the fixed settings in {settings_path_for(args.settings)}", file=sys.stderr)
+        print(f"Checking the collector settings in {_collectors_file(args)}", file=sys.stderr)
+        print(f"Checking the controls stored in {control_dir(args.settings)}", file=sys.stderr)
+
+
 def main() -> None:
     """Run the collector until it is asked to stop.
 
@@ -1112,13 +1208,30 @@ def main() -> None:
         dest="settings",
         type=str,
         default=None,
-        help="path to the settings file (default: settings.yaml in the project root)",
+        help=(
+            "path to the fixed settings file (default: /etc/johomu/settings.yaml on a packaged "
+            "install, otherwise settings.yaml in the project root)"
+        ),
+    )
+    arg_parse.add_argument(
+        "--state-dir",
+        dest="state_dir",
+        type=str,
+        default=None,
+        help=(
+            "directory holding collectors.yaml, the controls and everything the service writes "
+            "(default: the unit's StateDirectory under systemd, /var/lib/johomu with a packaged "
+            "install's own settings file, otherwise the directory the settings file is in)"
+        ),
     )
     arg_parse.add_argument(
         "--check-config",
         required=False,
         action="store_true",
-        help="validate settings.yaml and exit (0 if valid, 1 if invalid)",
+        help=(
+            "validate the fixed settings, the collector settings and the stored controls, "
+            "say which files were checked, and exit (0 if valid, 1 if invalid)"
+        ),
     )
     arg_parse.add_argument(
         "-v",
@@ -1174,6 +1287,8 @@ def main() -> None:
         ),
     )
     args = arg_parse.parse_args()
+
+    _settle_locations_or_exit(args)
 
     # load settings once for defaults and configured source list
     try:
@@ -1467,7 +1582,7 @@ def check_for_stalled_sources(units, stopped_units, last_activity, stalled_units
                 logging.critical(
                     "'%s' has not completed a cycle (success or failure) in over %d "
                     "seconds - its worker thread is likely stuck rather than merely slow. Send "
-                    "SIGUSR1 to this process (e.g. 'systemctl kill -s SIGUSR1 send-to-influx') to "
+                    "SIGUSR1 to this process (e.g. 'systemctl kill -s SIGUSR1 johomu') to "
                     "dump every thread's stack trace to the log, and raise this as an issue.",
                     worker_label(*unit),
                     threshold,

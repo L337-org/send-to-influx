@@ -517,9 +517,7 @@ class TestTheSchemaSaysWhetherWritingIsAvailable:
     def test_it_names_the_settings_file_it_is_running_from(self):
         """The file in effect, not a guess at where one usually lives: an operator editing
         the wrong settings.yaml sees no change and has nothing to blame."""
-        assert self._writing(False, "/etc/send-to-influx/settings.yaml")["in_file"] == (
-            "/etc/send-to-influx/settings.yaml"
-        )
+        assert self._writing(False, "/etc/johomu/settings.yaml")["in_file"] == ("/etc/johomu/settings.yaml")
 
     def test_it_says_where_a_document_would_go_if_saved_by_hand(self):
         """Off is a working state: compose it and hand it over. That is only actionable
@@ -776,7 +774,7 @@ class TestWhetherANewControlWillActuallyStart:
             dict: the `writing` section
         """
         settings = {"sources": ["hue"], "controls": {"enabled": True, "mcp_write": mcp_write}}
-        return _control_schema_result(settings, "/etc/send-to-influx/settings.yaml", supervisor)["writing"]
+        return _control_schema_result(settings, "/etc/johomu/settings.yaml", supervisor)["writing"]
 
     @pytest.mark.parametrize("supervisor", [None, "running"], ids=["no-supervisor", "supervising"])
     def test_hand_saving_advice_always_says_a_restart_is_needed(self, supervisor):

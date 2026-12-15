@@ -11,7 +11,7 @@ supplies the storage/provider logic, the resource-owner login page (gated on
 
 OAuth client registrations and refresh tokens persist across service restarts in
 a JSON state file (``mcp.state_file``; otherwise systemd's ``$STATE_DIRECTORY``,
-which is ``/var/lib/send-to-influx`` on the packaged install, and beside the
+which is ``/var/lib/johomu`` on the packaged install, and beside the
 settings file when the process is run by hand) - the packaged install restarts
 the service on every upgrade, and losing them breaks the Claude connector until
 a human re-authenticates, which is precisely what happened while the file was
@@ -325,8 +325,8 @@ def resolve_state_path(settings, settings_file=None):
     The previous wording claimed the settings directory was "the one location the packaged
     service's sandbox guarantees writable", which was the mistaken assumption behind a real
     bug: ``ReadWritePaths=`` lifts systemd's own restriction but ordinary POSIX permissions
-    still apply, and ``/etc/send-to-influx`` is root-owned while the service runs as
-    ``send-to-influx``. Nothing there was ever writable by it, so the state never persisted.
+    still apply, and ``/etc/johomu`` is root-owned while the service runs as
+    ``johomu``. Nothing there was ever writable by it, so the state never persisted.
 
     Args:
         settings (dict): parsed settings dictionary
@@ -342,7 +342,7 @@ def resolve_state_path(settings, settings_file=None):
     # Under systemd, the unit's StateDirectory=. This is where the file belongs: OAuth client
     # registrations and refresh tokens are runtime state, not configuration, and /etc is not
     # writable by the service user - which is exactly how this broke. The packaged service ran
-    # as send-to-influx while postinst left /etc/send-to-influx root-owned 755, so creating the
+    # as johomu while postinst left /etc/johomu root-owned 755, so creating the
     # file (and the .tmp the atomic write needs alongside it) failed with PermissionError on
     # every save. The error was logged, persistence silently degraded to nothing, and a
     # connected MCP client had to re-authorize after every restart - noticed only at upgrades,

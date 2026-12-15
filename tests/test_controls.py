@@ -92,7 +92,7 @@ class TestWhereControlsLive:
         # there. Anchored on the settings file rather than the working directory so the
         # answer does not depend on where the process happened to be started.
         monkeypatch.delenv("STATE_DIRECTORY", raising=False)
-        assert control_dir("/etc/send-to-influx/settings.yaml").startswith("/etc/send-to-influx")
+        assert control_dir("/etc/johomu/settings.yaml").startswith("/etc/johomu")
 
     def test_a_colon_separated_state_directory_takes_the_first(self, monkeypatch, tmp_path):
         # systemd joins several StateDirectory= entries with the path separator. Taking
@@ -1254,7 +1254,7 @@ class TestASourceThisInstallationHasDisabled:
         errors = validate_control("conservatory", a_valid_control(), self._disabling(state_directory, "hue"))
         assert (
             "devices['heater_far']: source 'hue' is disabled: it is not in the 'sources:' list in the "
-            "settings file. Add it there to use it in a control"
+            "collector settings (collectors.yaml). Add it there to use it in a control"
         ) in errors
 
     def test_an_input_source_that_is_disabled_is_refused(self, state_directory):

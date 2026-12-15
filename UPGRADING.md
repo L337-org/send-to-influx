@@ -14,22 +14,123 @@ APT repository serves the new release as usual, and Debian orders `8.0.0` after 
 anything of your own that names a release by its tag, such as a download URL or a script that
 picks the newest tag by its shape.
 
-### The command is `johomu`; a source checkout must re-sync and use it
+### The package, the service and its files are renamed to johomu
+
+The `.deb` package is now `johomu`, and so are the service, its user, and its directories.  An
+ordinary `sudo apt upgrade` moves an existing install across with nothing to do: it upgrades
+`send-to-influx` to an empty package that brings in `johomu`, and johomu's first install copies
+everything the old one had and asks no questions.
+
+`sudo apt-get upgrade` does not do this: it never installs a package that is not installed
+already, so it reports `send-to-influx` as "kept back" and leaves the old release running.  Use
+`sudo apt upgrade`, `sudo apt-get dist-upgrade`, or `sudo apt install johomu`.  unattended-upgrades
+does the hand-over itself, if it is allowed the repository's origin.  Afterwards apt may report
+`send-to-influx` as no longer required and offer to autoremove it: that removes only the empty
+package, and the old files stay until you purge it.  The hand-over prints where everything now lives:
+
+| What | Was | Is now |
+|---|---|---|
+| Fixed settings | `/etc/send-to-influx/settings.yaml` | `/etc/johomu/settings.yaml` |
+| Collector settings | (in `settings.yaml`) | `/var/lib/johomu/collectors.yaml` |
+| Credentials | `/etc/send-to-influx/credstore.encrypted` | `/etc/johomu/credstore.encrypted` |
+| State: spool, controls, MCP sign-ins | `/var/lib/send-to-influx` | `/var/lib/johomu` |
+| Service | `send-to-influx` | `johomu` |
+| Log | `/var/log/send-to-influx.log` | `/var/log/johomu.log` |
+| Credential command | `send-to-influx-set-credential` | `johomu-set-credential` |
+| Reconfigure | `dpkg-reconfigure send-to-influx` | `dpkg-reconfigure johomu` |
+| Service user and group | `send-to-influx` | `johomu` |
+
+The service runs as a new `johomu` user and group; the old ones are left for 7.2 to use if you go
+back, and removed when you purge `send-to-influx`.  Anything you granted the old user or group,
+such as a person's membership of the group or a permission on a file outside these paths, has to
+be granted to `johomu` again.  `/etc/johomu/settings.yaml` is owned by root and readable by the
+`johomu` group (mode 640), so the service can read its fixed settings but not change them.
+
+The old service is stopped and disabled.  The new one is enabled if the old one was, and started if
+it was running, so nothing buffered is lost and a connected MCP client does not sign in again.  The
+encrypted credentials are copied as they are, without being decrypted.  The answers given when the
+old package was installed are copied too, so `dpkg-reconfigure johomu` offers them as
+`dpkg-reconfigure send-to-influx` did; secrets were never kept, and are still left blank.
+
+If you have more than one Hue bridge and stored the second bridge's key (`hue-user2`, and so on)
+with the credential command, 7.2 never passed it to the service, so that bridge was not
+collected.  johomu passes every stored key, so the bridge is collected from the first start.
+
+The settings file is split in two as it is copied: see the next section.  The copies are written
+from the settings as read, so **they do not keep the old file's comments**; the original keeps
+them.  A path in the old settings that pointed into an old directory, such as `mcp.state_file`
+or `logfile`, is changed to the matching new one, and each change is listed.
+
+Check anything of your own that names the old service, user, paths or log, such as monitoring, a
+sudoers rule, a backup, or a reverse proxy reading the log.
+
+#### Going back to send-to-influx
+
+Everything is copied, never moved: the old configuration, credentials and state stay exactly where
+they were.  To go back to 7.2:
+
+    sudo systemctl disable --now johomu
+    sudo apt install send-to-influx=7.2
+    sudo systemctl enable --now send-to-influx
+
+The hand-over disabled the old service, and reinstalling 7.2 does not start a stopped service, so
+the last step is needed.  7.2 finds its own files as it left them.  Anything changed under johomu
+since the upgrade is not carried back, and that includes MCP sign-ins: a client's refresh token
+changes each time it is used, so a client used under johomu has to sign in again under 7.2.
+
+Once you are happy with johomu, `sudo apt purge send-to-influx` removes everything left under the
+old name: `/etc/send-to-influx`, `/var/lib/send-to-influx`, the old log, the old service user and
+its debconf answers.  johomu keeps its copies.  After that, going back is a fresh 7.2 install.
+
+The empty `send-to-influx` package depends on johomu, so while it is installed, removing or
+purging johomu removes or purges it as well, and apt lists both before it starts: purging johomu
+then also deletes the old configuration and state.
+
+#### A source checkout must re-sync and use the new command
 
 The Python package and its commands are renamed to `johomu` and `johomu-set-credential`.  The
-packaged `.deb` needs nothing: `send-to-influx` and `send-to-influx-set-credential` are still
-installed, and the service still runs them.
+venv also keeps `send-to-influx` and `send-to-influx-set-credential`, which run the same code.
 
 A source checkout does need a step.  `sendtoinflux.py` no longer exists, and a virtual
 environment not re-synced since the update still holds a `send-to-influx` command that imports
 it, so whatever starts the checkout fails at once.  After updating, run `uv sync`, then start it
 as `.venv/bin/johomu` (or `.venv/bin/python -m johomu`) with the same options as before.
 
+### The settings are in two files
+
+The settings are now in two files: the fixed settings in `settings.yaml`, and the collector
+settings in `collectors.yaml`, which on a packaged install is `/var/lib/johomu/collectors.yaml`
+and in a source checkout sits beside `settings.yaml`.  The collector settings are which sources
+run (`sources:`), how often and into which database each collects, which fields and devices it
+reads, and the device and meter identifiers.  Everything else, including the credentials, the
+devices' addresses and anything that allows a change rather than only a read, stays in
+`settings.yaml`.  The README's [Settings files](README.md#settings-files) section has the rule.
+
+A packaged install that came across from send-to-influx is split for you.  In a source checkout,
+startup and `--check-config` refuse the single file, listing each setting that is in the wrong
+file, until you split it with the same step the package uses.  From the checkout, after `uv sync`:
+
+    mv settings.yaml settings.7.2.yaml
+    .venv/bin/python -m johomu.migrate_settings settings.7.2.yaml settings.yaml collectors.yaml
+    .venv/bin/johomu --check-config
+
+Both new files get the old file's permissions.  Like the package's copies, they do not keep the
+old file's comments, which stay in `settings.7.2.yaml`.  A path that pointed into an old
+directory, such as `/var/lib/send-to-influx/...`, is changed to the matching `johomu` one, and
+each change is listed.  If your checkout's settings are somewhere else, give their paths instead;
+`collectors.yaml` must be beside the new `settings.yaml`, or in the directory you give with
+`--state-dir`.
+
+`johomu` is now on the `PATH` of a packaged install, and run by hand it uses the service's own
+files: `sudo johomu --check-config` checks the fixed settings, the collector settings and the
+stored controls, and says which files it checked.  With stored credentials it runs the check
+through `systemd-run`, so that systemd decrypts them for it as it does for the service.
+
 ### The startup log line names `johomu`
 
 The line logged when the service starts reads `Starting johomu v8.0.0 (workers=...)` where it
 read `Starting send-to-influx v7.2 (workers=...)`.  If your own monitoring matches that line, match the
-new text.  The service, its journal identifier and its log file keep their names.
+new text, and the new service name and journal identifier, `johomu`.
 
 ### The MCP server gives its name as `johomu`
 
@@ -345,11 +446,11 @@ shape shows no history. The migration below joins them back together.
 - **Take a backup.** The rewrite phase adds data and removes nothing, so it is safe on its own,
   but the delete phase is irreversible. If your InfluxDB is not backed up, back it up first.
 - **Find the script.** On a packaged install it is at
-  `/usr/share/send-to-influx/migrate-nuki-device-tag.py`. In a source checkout it is at
+  `/usr/share/johomu/migrate-nuki-device-tag.py`. In a source checkout it is at
   `scripts/migrate-nuki-device-tag.py`.
 - **Run it with the interpreter that has `requests`.** The script needs `requests`, and the
   package deliberately bundles its dependencies in its own virtualenv rather than depending on
-  system Python packages - so run it with `/opt/send-to-influx/venv/bin/python3`, as the
+  system Python packages - so run it with `/opt/johomu/venv/bin/python3`, as the
   examples below do. A bare `python3` works only if that machine happens to have
   `python3-requests` installed. In a source checkout, use that checkout's `.venv/bin/python`.
 - **Know your InfluxDB details.** You need the URL, the database (v1) or bucket (v2) holding
@@ -369,13 +470,13 @@ The credential is supplied either interactively or on stdin. For InfluxDB v1 it 
 
 ```bash
 # interactive, masked prompt
-/opt/send-to-influx/venv/bin/python3 \
-    /usr/share/send-to-influx/migrate-nuki-device-tag.py rewrite \
+/opt/johomu/venv/bin/python3 \
+    /usr/share/johomu/migrate-nuki-device-tag.py rewrite \
     --url http://influx.example.com:8086 --database home --dry-run
 
 # or piped, if you keep it in a password manager
-pass influx/token | /opt/send-to-influx/venv/bin/python3 \
-    /usr/share/send-to-influx/migrate-nuki-device-tag.py rewrite \
+pass influx/token | /opt/johomu/venv/bin/python3 \
+    /usr/share/johomu/migrate-nuki-device-tag.py rewrite \
     --url http://influx.example.com:8086 --database home --dry-run
 ```
 
@@ -387,8 +488,8 @@ if it needs no credential at all.
 Always dry-run first. It reads and reports, and writes nothing:
 
 ```bash
-/opt/send-to-influx/venv/bin/python3 \
-    /usr/share/send-to-influx/migrate-nuki-device-tag.py rewrite \
+/opt/johomu/venv/bin/python3 \
+    /usr/share/johomu/migrate-nuki-device-tag.py rewrite \
     --url http://influx.example.com:8086 --database home --dry-run
 ```
 
@@ -413,8 +514,8 @@ would then remove. Report the key name rather than working around it.
 Then run it for real, naming a manifest file to write:
 
 ```bash
-/opt/send-to-influx/venv/bin/python3 \
-    /usr/share/send-to-influx/migrate-nuki-device-tag.py rewrite \
+/opt/johomu/venv/bin/python3 \
+    /usr/share/johomu/migrate-nuki-device-tag.py rewrite \
     --url http://influx.example.com:8086 --database home \
     --manifest ~/nuki-migration-manifest.json
 ```
@@ -471,8 +572,8 @@ curl -X POST 'https://influx.example.com/api/v2/delete?org=YOUR_ORG&bucket=YOUR_
 Only once you are satisfied. This is irreversible.
 
 ```bash
-/opt/send-to-influx/venv/bin/python3 \
-    /usr/share/send-to-influx/migrate-nuki-device-tag.py delete \
+/opt/johomu/venv/bin/python3 \
+    /usr/share/johomu/migrate-nuki-device-tag.py delete \
     --url http://influx.example.com:8086 --database home \
     --manifest ~/nuki-migration-manifest.json
 ```
