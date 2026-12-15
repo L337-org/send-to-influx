@@ -1553,7 +1553,8 @@ def main() -> None:
         help=(
             "the source of the data to send to InfluxDB (hue, zappi, etc.). "
             "If this parameter is omitted, all sources in the settings file 'sources' list are started. "
-            "If no sources are configured, the process logs that plainly and exits."
+            "If no sources are configured, the process logs that plainly and exits, unless the MCP "
+            "server is enabled, which keeps it running so they can be added."
         ),
     )
     arg_parse.add_argument(

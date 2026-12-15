@@ -507,8 +507,9 @@ write `settings.yaml`, so credentials, device addresses, the database, the MCP s
 settings and every opt-in, `collectors.mcp_write` included, cannot be changed or read this way.
 
 A change is checked whole, by the same checks as startup, before anything is written.  One that
-would be refused at startup, or that removes a source a stored control reads, is refused with the reason and changes nothing.  Every accepted change is logged
-at INFO, one line per setting with its old and new value.
+would be refused at startup, or that removes a source a stored control reads, is refused with
+the reason and changes nothing.  Every accepted change is logged at INFO, one line per setting
+with its old and new value.
 
 A change that adds or removes MCP tools or resources restarts the MCP server, which ends every
 client's session: the tool says so, and a client sees the new tools once it reconnects, without
@@ -1133,7 +1134,7 @@ Usage
 > &emsp; -d, --dump            dump the data to the console one time and exit. This requires a source to be specified  
 > &emsp; -p, --print           print the raw data rather than sending it to InfluxDB  
 > &emsp; -s, --source SOURCE   the source of the data to send to InfluxDB (hue, zappi, etc.). If this parameter is omitted, all sources in the settings file
-> &emsp;                       'sources' list are started. If no sources are configured, the process logs that plainly and exits, unless the MCP server is enabled, through which they can be added.  
+> &emsp;                       'sources' list are started. If no sources are configured, the process logs that plainly and exits, unless the MCP server is enabled, which keeps it running so they can be added.  
 > &emsp; --control CONTROL     run one stored control as this process, rather than collecting. One process per control; the supervisor starts these, and an
 > &emsp;                       operator rarely does  
 > &emsp; --heartbeat-fd HEARTBEAT_FD  an inherited pipe to beat down once per cycle, so a supervisor can tell a slow control from a dead one. Set by the supervisor
