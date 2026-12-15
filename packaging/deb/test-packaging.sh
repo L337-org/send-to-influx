@@ -1141,6 +1141,29 @@ grep -qF "Checking the collector settings in $OWN_DIR/collectors.yaml" <<<"$own_
 rm -rf "${OWN_DIR:?}"
 pass "johomu by hand: on PATH, checks the service's own files, says which, and leaves nothing owned by root"
 
+# The same check with nothing decrypted for it, as an administrator would run it: the stored
+# credentials are systemd's to decrypt, so the check runs under systemd as the service does.
+# Where systemd is not running it cannot, and must fail saying so rather than pass or blame
+# the configuration.
+if [ "$CREDS_WORK" = 1 ] && compgen -G "$CREDSTORE/*.cred" >/dev/null; then
+    echo "=== scenario: johomu --check-config by hand with stored credentials ==="
+    plain_status=0
+    plain_out=$(cd / && env -u CREDENTIALS_DIRECTORY johomu --check-config 2>&1) || plain_status=$?
+    grep -qF "checking under systemd as the service runs" <<<"$plain_out" \
+        || { echo "$plain_out"; fail "a hand check with stored credentials did not run under systemd"; }
+    if [ "$HAVE_SYSTEMD" = 1 ]; then
+        [ "$plain_status" -eq 0 ] || { echo "$plain_out"; fail "the hand check under systemd failed on the installed configuration"; }
+        grep -qxF "Configuration OK" <<<"$plain_out" || { echo "$plain_out"; fail "the hand check under systemd gave no verdict"; }
+        pass "johomu --check-config by hand: stored credentials decrypted by systemd for the check"
+    else
+        [ "$plain_status" -ne 0 ] || { echo "$plain_out"; fail "a hand check that could not reach systemd reported success"; }
+        grep -qF "the check under systemd exited with status" <<<"$plain_out" \
+            || grep -qF "could not run the check under systemd" <<<"$plain_out" \
+            || { echo "$plain_out"; fail "a hand check that could not reach systemd did not say so"; }
+        pass "johomu --check-config by hand without systemd: fails saying it could not run under systemd"
+    fi
+fi
+
 # --- Scenario: plain upgrade is silent and touches nothing -------------------
 echo "=== scenario: plain upgrade (interactive frontend, hand-edited config) ==="
 sed -i 's/ci-test-bridge.example.com/hand-edited.example.com/' "$SETTINGS"

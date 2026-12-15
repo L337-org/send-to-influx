@@ -123,7 +123,8 @@ each change is listed.  If your checkout's settings are somewhere else, give the
 
 `johomu` is now on the `PATH` of a packaged install, and run by hand it uses the service's own
 files: `sudo johomu --check-config` checks the fixed settings, the collector settings and the
-stored controls, and says which files it checked.
+stored controls, and says which files it checked.  With stored credentials it runs the check
+through `systemd-run`, so that systemd decrypts them for it as it does for the service.
 
 ### The startup log line names `johomu`
 

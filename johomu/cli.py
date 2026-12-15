@@ -31,7 +31,14 @@ from johomu.general import (
     streams,
 )
 from johomu.settings_split import collectors_path
-from johomu.locations import apply_locations, run_as_state_owner
+from johomu.locations import (
+    CHECK_UNDER_SYSTEMD_TIMEOUT,
+    apply_locations,
+    check_under_systemd_argv,
+    run_as_state_owner,
+    service_credentials,
+)
+from johomu.process import ProcessError, run_command
 from johomu.influx import InfluxWriteError, escape_key_or_tag_value, worker_label
 from johomu.exceptions import ConfigError, NotPublishedError, SourceConnectionError
 from johomu.control_record import log_record_destination
@@ -1108,6 +1115,38 @@ def _run_control_and_exit(args):
     sys.exit(0)
 
 
+def _check_config_under_systemd_and_exit(args, credentials) -> None:
+    """Run ``--check-config`` as systemd runs the service, then exit with its verdict.
+
+    The service's stored credentials are decrypted by systemd for the service alone, so a check
+    by hand would find them missing and fail a configuration that works.  Run in a transient
+    unit given the same credentials, the check sees what the service sees.
+
+    Args:
+        args (argparse.Namespace): parsed CLI arguments, with ``settings`` settled
+        credentials (list): the service's ``name:path`` credentials, from
+            :func:`johomu.locations.service_credentials`
+    """
+    print(
+        f"johomu: checking under systemd as the service runs, so that its {len(credentials)} stored "
+        "credential(s) are decrypted for the check",
+        file=sys.stderr,
+    )
+    try:
+        argv = check_under_systemd_argv(settings_path_for(args.settings), resolve_state_dir(args.settings), credentials)
+        result = run_command(argv, timeout=CHECK_UNDER_SYSTEMD_TIMEOUT)
+    except (ConfigError, ProcessError) as exc:
+        print(f"Configuration error: could not run the check under systemd: {exc}", file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.write(result.stdout_text)
+    sys.stderr.write(result.stderr_text)
+    if not result.ok:
+        # systemd-run's own failures (no running systemd, say) come back on its stderr, above;
+        # this says what was being attempted, which its message does not.
+        print(f"johomu: the check under systemd exited with status {result.returncode}", file=sys.stderr)
+    sys.exit(0 if result.ok else 1)
+
+
 def _settle_locations_or_exit(args) -> None:
     """Settle where the settings and the state are, and become their owner when run as root.
 
@@ -1121,6 +1160,9 @@ def _settle_locations_or_exit(args) -> None:
     """
     try:
         args.settings = apply_locations(args.settings, args.state_dir)
+        credentials = service_credentials(args.settings) if args.check_config else []
+        if credentials:
+            _check_config_under_systemd_and_exit(args, credentials)
         switched_to = run_as_state_owner(resolve_state_dir(args.settings))
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)

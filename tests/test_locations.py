@@ -2,13 +2,23 @@
 
 import json
 import os
+import pwd
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from johomu.exceptions import ConfigError
-from johomu.locations import PACKAGED_PATHS_FILE, apply_locations, packaged_paths, run_as_state_owner
+from johomu.locations import (
+    PACKAGED_PATHS_FILE,
+    SERVICE_CREDENTIALS_DROPIN,
+    apply_locations,
+    check_under_systemd_argv,
+    packaged_paths,
+    run_as_state_owner,
+    service_credentials,
+)
 
 PACKAGED = {"settings": "/etc/johomu/settings.yaml", "state_dir": "/var/lib/johomu"}
 
@@ -134,3 +144,86 @@ class TestRunAsStateOwner:
             pytest.raises(ConfigError, match="could not switch to 'johomu'"),
         ):
             run_as_state_owner(str(tmp_path))
+
+
+class TestServiceCredentials:
+    """When a hand check needs the service's credentials, and which they are."""
+
+    DROPIN = (
+        "[Service]\n"
+        "LoadCredentialEncrypted=influx-password:/etc/johomu/credstore.encrypted/influx-password.cred\n"
+        "LoadCredentialEncrypted=hue-user2:/etc/johomu/credstore.encrypted/hue-user2.cred\n"
+    )
+
+    def _dropin(self, tmp_path, text=DROPIN):
+        path = tmp_path / "50-credentials.conf"
+        path.write_text(text, encoding="utf8")
+        return str(path)
+
+    def _lookup(self, tmp_path, monkeypatch, *, euid=0, settings="/etc/johomu/settings.yaml", dropin=None):
+        monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+        with patch("johomu.locations.os.geteuid", return_value=euid):
+            return service_credentials(settings, dropin_path=dropin or self._dropin(tmp_path), prefix=_venv(tmp_path))
+
+    def test_root_checking_the_package_s_settings_gets_the_service_s_credentials(self, tmp_path, monkeypatch):
+        assert self._lookup(tmp_path, monkeypatch) == [
+            "influx-password:/etc/johomu/credstore.encrypted/influx-password.cred",
+            "hue-user2:/etc/johomu/credstore.encrypted/hue-user2.cred",
+        ]
+
+    def test_not_root_cannot_have_them_decrypted_so_checks_as_it_is(self, tmp_path, monkeypatch):
+        assert self._lookup(tmp_path, monkeypatch, euid=1000) == []
+
+    def test_a_settings_file_elsewhere_is_not_the_service_s(self, tmp_path, monkeypatch):
+        assert self._lookup(tmp_path, monkeypatch, settings=str(tmp_path / "settings.yaml")) == []
+
+    def test_inside_the_service_or_the_systemd_run_they_are_already_there(self, tmp_path, monkeypatch):
+        # Also what stops the check run under systemd coming back here.
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+        with patch("johomu.locations.os.geteuid", return_value=0):
+            assert service_credentials("/etc/johomu/settings.yaml", self._dropin(tmp_path), _venv(tmp_path)) == []
+
+    def test_none_stored_means_none_needed(self, tmp_path, monkeypatch):
+        assert self._lookup(tmp_path, monkeypatch, dropin=str(tmp_path / "absent.conf")) == []
+        assert self._lookup(tmp_path, monkeypatch, dropin=self._dropin(tmp_path, "[Service]\n")) == []
+
+    def test_an_unreadable_drop_in_is_an_error_rather_than_none(self, tmp_path, monkeypatch):
+        with pytest.raises(ConfigError, match="could not read the service's credentials"):
+            self._lookup(tmp_path, monkeypatch, dropin=str(tmp_path))
+
+    def test_the_drop_in_is_where_the_credential_command_writes_it(self):
+        from johomu.credential_cli import DROPIN_PATH
+
+        assert SERVICE_CREDENTIALS_DROPIN == DROPIN_PATH
+
+
+class TestCheckUnderSystemdArgv:
+    def test_it_runs_the_check_as_the_state_s_owner_with_each_credential(self, tmp_path):
+        argv = check_under_systemd_argv(
+            "/etc/johomu/settings.yaml",
+            str(tmp_path),
+            ["influx-password:/c/influx-password.cred", "hue-user:/c/h.cred"],
+        )
+        user = pwd.getpwuid(os.stat(tmp_path).st_uid).pw_name
+        assert argv[:5] == ["systemd-run", "--pipe", "--wait", "--collect", "--quiet"]
+        assert ["--property", f"User={user}"] == argv[5:7]
+        assert argv[7:11] == [
+            "--property",
+            "LoadCredentialEncrypted=influx-password:/c/influx-password.cred",
+            "--property",
+            "LoadCredentialEncrypted=hue-user:/c/h.cred",
+        ]
+        assert argv[11:] == [
+            sys.executable,
+            "-m",
+            "johomu",
+            "--check-config",
+            "--settings",
+            "/etc/johomu/settings.yaml",
+            "--state-dir",
+            str(tmp_path),
+        ]
+
+    def test_a_missing_state_directory_is_an_error(self, tmp_path):
+        with pytest.raises(ConfigError, match="could not find who owns the state directory"):
+            check_under_systemd_argv("/etc/johomu/settings.yaml", str(tmp_path / "absent"), [])

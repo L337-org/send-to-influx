@@ -2094,6 +2094,53 @@ class TestOutputStreams:
         assert f"marker-{level}" in captured.err
         assert f"marker-{level}" not in captured.out
 
+    @pytest.mark.parametrize(
+        ("returncode", "verdict", "code"),
+        [pytest.param(0, "Configuration OK\n", 0, id="passes"), pytest.param(1, "", 1, id="fails")],
+    )
+    def test_a_check_needing_the_service_s_credentials_runs_under_systemd(
+        self, capsys, tmp_path, monkeypatch, returncode, verdict, code
+    ):
+        """Root checking the package's settings with credentials stored: the verdict and the exit
+        status are the run under systemd's, and nothing is checked here without them."""
+        from johomu.process import CommandResult
+
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        result = CommandResult(argv=["systemd-run"], returncode=returncode, stdout=verdict.encode(), stderr=b"why\n")
+        with (
+            patch("johomu.cli.service_credentials", return_value=["influx-password:/c/p.cred"]),
+            patch("johomu.cli.check_under_systemd_argv", return_value=["systemd-run", "x"]) as build,
+            patch("johomu.cli.run_command", return_value=result) as run,
+            patch("johomu.load_settings") as load,
+            patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(tmp_path / "s.yaml")]),
+            pytest.raises(SystemExit) as excinfo,
+        ):
+            cli.main()
+        captured = capsys.readouterr()
+        assert excinfo.value.code == code
+        assert captured.out == verdict
+        assert "checking under systemd as the service runs, so that its 1 stored credential(s)" in captured.err
+        assert "why" in captured.err
+        assert build.call_args.args[2] == ["influx-password:/c/p.cred"]
+        assert run.call_args.args[0] == ["systemd-run", "x"]
+        load.assert_not_called()
+        assert ("exited with status" in captured.err) is (code == 1)
+
+    def test_a_check_that_cannot_reach_systemd_says_so(self, capsys, tmp_path, monkeypatch):
+        from johomu.process import ProcessError
+
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        with (
+            patch("johomu.cli.service_credentials", return_value=["a:/c/a.cred"]),
+            patch("johomu.cli.check_under_systemd_argv", return_value=["systemd-run"]),
+            patch("johomu.cli.run_command", side_effect=ProcessError("took too long")),
+            patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(tmp_path / "s.yaml")]),
+            pytest.raises(SystemExit) as excinfo,
+        ):
+            cli.main()
+        assert excinfo.value.code == 1
+        assert "could not run the check under systemd: took too long" in capsys.readouterr().err
+
     def test_check_config_reads_the_state_directory_it_is_given_and_says_so(self, capsys, tmp_path, monkeypatch):
         """Laid out as a packaged install: the settings in one place, the collector settings
         and the controls in another.  Without --state-dir the check would look beside the

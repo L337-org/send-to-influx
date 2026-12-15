@@ -15,7 +15,10 @@ processes inherit: `--state-dir`, else the unit's own, else the package's defaul
 hand run on a packaged install therefore checks and writes the service's files, and
 `--check-config` names each file it checks, so checking the wrong place cannot read as a pass.
 Run as root, the process becomes the state directory's owner first, so no file it writes is left
-owned by root where the service cannot use it.
+owned by root where the service cannot use it.  Root running `--check-config` on the package's
+own settings, with credentials listed in the credentials drop-in and none decrypted, re-runs the
+check in a transient unit (`systemd-run`) given those credentials: systemd decrypts them only for
+a unit, and decrypting them here would put the secrets where the service never puts them.
 
 **Expand source names into work units through `expand_sources()`** (`johomu/general.py`) and
 key everything off the unit, never the source name. A unit is `(source, instance)`, the same

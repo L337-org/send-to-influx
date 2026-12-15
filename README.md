@@ -470,7 +470,10 @@ service writes.  On a packaged install that is `/var/lib/johomu`, and `johomu` r
 the same files as the service with no options: `sudo johomu --check-config` checks
 `/etc/johomu/settings.yaml`, `/var/lib/johomu/collectors.yaml` and the stored controls, and
 says which files it checked.  Run as root, it does its work as the `johomu` user, who owns the
-state directory, so nothing it writes there is left owned by root.  In a source checkout the
+state directory, so nothing it writes there is left owned by root.  Credentials stored with
+`johomu-set-credential` are decrypted by systemd for the service alone, so when there are any,
+`sudo johomu --check-config` runs the check through `systemd-run`, as the service is run, and
+says so.  In a source checkout the
 state directory is the one `settings.yaml` is in.  `--settings` and `--state-dir` name others.
 
 By default, `johomu` starts one worker per source listed in the `sources` setting. Each
