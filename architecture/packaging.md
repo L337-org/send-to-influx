@@ -78,6 +78,13 @@ themselves. `test-packaging.sh` asserts both files ship, validates their syntax
   - The flat APT repo at `https://apt.l337.org/` is owned by [L337-org/apt](https://github.com/L337-org/apt) - an hourly single-writer aggregator that pulls `.deb` assets from L337-org projects' GitHub Releases (this repo is listed in its `repos.yaml`), regenerates and signs the index (`APT_GPG_PRIVATE_KEY`/`CI_COMMIT_SIGNING_KEY` live *there* now, not here), and pushes to its own `gh-pages`. A new release here appears in the APT repo within the hour (or immediately via that repo's *Run workflow* button). This repo's own `gh-pages` branch and publishing secrets are vestigial once this lands and are removed as a post-merge follow-up.
   - `https://gavinlucas.github.io/send-to-influx/` (the pre-org-move URL) serves a frozen 4.2 snapshot from a placeholder repo at the old name, so pre-move installs keep working; the repo has lived in the `L337-org` org since 2026-07-15.
 
+A tool a maintainer script runs that is not Essential, such as `adduser`, is declared:
+`postinst`, `config` and `prerm` can rely on `Depends:`, but `preinst` runs before those are
+unpacked, so its tools need `Pre-Depends:`.  `postrm` guards its calls instead, since on purge
+its dependencies may be gone.  `test_every_tool_the_maintainer_scripts_need_is_a_dependency`
+checks the tools listed in its `MAINTAINER_SCRIPT_TOOLS`, so a script that starts running a new
+one needs it adding there.
+
 ## Credential storage (`systemd-creds`)
 
 For the packaged `.deb`/systemd install, secrets can optionally be moved out of `settings.yaml` and

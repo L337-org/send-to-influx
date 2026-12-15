@@ -462,13 +462,16 @@ CONFFILES
 # above is an optional enhancement (its own dedicated logfile), not something
 # the package needs to function - matching neither being Priority:essential
 # on Debian, so not guaranteed present on a minimal image.
+#
+# adduser is a Depends: because postinst creates the service user with it, and
+# it is not Essential, so a minimal image lacks it and the configure would fail.
 cat > "$PKG_ROOT/DEBIAN/control" <<CONTROL
 Package: ${PKG_NAME}
 Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: all
-Depends: debconf (>= 0.5), python3 (>= 3.${PYTHON_MIN_SUPPORTED_MINOR}), python3 (<< 3.$((PYTHON_MAX_SUPPORTED_MINOR + 1)))
+Depends: adduser, debconf (>= 0.5), python3 (>= 3.${PYTHON_MIN_SUPPORTED_MINOR}), python3 (<< 3.$((PYTHON_MAX_SUPPORTED_MINOR + 1)))
 Recommends: rsyslog, logrotate
 Suggests: mosquitto, mosquitto-clients
 Maintainer: Gavin Lucas
