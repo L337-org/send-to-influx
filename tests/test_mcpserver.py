@@ -564,6 +564,19 @@ class TestTheRunnerFollowsAReload:
         runner._stop_current()
         assert runner._uvicorn.should_exit is False
 
+    def test_what_a_failing_candidate_logged_is_not_lost(self, caplog):
+        caplog.set_level(logging.INFO)
+        runner = McpServerRunner({"sources": ["hue"]})
+        runner._server = object()
+
+        def build(*_args, **_kwargs):
+            logging.warning("the reason the build is about to fail")
+            raise RuntimeError("build failed")
+
+        with patch("johomu.mcpserver.build_mcp_server", side_effect=build), pytest.raises(RuntimeError):
+            runner.on_reload({"sources": ["hue"]}, {"sources": ["hue", "x"]})
+        assert "the reason the build is about to fail" in caplog.text
+
     def test_the_replacement_keeps_the_oauth_provider(self):
         runner = McpServerRunner({"sources": []})
         provider = object()

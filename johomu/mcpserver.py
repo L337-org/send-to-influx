@@ -1094,10 +1094,15 @@ class _HeldLogs(logging.Filter):
         logging.getLogger().removeFilter(self)
 
     def release(self) -> None:
-        """Log what was held, as it would have been."""
-        for record in self._records:
+        """Stop holding, and log what was held as it would have been.
+
+        The filter comes off first: released inside the block, as on a failed build, the
+        records would otherwise be caught again by this filter as they are handled.
+        """
+        logging.getLogger().removeFilter(self)
+        records, self._records = self._records, []
+        for record in records:
             logging.getLogger().handle(record)
-        self._records = []
 
 
 class McpServerRunner:
@@ -1185,6 +1190,10 @@ class McpServerRunner:
 
         Returns:
             str or None: a note for the caller where the server is being rebuilt
+
+        Raises:
+            Exception: building the candidate failed, re-raised for the pool to log after what
+                the build logged is released
         """
         del previous  # what is compared is what the servers offer, not the settings
         self.settings.replace(settings)
@@ -1198,7 +1207,12 @@ class McpServerRunner:
         # shortcut that names the settings that matter goes stale when one more starts to.  What
         # building logs describes the candidate, so it is held back unless the candidate is used.
         with _HeldLogs() as held:
-            candidate = self._build()
+            try:
+                candidate = self._build()
+            except Exception:
+                # What it logged on the way may be what explains the failure.
+                held.release()
+                raise
         before, after = advertised_surface(current), advertised_surface(candidate)
         if before == after:
             return None

@@ -2140,17 +2140,22 @@ class TestReloadingThePool:
         assert not any(entry[0].wake.is_set() for entry in pool._workers.values())
         assert "were not reloaded" in caplog.text
 
-    def test_settings_leaving_only_workers_stopped_by_their_configuration_are_refused(self):
-        """Applied, it would meet the pool's exit 1 a second later and take the service down."""
+    def test_a_stopped_worker_is_restarted_by_any_applied_reload_even_unchanged(self):
+        """A hand edit that broke the file stops every worker as it next builds its handler;
+        putting the file back exactly as it was must start them again, though nothing in their
+        own sections differs from the settings the pool last applied."""
+        pool = self._pool(self.SETTINGS)
+        pool.stopped_units.update({("openmeteo", None), ("speedtest", None)})
+        outcome, _ = self._reload(pool, dict(self.SETTINGS))
+        assert outcome["applied"]
+        assert sorted(outcome["rebuilt"]) == ["openmeteo", "speedtest"]
+        assert pool.stopped_units == set()
+
+    def test_a_stopped_worker_left_out_of_the_list_is_not_restarted(self):
         pool = self._pool(self.SETTINGS)
         pool.stopped_units.add(("openmeteo", None))
-        outcome, _ = self._reload(pool, {**self.SETTINGS, "sources": ["openmeteo"]})
-        assert outcome == {
-            "applied": False,
-            "error": "every collector left would be one already stopped by a configuration problem: 'openmeteo'",
-        }
-        assert set(pool._workers) == {("speedtest", None), ("openmeteo", None)}
-        assert not pool._workers[("speedtest", None)][0].retired
+        outcome, _ = self._reload(pool, {**self.SETTINGS, "sources": ["speedtest"]})
+        assert outcome["stopped"] == ["openmeteo"] and outcome["rebuilt"] == []
 
     def test_a_stopped_worker_whose_settings_change_may_be_all_that_is_left(self):
         pool = self._pool(self.SETTINGS)
@@ -2230,6 +2235,64 @@ class TestReloadingThePool:
         with pytest.raises(SystemExit) as exited:
             pool.supervise()
         assert exited.value.code == 1
+
+    def test_every_worker_stopping_exits_one_not_only_a_lone_one(self, caplog):
+        """Two of two stopped used to leave the process idling, collecting nothing for ever."""
+        pool = self._pool(self.SETTINGS)
+        for unit, entry in pool._workers.items():
+            pool.stopped_units.add(unit)
+            entry[2].is_alive.return_value = False
+        with pytest.raises(SystemExit) as exited:
+            pool.supervise()
+        assert exited.value.code == 1
+        assert "Every collector has stopped on a configuration problem, so the service is exiting" in caplog.text
+
+    def test_one_of_two_stopping_carries_on(self):
+        pool = self._pool(self.SETTINGS)
+        pool.stopped_units.add(("speedtest", None))
+        pool._workers[("speedtest", None)][2].is_alive.return_value = False
+        pool.supervise()
+
+    def test_with_the_mcp_server_up_every_worker_stopping_keeps_the_process_and_says_so_once(self, caplog):
+        """The MCP server is how the fault is read and fixed, so exiting would take the fix away."""
+        pool = self._pool(self.SETTINGS)
+        pool.stay_up = True
+        for unit, entry in pool._workers.items():
+            pool.stopped_units.add(unit)
+            entry[2].is_alive.return_value = False
+        with caplog.at_level(logging.ERROR):
+            for _ in range(3):
+                pool.supervise()
+        assert caplog.text.count("The service keeps running for the MCP server") == 1
+        assert "update_collector_settings" in caplog.text
+
+    def test_it_says_so_again_if_every_worker_stops_a_second_time(self, caplog):
+        pool = self._pool(self.SETTINGS)
+        pool.stay_up = True
+        for entry in pool._workers.values():
+            entry[2].is_alive.return_value = False
+        with caplog.at_level(logging.ERROR):
+            pool.stopped_units.update(pool._workers)
+            pool.supervise()
+            pool.stopped_units.clear()  # a reload restarted them
+            with patch("johomu.cli.spawn_source_thread", return_value=MagicMock()):
+                pool.supervise()
+            pool.stopped_units.update(pool._workers)
+            pool.supervise()
+        assert caplog.text.count("The service keeps running for the MCP server") == 2
+
+    def test_main_keeps_the_pool_up_only_while_the_mcp_server_runs(self):
+        settings = {**self.SETTINGS, "sources": ["speedtest", "openmeteo"]}
+        for server, expected in ((MagicMock(), True), (None, False)):
+            with (
+                patch("johomu.cli.signal.signal"),
+                patch("johomu.cli.johomu.load_settings", return_value=settings),
+                patch("johomu.cli.run_workers") as run,
+                patch("johomu.cli.maybe_start_mcp_server", return_value=server),
+                patch("johomu.cli.sys.argv", ["johomu"]),
+            ):
+                cli.main()
+            assert run.call_args.kwargs["pool"].stay_up is expected
 
 
 class TestMultiBridgeWorkers:
@@ -2320,7 +2383,8 @@ class TestMultiBridgeWorkers:
         ):
             cli.main()
         assert start.call_args.kwargs["pool"] is None
-        assert mock_many.call_args.kwargs["pool"] is None
+        # Their own pool still knows the MCP server is up, so it stays up with every one stopped.
+        assert mock_many.call_args.kwargs["pool"].stay_up is True
 
     def test_source_flag_collects_every_bridge(self):
         """--source hue must collect all bridges, not just the first."""

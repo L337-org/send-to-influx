@@ -1567,11 +1567,14 @@ def main() -> None:
         # spool. --print and --dump never write, so they take no spool and leave none.
         johomu.writer.configure("main", settings, args.settings)
     stagger = settings.get("stagger_seconds", DEFAULT_STAGGER_SECONDS)
-    # Made before the MCP server, which applies collector settings through it.  Not for sources
-    # named on the command line: they override sources:, so a reload could not follow the list.
-    pool = None if args.dump or args.source else WorkerPool(units, args, stagger, settings)
+    # Made before the MCP server, which applies collector settings through it.
+    pool = None if args.dump or (args.source and len(units) == 1) else WorkerPool(units, args, stagger, settings)
     supervisor = _start_control_supervisor(settings, args)
-    maybe_start_mcp_server(settings, args, supervisor=supervisor, pool=pool)
+    # Not for sources named on the command line: they override sources:, so a reload could
+    # not follow the list.
+    server = maybe_start_mcp_server(settings, args, supervisor=supervisor, pool=None if args.source else pool)
+    if pool is not None:
+        pool.stay_up = server is not None
     if args.dump:
         if len(requested) > 1:
             logging.error("The --dump option requires --source when running in multi-source mode.")
@@ -1581,8 +1584,8 @@ def main() -> None:
     if args.source and len(units) == 1:
         # A source named on the command line runs on this thread, so that a signal unwinds
         # through a streaming source's finally and it disconnects. Everything from the sources:
-        # list goes to the pool, even one worker, because that is what can take on a second when
-        # the list changes.
+        # list goes to the reloadable pool, even one worker, because that is what can take on a
+        # second when the list changes; several named instances get a pool nothing reloads.
         run_one_worker(units[0], args)
         return
     run_workers(units, args, stagger, settings, pool=pool)
@@ -1636,8 +1639,9 @@ def run_one_worker(unit, args) -> None:
 
     Used for a source named with ``--source`` that has one worker: a signal raises SystemExit
     on this thread and unwinds through the MQTT transport's ``finally`` to disconnect.  Not
-    reloadable, since the command line chose what runs.
-    Everything else goes to ``run_workers()``, whose pool is.
+    reloadable, since the command line chose what runs.  Everything else goes to
+    ``run_workers()``; only a run from the ``sources:`` list gives its pool to the MCP server to
+    reload.
 
     Args:
         unit (tuple): the ``(source, instance)`` work unit to run
@@ -1813,6 +1817,10 @@ class WorkerPool:
         self._workers = {}
         self._requests = queue.SimpleQueue()
         self._listeners = []
+        # Whether to keep running once every collector has stopped on a configuration problem:
+        # true while the MCP server is up, through which the fault can be read and fixed.
+        self.stay_up = False
+        self._said_all_stopped = False
 
     def subscribe(self, listener) -> None:
         """Have something told whenever a reload is applied, on the pool's own thread.
@@ -1852,19 +1860,43 @@ class WorkerPool:
     def supervise(self) -> None:
         """Restart a worker that died, and warn about one that stopped making progress.
 
-        A worker that gave up on a configuration problem is left stopped.  Where it was the only
-        one, the process exits 1: nothing is collecting, and waiting changes nothing.  A reload
-        does not bring that about: :meth:`reload` refuses settings under which nothing would be
-        collecting, and a worker it retires never marks its unit stopped.
+        A worker that gave up on a configuration problem is left stopped.  Once every worker
+        has, nothing is collecting and waiting changes nothing, so the process exits 1 - unless
+        :attr:`stay_up` is set, because the MCP server is running: through it the log can be
+        read and the collector settings fixed, and the reload that follows starts the workers
+        again.  A reload does not bring this about: :meth:`reload` refuses settings under which
+        nothing would be collecting, and a worker it retires never marks its unit stopped.
         """
         for unit, entry in self._workers.items():
             control, worker, thread = entry
             if not thread.is_alive() and unit not in self.stopped_units and not control.retired:
                 logging.warning("'%s' worker stopped unexpectedly. Restarting worker thread.", worker_label(*unit))
                 entry[2] = spawn_source_thread(worker)
-        if len(self._workers) == 1 and set(self._workers) <= self.stopped_units:
-            sys.exit(1)
+        self._check_all_stopped()
         check_for_stalled_sources(self.units, self.stopped_units, self.last_activity, self.stalled_units, self.settings)
+
+    def _check_all_stopped(self) -> None:  # noqa: DOC502 - SystemExit comes from sys.exit
+        """Exit 1 once every worker has stopped on a configuration problem, or say why not.
+
+        Raises:
+            SystemExit: every worker has stopped and nothing could fix that without a restart
+        """
+        if not self._workers or not set(self._workers) <= self.stopped_units:
+            self._said_all_stopped = False
+            return
+        if not self.stay_up:
+            logging.error("Every collector has stopped on a configuration problem, so the service is exiting")
+            sys.exit(1)
+        if not self._said_all_stopped:
+            # Once per occurrence, not once a second: the reason for each is already logged.
+            logging.error(
+                "Every collector has stopped on a configuration problem.  The service keeps running "
+                "for the MCP server, through which the log can be read (read_logs) and the collector "
+                "settings fixed (update_collector_settings, where collectors.mcp_write is on); "
+                "otherwise fix %s and restart the service",
+                collectors_path(resolve_state_dir(self.args.settings)),
+            )
+            self._said_all_stopped = True
 
     def request_reload(self):
         """Ask the pool to apply the settings as they now are, on its next pass.
@@ -1915,13 +1947,6 @@ class WorkerPool:
         if not units:
             return self._refuse("nothing would be collected")
         stopped, rebuilt, started = self._changes(settings, units)
-        if all(unit in self.stopped_units and unit not in rebuilt for unit in units):
-            # Every worker left would be one its configuration already stopped, and unchanged, so
-            # still stopped: nothing would collect.
-            return self._refuse(
-                "every collector left would be one already stopped by a configuration problem: "
-                + render_values([worker_label(*unit) for unit in units])
-            )
         for unit in stopped:
             self._workers.pop(unit)[0].retire()
             self.stopped_units.discard(unit)
@@ -1929,7 +1954,7 @@ class WorkerPool:
             self.last_activity.pop(unit, None)
         for unit in rebuilt:
             if unit in self.stopped_units:
-                # It gave up on a configuration problem, which this change may be the fix for.
+                # It gave up on a configuration problem, which these settings may be the fix for.
                 self.stopped_units.discard(unit)
                 self._workers[unit][0].retire()
                 self._start(unit, 0)
@@ -1958,6 +1983,11 @@ class WorkerPool:
     def _changes(self, settings, units):
         """Return which workers new settings stop, rebuild and start, without changing any.
 
+        A worker stopped by a configuration problem is rebuilt whenever it is kept, changed or
+        not: the settings just read are usable, which the ones it stopped on may not have been -
+        a hand edit that broke the file and was then put back leaves its own section as it was.
+        One whose problem remains stops again, and says why again.
+
         Args:
             settings (dict): the settings just read
             units (list): the work units they expand to
@@ -1971,7 +2001,11 @@ class WorkerPool:
         rebuilt = [
             unit
             for unit in units
-            if unit in self._workers and _unit_settings(settings, unit[0]) != _unit_settings(self.settings, unit[0])
+            if unit in self._workers
+            and (
+                unit in self.stopped_units
+                or _unit_settings(settings, unit[0]) != _unit_settings(self.settings, unit[0])
+            )
         ]
         return stopped, rebuilt, started
 

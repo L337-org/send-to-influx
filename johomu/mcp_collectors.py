@@ -182,7 +182,11 @@ def _stored(collectors_file):
     collector, wrong = split(document)[1], misplaced(document, COLLECTOR)
     # A section left empty, as the example ships controls: with its keys commented out, belongs to
     # neither part for split() but is allowed here; kept, so a change does not quietly drop it.
-    kept = {key: collector.get(key) for key in document if key in collector or str(key) not in wrong}
+    kept = {
+        key: collector.get(key)
+        for key in document
+        if key in collector or (document[key] is None and str(key) not in wrong)
+    }
     return kept, wrong
 
 

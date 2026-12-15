@@ -53,8 +53,10 @@ Modes:
 - **The pool** (everything else, even one unit): `WorkerPool`, one daemon thread per unit,
   started with a `stagger_seconds` stagger (default 10) across the expanded list. Restart a
   dead thread *unless* it stopped on a `ConfigError`, which is logged and left stopped; every
-  other worker keeps running, including other bridges of the same source. Where the only worker
-  stops that way the process exits 1, as `run_one_worker()` does.  On the way out the pool asks
+  other worker keeps running, including other bridges of the same source. Once every worker has
+  stopped that way the process exits 1, as `run_one_worker()` does - unless the MCP server is
+  running (`WorkerPool.stay_up`), which is how the fault is read and fixed; exiting would take
+  that away, so the pool says so once at ERROR and waits for a reload.  On the way out the pool asks
   every worker to stop and waits up to `WORKER_STOP_SECONDS`, so a stream disconnects from its
   broker.  A single unit from `sources:` goes to the pool rather than the main thread because
   the pool can take on a second when the list changes.
@@ -70,14 +72,14 @@ own thread within a second, through `reload()`, and the request's `outcome` says
   (`_rescheduled()`), because a schedule left in the past is caught up in a burst of
   back-to-back collections. A slot already passed is taken now, once. A source that left the
   list stops; one that joined starts after the stagger. A worker stopped by a `ConfigError`
-  starts again when its settings change, since the change may be the fix. A retired worker
+  starts again on any applied reload, changed or not: the settings just read are usable, and
+  the fault may have been a broken file since put back exactly as it was. A retired worker
   never marks its unit stopped.
 - **"Changed" is compared wide** (`_unit_settings()`): everything but the other sources'
   sections and the pool's own keys. A needless rebuild costs a handler and keeps the schedule;
   a missed one leaves a worker on old settings.
 - **A refused reload changes nothing**: settings that fail `load_settings()`, or under which
-  nothing would be collecting (an empty list, or only workers already stopped by a `ConfigError`
-  and unchanged), are reported in the outcome and logged once, at ERROR, and every worker
+  nothing would be collecting (an empty list), are reported in the outcome and logged once, at ERROR, and every worker
   carries on. `load_settings(report=False)` keeps its startup CRITICAL lines out of it.
 - **Workers wait on their `WorkerControl.wake`, never `time.sleep`** (`_pause()`), or a stop or
   rebuild would wait out an interval of hours. A collection under way finishes on the settings

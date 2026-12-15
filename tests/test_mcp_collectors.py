@@ -115,6 +115,13 @@ class TestReadingTheCollectorSettings:
         _update_result({"openmeteo": {"interval": 300}}, installation.settings, installation.settings_file, FakePool())
         assert "controls" in installation.stored() and installation.stored()["controls"] is None
 
+    def test_a_section_holding_only_fixed_settings_is_not_reported_as_empty(self, installation):
+        with open(installation.collectors, "a", encoding="utf8") as handle:
+            handle.write("hue:\n  host: pasted.example\n")
+        result = _get_result(installation.settings, installation.settings_file)
+        assert "hue" not in result["settings"]
+        assert result["fixed_settings_in_file"] == ["hue.host"]
+
     def test_the_settings_in_use_are_reported_in_effect(self, installation):
         assert _get_result(installation.settings, installation.settings_file)["in_effect"] is True
 
@@ -355,13 +362,13 @@ class TestAChangeThatFailsTheChecks:
 class TestWhenTheChangeCannotBeApplied:
     def test_a_refusal_by_the_pool_puts_the_file_back(self, installation):
         before = installation.stored()
-        pool = FakePool({"applied": False, "error": "every collector left would be one already stopped"})
+        pool = FakePool({"applied": False, "error": "the settings cannot be used: something changed underneath"})
         result = _update_result(
             {"openmeteo": {"interval": 300}}, installation.settings, installation.settings_file, pool
         )
         assert result["in_effect"] is False
         assert "put back" in result["reason"]
-        assert "already stopped" in result["reason"]
+        assert "something changed underneath" in result["reason"]
         assert installation.stored() == before
 
     def test_a_pool_that_does_not_answer_is_reported_as_not_yet_in_effect(self, installation):
