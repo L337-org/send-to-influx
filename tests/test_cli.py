@@ -6,6 +6,7 @@ import contextlib
 import itertools
 import json
 import logging
+import os
 import signal
 import sys
 import threading
@@ -2118,6 +2119,68 @@ class TestOutputStreams:
         assert f"Checking the collector settings in {state / 'collectors.yaml'}" in captured.err
         assert f"Checking the controls stored in {state}" in captured.err
         assert "Checked 0 stored controls" in captured.err
+
+    @pytest.mark.parametrize(
+        ("fixed", "collectors", "expected"),
+        [
+            pytest.param(
+                "sources: [speedtest]\n",
+                None,
+                "holds collector settings, which belong in",
+                id="a-collector-setting-in-the-fixed-file",
+            ),
+            pytest.param("", "sources: [speedtest\n", "Error in", id="collector-settings-that-do-not-parse"),
+            pytest.param("", "- speedtest\n", "must hold a mapping of settings", id="collector-settings-not-a-mapping"),
+            pytest.param(
+                "", "influx: {db: home}\n", "holds fixed settings, which belong in", id="a-fixed-setting-moved"
+            ),
+        ],
+    )
+    def test_the_service_says_why_it_refuses_the_collector_settings(
+        self, caplog, tmp_path, monkeypatch, fixed, collectors, expected
+    ):
+        """Started as the service, not as a check: the refusal reaches the journal.  The
+        service exits on it before its own logging is set up, and a unit that will not start
+        with an empty journal is the failure this guards against."""
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        settings = tmp_path / "settings.yaml"
+        settings.write_text("influx: {url: 'http://x', db: home, user: u, password: p}\n" + fixed, encoding="utf-8")
+        settings.chmod(0o600)
+        if collectors is not None:
+            (tmp_path / "collectors.yaml").write_text(collectors, encoding="utf-8")
+        with (
+            caplog.at_level(logging.CRITICAL),
+            patch("johomu.cli.sys.argv", ["johomu", "--settings", str(settings)]),
+            pytest.raises(SystemExit) as excinfo,
+        ):
+            cli.main()
+        assert excinfo.value.code == 1
+        refusals = [r.getMessage() for r in caplog.records if r.levelno == logging.CRITICAL]
+        assert any(expected in message for message in refusals), refusals
+
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode 000 file")
+    def test_unreadable_collector_settings_are_a_configuration_error(self, capsys, tmp_path, monkeypatch):
+        """What a user who cannot enter the service's state directory sees from a hand check:
+        the file and what to do, not a traceback."""
+        monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+        settings = tmp_path / "settings.yaml"
+        settings.write_text("influx: {url: 'http://x', db: home, user: u, password: p}\n", encoding="utf-8")
+        settings.chmod(0o600)
+        collectors = tmp_path / "collectors.yaml"
+        collectors.write_text("sources: [speedtest]\n", encoding="utf-8")
+        collectors.chmod(0)
+        try:
+            with (
+                patch("johomu.cli.sys.argv", ["johomu", "--check-config", "--settings", str(settings)]),
+                pytest.raises(SystemExit) as excinfo,
+            ):
+                cli.main()
+        finally:
+            collectors.chmod(0o600)
+        captured = capsys.readouterr()
+        assert excinfo.value.code == 1
+        assert f"could not read the collector settings in {collectors}" in captured.err
+        assert "Traceback" not in captured.err
 
     def test_check_config_verdict_on_stdout_failure_on_stderr(self, capsys, tmp_path):
         """The verdict answers the question asked, so it belongs on stdout; the failure is

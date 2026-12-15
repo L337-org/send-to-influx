@@ -1691,7 +1691,7 @@ def validate_settings(settings, source=None, settings_path="settings.yaml", warn
         # and, since the write buffer is keyed by source name, sharing one buffer
         # without a lock. There's never a reason to list a source twice (both entries
         # would read the same settings block), so fail fast rather than race.
-        errors.append(f"sources contains duplicate entries: {', '.join(duplicates)}")
+        errors.append(f"sources contains duplicate entries: {render_values(duplicates)}")
     if source and source not in sources:
         sources = [*sources, source]
     for src in sources:
@@ -1948,7 +1948,7 @@ def load_settings(settings_file=None):
         raise ConfigError(f"Error in {settings_path} - {render_external(e)}") from e
 
 
-def _with_collector_settings(settings, settings_path, settings_file):
+def _with_collector_settings(settings, settings_path, settings_file):  # noqa: DOC503
     """Return the fixed settings combined with the collector settings beside them.
 
     The collector settings live in their own file in the state directory, which the service can
@@ -1976,27 +1976,48 @@ def _with_collector_settings(settings, settings_path, settings_file):
     except FileNotFoundError:
         collectors = None
     except yaml.YAMLError as e:
-        raise ConfigError(f"Error in {collectors_file} - {render_external(e)}") from e
+        raise _refused(f"Error in {collectors_file} - {render_external(e)}") from e
+    except OSError as e:
+        # Most often a hand run by a user who cannot enter the service's state directory.
+        raise _refused(
+            f"could not read the collector settings in {collectors_file}: {render_external(e)}.  "
+            "Run it as root or as the service's user, or name another directory with --state-dir"
+        ) from e
     if collectors is None:
         collectors = {}
     if not isinstance(collectors, dict):
-        raise ConfigError(f"{collectors_file} must hold a mapping of settings (got {type(collectors).__name__})")
+        raise _refused(f"{collectors_file} must hold a mapping of settings (got {type(collectors).__name__})")
     errors = []
     in_fixed = misplaced(settings, FIXED)
     if in_fixed:
         errors.append(
-            f"{settings_path} holds collector settings, which belong in {collectors_file}: {', '.join(in_fixed)}"
+            f"{settings_path} holds collector settings, which belong in {collectors_file}: {render_values(in_fixed)}"
         )
     in_collector = misplaced(collectors, COLLECTOR)
     if in_collector:
         errors.append(
-            f"{collectors_file} holds fixed settings, which belong in {settings_path}: {', '.join(in_collector)}"
+            f"{collectors_file} holds fixed settings, which belong in {settings_path}: {render_values(in_collector)}"
         )
     if errors:
-        raise ConfigError(
-            "; ".join(errors) + '.  See the README\'s "Settings files" section for which settings go where.'
-        )
+        raise _refused("; ".join(errors) + '.  See the README\'s "Settings files" section for which settings go where.')
     return merge(settings, collectors)
+
+
+def _refused(message):
+    """Log a refusal of the collector settings and return the error to raise.
+
+    Logged as well as raised, as every other refusal in :func:`load_settings` is: the service
+    exits on it before its own logging is set up, and without this line the journal of a unit
+    that will not start says nothing at all.
+
+    Args:
+        message (str): what is wrong, naming the file
+
+    Returns:
+        ConfigError: the error to raise
+    """
+    logging.critical("%s", message)
+    return ConfigError(message)
 
 
 #: The two things in a failure message that move while the failure does not: an object's

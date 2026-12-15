@@ -1376,6 +1376,30 @@ RENDERER_HOME = Path("johomu") / "general.py"
 PRODUCT_CODE_ROOTS = ("johomu",)
 
 
+#: Lists a module gathers messages in before raising them joined together.  A message built
+#: here ends up in the raise just as surely as one built inside it, and the raise itself
+#: then joins prose, so it is the append the guard has to look at.
+MESSAGE_LISTS = frozenset({"errors", "problems", "failures", "reasons"})
+
+
+def _adds_to_a_message_list(node):
+    """Whether a node appends to one of the lists in ``MESSAGE_LISTS``.
+
+    Args:
+        node (ast.AST): any node
+
+    Returns:
+        bool: true for ``errors.append(...)`` and the like
+    """
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "append"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in MESSAGE_LISTS
+    )
+
+
 def _joins_inside_raises(source):
     """Find collections joined straight into the message of a raise.
 
@@ -1393,7 +1417,7 @@ def _joins_inside_raises(source):
     """
     found = []
     for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Raise):
+        if not (isinstance(node, ast.Raise) or _adds_to_a_message_list(node)):
             continue
         for piece in ast.walk(node):
             if not isinstance(piece, ast.JoinedStr):
@@ -1588,6 +1612,15 @@ class TestTheCollectionGuardActuallyDetects:
         # which joins strings the bridge wrote); the rest were left, and widening the
         # guard to logging needs that measurement doing first.
         assert _joins_inside_raises("def f(xs):\n    logging.warning(f'{\", \".join(xs)}')\n") == []
+
+    def test_a_join_in_a_message_gathered_for_a_raise_is_found(self):
+        # Messages gathered in a list and raised joined together: the raise joins our prose,
+        # so the bare join is in the append, where the guard once could not see it.
+        source = "def f(xs):\n    errors = []\n    errors.append(f'bad: {\", \".join(xs)}')\n"
+        assert len(_joins_inside_raises(source)) == 1
+
+    def test_a_join_appended_to_any_other_list_is_left_alone(self):
+        assert _joins_inside_raises("def f(w, xs):\n    where.append(f'{\" OR \".join(xs)}')\n") == []
 
     def test_the_sanctioned_renderer_is_not_flagged(self):
         assert _joins_inside_raises("def f(xs):\n    raise ValueError(f'bad: {render_values(xs)}')\n") == []
