@@ -8,6 +8,7 @@ the script cannot follow fails here first.  The release workflow's wiring of it 
 """
 
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -46,7 +47,9 @@ def _declared(root):
     return stamper.PYPROJECT_VERSION.findall((root / "pyproject.toml").read_text(encoding="utf-8"))[0]
 
 
-@pytest.mark.parametrize("segment", ["a1", "b2", "rc1", "rc10"])
+@pytest.mark.parametrize(
+    "segment", ["a1", "b2", "rc1", "rc10", ".dev20261215214022", ".dev20261215214022+gde4f3e4.dirty"]
+)
 def test_both_files_get_the_pre_release_version_and_nothing_else_changes(root, segment):
     declared = _declared(root)
     before = {name: (root / name).read_text(encoding="utf-8").splitlines() for name in ("pyproject.toml", "uv.lock")}
@@ -59,13 +62,14 @@ def test_both_files_get_the_pre_release_version_and_nothing_else_changes(root, s
         assert changed == [(f'version = "{declared}"', f'version = "{declared}{segment}"')], name
 
 
-def test_uv_accepts_the_stamped_lock(root):
+@pytest.mark.parametrize("segment", ["rc1", ".dev20261215214022+gde4f3e4.dirty"])
+def test_uv_accepts_the_stamped_lock(root, segment):
     # The reason uv.lock is stamped at all: `uv sync --locked` refuses a lock whose project
     # version disagrees with pyproject.toml.
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("uv is not on PATH, so the stamped lock cannot be checked against it")
-    stamper.stamp(root, _declared(root) + "rc1")
+    stamper.stamp(root, _declared(root) + segment)
     result = subprocess.run(  # noqa: S603 - fixed arguments, uv resolved by lookup
         [uv, "lock", "--check", "--offline", "--directory", str(root)],
         capture_output=True,
@@ -78,13 +82,31 @@ def test_uv_accepts_the_stamped_lock(root):
 
 @pytest.mark.parametrize(
     "version",
-    ["9.9.9rc1", "{d}", "{d}rc0", "{d}-rc1", "{d}.rc1", "{d}c1", "{d}rc", "{d}dev1", "{d}rc1.post1", "x{d}rc1"],
+    [
+        "9.9.9rc1",
+        "{d}",
+        "{d}rc0",
+        "{d}-rc1",
+        "{d}.rc1",
+        "{d}c1",
+        "{d}rc",
+        "{d}dev1",
+        "{d}rc1.post1",
+        "x{d}rc1",
+        "9.9.9.dev1",
+        "{d}.dev",
+        "{d}.dev1+",
+        "{d}.dev1+g-x",
+        "{d}.dev1+g..x",
+        "{d}.post1",
+    ],
 )
 def test_a_version_that_is_not_the_declared_one_with_a_stage_is_refused(root, version):
     declared = _declared(root)
     version = version.format(d=declared)
     before = {name: (root / name).read_bytes() for name in ("pyproject.toml", "uv.lock")}
-    with pytest.raises(SystemExit, match=f"{version!r} is not {declared!r}, the version pyproject.toml declares"):
+    refusal = re.escape(f"{version!r} is not {declared!r}, the version pyproject.toml declares")
+    with pytest.raises(SystemExit, match=refusal):
         stamper.stamp(root, version)
     assert {name: (root / name).read_bytes() for name in before} == before
 

@@ -93,18 +93,12 @@ mkdir -p "$REPO_ROOT/dist"
 
 # Always build from a copy with the version rewritten, never from the work tree
 # itself: build-deb.sh installs the source and then reads the version back out of
-# the installed metadata, so patching the copy is what makes
-# `johomu --version` agree with the package version - and doing it in a
-# copy means the work tree is never modified, even transiently. uv.lock records
-# the project's own version too, and build-deb.sh installs with --locked, so the
-# lock's entry is rewritten to match; each rewrite must hit exactly once, or the
-# build stops rather than going ahead with a version nobody asked for.
-PATCH_VERSION="import re,sys,pathlib
-d=pathlib.Path(sys.argv[1]);v=sys.argv[2]
-for name,pat in (('pyproject.toml',r'^version = \".*\"'),('uv.lock',r'(?<=^name = \"johomu\"\n)version = \".*\"')):
-    f=d/name;s,n=re.subn(pat,'version = \"'+v+'\"',f.read_text(),count=1,flags=re.M)
-    n==1 or sys.exit(f'error: could not find the project version to rewrite in {name}')
-    f.write_text(s)"
+# the installed metadata, so stamping the copy is what makes `johomu --version`
+# agree with the package version - and doing it in a copy means the work tree is
+# never modified, even transiently. The stamping is the release workflow's own
+# scripts/stamp-prerelease-version.py, which rewrites pyproject.toml and uv.lock
+# together and refuses a version not built on the declared one. A --release
+# build keeps the declared version, so there is nothing to stamp.
 
 if [ "$MODE" = container ]; then
     ENGINE="$(find_engine)" || { echo "error: no container engine (docker/podman) found" >&2; exit 1; }
@@ -121,7 +115,7 @@ if [ "$MODE" = container ]; then
         -e "OUT_NAME=$OUT_NAME" \
         -e "PY_VERSION=$PY_VERSION" \
         -e "DEB_VERSION_OVERRIDE=$DEB_VERSION" \
-        -e "PATCH_VERSION=$PATCH_VERSION" \
+        -e "STAMP=$STAMP" \
         -e "HOST_UID=$(id -u)" \
         -e "HOST_GID=$(id -g)" \
         "$BUILD_IMAGE" bash -ec \
@@ -141,7 +135,7 @@ if [ "$MODE" = container ]; then
             # sources (build-deb.sh aborts if it sees any) - and .venv/.git are
             # just dead weight in the copy.
             rm -rf build *.egg-info dist .venv .git
-            python3 -c "$PATCH_VERSION" . "$PY_VERSION"
+            [ "$STAMP" = 0 ] || python3 scripts/stamp-prerelease-version.py "$PY_VERSION" .
             bash packaging/deb/build-deb.sh "/out/$OUT_NAME"
             chown "$HOST_UID:$HOST_GID" "/out/$OUT_NAME" /out/send-to-influx_*_all.deb
         '
@@ -159,7 +153,7 @@ else
     # See the container branch above: stale setuptools output in the copy would be
     # shipped in preference to the actual sources.
     rm -rf "$BUILD_COPY/build" "$BUILD_COPY"/*.egg-info "$BUILD_COPY/dist" "$BUILD_COPY/.venv" "$BUILD_COPY/.git"
-    python3 -c "$PATCH_VERSION" "$BUILD_COPY" "$PY_VERSION"
+    [ "$STAMP" = 0 ] || python3 "$BUILD_COPY/scripts/stamp-prerelease-version.py" "$PY_VERSION" "$BUILD_COPY"
     DEB_VERSION_OVERRIDE="$DEB_VERSION" "$BUILD_COPY/packaging/deb/build-deb.sh" "$REPO_ROOT/dist/$OUT_NAME"
 fi
 

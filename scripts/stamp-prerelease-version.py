@@ -2,7 +2,8 @@
 """Rewrite the declared version to a pre-release's, in pyproject.toml and uv.lock.
 
 Run by the release workflow, in the runner's own checkout, when the release's tag names a
-stage, as in v8.0.0-rc1.  The repository keeps the final version, so the final release can be
+stage, as in v8.0.0-rc1, and by scripts/dev-build-deb.sh, in its copy of the tree, with a dev
+version such as 8.0.0.dev20261215214022+gde4f3e4.  The repository keeps the final version, so the final release can be
 published from the commit the pre-release tested; this gives the build the pre-release's
 version instead, as Python writes it, such as 8.0.0rc1.  The Debian version, 8.0.0~rc1, is
 passed to the package build separately, because Debian orders 8.0.0rc1 after 8.0.0.
@@ -13,12 +14,13 @@ rather than re-locked, so nothing else in the lock can move between the pre-rele
 final release.
 
 Not for a developer checkout: it leaves both files changed, which is the point on a runner
-that is thrown away after the build.
+that is thrown away after the build, or in a copy made for one build.
 
 Usage: stamp-prerelease-version.py VERSION ROOT
 
 VERSION must be the declared version followed by a PEP 440 pre-release segment, a, b or rc and
-a number, so a mistake in the workflow cannot stamp an unrelated version.  ROOT is the
+a number, or by a dev-release segment, .dev and a number with an optional local label such as
++gde4f3e4.dirty, so a mistake in a caller cannot stamp an unrelated version.  ROOT is the
 repository root.  It has no default, so that trying the script out cannot rewrite the files of
 the checkout it happens to sit in.
 """
@@ -30,6 +32,11 @@ __license__ = "MIT"
 import re
 import sys
 from pathlib import Path
+
+# What may follow the declared version: a pre-release segment, as a release tagged with a stage
+# gets, or a dev-release one with a local label, as a dev build gets.  Both sort before the
+# declared version, so neither can pass for the release.
+STAMPED_SUFFIX = r"(?:(?:a|b|rc)[1-9][0-9]*|\.dev[0-9]+(?:\+[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?)"
 
 # The [project] table's version line, which is the first top-level `version =` in the file.
 PYPROJECT_VERSION = re.compile(r'^version = "(?P<version>[^"]*)"$', re.MULTILINE)
@@ -58,14 +65,16 @@ def stamp(root, version):
 
     Args:
         root (Path): The repository root.
-        version (str): The pre-release version, as PEP 440 writes it, such as 8.0.0rc1.
+        version (str): The version to stamp, as PEP 440 writes it: a pre-release such as
+            8.0.0rc1, or a dev release such as 8.0.0.dev20261215214022+gde4f3e4.
 
     Returns:
         str: The version the files declared before, such as 8.0.0.
 
     Raises:
         SystemExit: If a file cannot be read, does not hold exactly one version line where
-            expected, or version is not the declared version with a pre-release segment.
+            expected, or version is not the declared version with a pre-release or dev-release
+            segment.
     """
     pyproject_path = root / "pyproject.toml"
     lock_path = root / "uv.lock"
@@ -82,10 +91,11 @@ def stamp(root, version):
             f"found {len(versions)}"
         )
     declared = versions[0]
-    if not re.fullmatch(rf"{re.escape(declared)}(a|b|rc)[1-9][0-9]*", version):
+    if not re.fullmatch(rf"{re.escape(declared)}{STAMPED_SUFFIX}", version):
         raise SystemExit(
             f"stamp-prerelease-version: {version!r} is not {declared!r}, the version pyproject.toml "
-            f"declares, followed by a, b or rc and a number from 1, as in {declared + 'rc1'!r}"
+            f"declares, followed by a, b or rc and a number from 1, as in {declared + 'rc1'!r}, "
+            f"or by .dev and a number, as in {declared + '.dev1+gabc1234'!r}"
         )
 
     names = re.findall(r'^name = "([^"]*)"$', pyproject, re.MULTILINE)
