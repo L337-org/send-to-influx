@@ -281,8 +281,12 @@ class TestAChangeThatFailsTheChecks:
     def test_a_source_with_its_required_settings_missing_is_refused(self, installation):
         self._refused(installation, {"sources": ["openmeteo", "speedtest"]}, "speedtest")
 
-    def test_leaving_nothing_to_collect_is_refused(self, installation):
-        self._refused(installation, {"sources": []}, "nothing to collect")
+    def test_leaving_nothing_to_collect_is_accepted(self, installation):
+        """The MCP server keeps the service up with no collectors, so one can be added again."""
+        pool = FakePool()
+        _update_result({"sources": []}, installation.settings, installation.settings_file, pool)
+        assert yaml.safe_load(installation.text())["sources"] == []
+        assert pool.requests == 1
 
     def test_a_change_that_is_not_a_mapping_is_refused(self, installation):
         self._refused(installation, {}, "at least one collector setting")

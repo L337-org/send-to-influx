@@ -39,8 +39,6 @@ from johomu.controls import controls_enabled, stored_control_problems
 from johomu.exceptions import ConfigError, ToolParamError
 from johomu.general import (
     collector_writes_enabled,
-    expand_sources,
-    listed_sources,
     load_settings,
     read_collectors_file,
     render_external,
@@ -124,7 +122,7 @@ def register_collector_tools(server, settings, settings_file=None, pool=None):
         `changes` is a merge patch on what `get_collector_settings` returns: a mapping
         changes only the keys it names, `null` removes one, a list such as `sources` is
         replaced whole. Refused, writing nothing, if it names a fixed setting, fails the
-        startup checks, leaves nothing to collect or strands a control's input.
+        startup checks or strands a control's input.
 
         It restarts the collectors whose settings changed, keeping their schedule. `changed`
         lists old and new values; `in_effect` whether it is running. Where `sources` changes
@@ -309,15 +307,13 @@ def _check(candidate, settings, settings_file):
         settings_file (str or None): the settings path the process was started with
 
     Raises:
-        ToolParamError: the change would be refused at startup, leaves nothing to collect, or
-            leaves a stored control unable to start
+        ToolParamError: the change would be refused at startup, or leaves a stored control
+            unable to start
     """
     try:
         merged = load_settings(settings_file, report=False, collectors=candidate)
     except ConfigError as exc:
         raise ToolParamError(f"the change was refused and nothing was written: {render_external(exc)}") from exc
-    if not expand_sources(listed_sources(merged), merged):
-        raise ToolParamError("the change was refused and nothing was written: it would leave nothing to collect")
     if controls_enabled(merged):
         _check_controls(merged, settings, settings_file)
 
