@@ -498,7 +498,9 @@ collectors:
 the fields a source fetches, the `sources:` list - and applies it without a restart.  Only the
 collectors whose settings changed are restarted, and each keeps its schedule, so a change to one
 source's interval does not make every source collect at once.  The tool says once the change is
-running.
+running, and names any listed source that is not collected because none of its targets is
+usable, such as a Hue bridge still on the example's placeholder token; the service log says why,
+at startup as well.
 
 What it can change is decided by which file a setting is in, not by the tool: the service cannot
 write `settings.yaml`, so credentials, device addresses, the database, the MCP server's own

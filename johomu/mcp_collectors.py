@@ -492,6 +492,8 @@ def _applied(pool, collectors_file, stored):
         "restarted": outcome["rebuilt"],
         "stopped": outcome["stopped"],
     }
+    if outcome.get("not_collected"):
+        result["not_collected"] = outcome["not_collected"]
     if outcome.get("notes"):
         result["notes"] = outcome["notes"]
     return result

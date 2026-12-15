@@ -1072,6 +1072,38 @@ def _exit_if_nothing_to_collect(units, requested, settings, args) -> None:
     sys.exit(1)
 
 
+def _report_not_collected(settings, args, units):
+    """Say which listed sources will not be collected, and the configuration warnings saying why.
+
+    Once per start and per applied reload, which is the bound the warnings were kept back from
+    every handler construction for (see ``general._log_config_warnings``): without it a source
+    listed with no usable target, such as a Hue bridge still on the example's placeholder token,
+    was missing from the startup line with nothing saying why.
+
+    Args:
+        settings (dict): the settings in use
+        args (argparse.Namespace): the parsed command line
+        units (list): the work units that will run
+
+    Returns:
+        list: the listed sources with no work unit, by name
+    """
+    running = {unit[0] for unit in units}
+    missing = [name for name in _requested_sources(settings, args) if name not in running]
+    if missing:
+        try:
+            johomu.validate_settings(settings, settings_path=settings_path_for(args.settings), warn=True, report=False)
+        except ConfigError:
+            # Already validated to get here; a refusal now would be a second report of nothing new.
+            pass
+        logging.warning(
+            "Listed but not collected, as no target is usable: %s.  The warnings above say why, as "
+            "does 'johomu --check-config'",
+            render_values(missing),
+        )
+    return missing
+
+
 def _requested_sources(settings, args):
     """Return the lowercased source names requested for this run.
 
@@ -1562,6 +1594,7 @@ def main() -> None:
     # zero sources configured it would expose nothing anyway, so starting it would be a
     # brief bind/log-noise/state-file-write cycle on a path meant to be a clean early exit.
     _exit_if_nothing_to_collect(units, requested, settings, args)
+    _report_not_collected(settings, args, units)
     if not (args.print or args.dump):
         # Before anything can write: the collectors and the MCP server share this process's
         # spool. --print and --dump never write, so they take no spool and leave none.
@@ -1934,8 +1967,8 @@ class WorkerPool:
 
         Returns:
             dict: ``applied`` (bool); where applied, the labels of the workers ``started``,
-            ``rebuilt`` and ``stopped``, and the ``notes`` listeners returned; where not,
-            ``error``, saying why
+            ``rebuilt`` and ``stopped``, the listed sources ``not_collected`` for want of a
+            usable target, and the ``notes`` listeners returned; where not, ``error``, saying why
         """
         try:
             # Quietly: load_settings logs a refusal at CRITICAL for startup, which exits on it,
@@ -1970,6 +2003,7 @@ class WorkerPool:
             "started": [worker_label(*unit) for unit in started],
             "rebuilt": [worker_label(*unit) for unit in rebuilt],
             "stopped": [worker_label(*unit) for unit in stopped],
+            "not_collected": _report_not_collected(settings, self.args, units),
             "notes": self._tell_listeners(previous, settings),
         }
         logging.info(

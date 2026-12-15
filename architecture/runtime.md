@@ -86,6 +86,10 @@ own thread within a second, through `reload()`, and the request's `outcome` says
   it started with.
 - The control supervisor needs nothing: it reads the settings afresh for every control it
   starts.
+- **A listed source with no usable target is named** (`_report_not_collected()`), with the
+  configuration warnings that say why, once at startup and once per applied reload, and in the
+  outcome's `not_collected`. Validation keeps its warnings back from every handler construction,
+  so without this such a source was simply missing from the startup line.
 - **What else must follow a reload subscribes to it** (`WorkerPool.subscribe()`), and is told on
   the pool's thread once one is applied; a note it returns reaches whoever asked, in the outcome's
   `notes`. A listener that fails is logged and passed over, since the workers have already moved.

@@ -2081,7 +2081,14 @@ class TestReloadingThePool:
         controls = {unit: entry[0] for unit, entry in pool._workers.items()}
         changed = {**self.SETTINGS, "speedtest": {"db": "s", "interval": 300}}
         outcome, create = self._reload(pool, changed)
-        assert outcome == {"applied": True, "started": [], "rebuilt": ["speedtest"], "stopped": [], "notes": []}
+        assert outcome == {
+            "applied": True,
+            "started": [],
+            "rebuilt": ["speedtest"],
+            "stopped": [],
+            "not_collected": [],
+            "notes": [],
+        }
         assert controls[("speedtest", None)].take_rebuild()
         assert not controls[("openmeteo", None)].take_rebuild()
         assert not controls[("openmeteo", None)].wake.is_set()
@@ -2099,6 +2106,7 @@ class TestReloadingThePool:
             "started": ["carbonintensity"],
             "rebuilt": [],
             "stopped": ["openmeteo"],
+            "not_collected": [],
             "notes": [],
         }
         assert removed.retired
@@ -2119,7 +2127,14 @@ class TestReloadingThePool:
     def test_unchanged_settings_change_nothing(self):
         pool = self._pool(self.SETTINGS)
         outcome, create = self._reload(pool, dict(self.SETTINGS))
-        assert outcome == {"applied": True, "started": [], "rebuilt": [], "stopped": [], "notes": []}
+        assert outcome == {
+            "applied": True,
+            "started": [],
+            "rebuilt": [],
+            "stopped": [],
+            "not_collected": [],
+            "notes": [],
+        }
         assert not any(entry[0].wake.is_set() for entry in pool._workers.values())
         create.assert_not_called()
 
@@ -2150,6 +2165,21 @@ class TestReloadingThePool:
         assert outcome["applied"]
         assert sorted(outcome["rebuilt"]) == ["openmeteo", "speedtest"]
         assert pool.stopped_units == set()
+
+    def test_a_listed_source_with_no_usable_target_is_reported(self, caplog):
+        """A Hue bridge still on the example's placeholder token expands to no worker; the
+        reload says so, with the configuration warning that explains it."""
+        pool = self._pool(self.SETTINGS)
+        changed = {
+            **self.SETTINGS,
+            "sources": ["speedtest", "openmeteo", "hue"],
+            "hue": {"db": "h", "interval": 60, "host": "hue.example.com"},
+        }
+        with caplog.at_level(logging.WARNING):
+            outcome, _ = self._reload(pool, changed)
+        assert outcome["not_collected"] == ["hue"]
+        assert "Listed but not collected, as no target is usable: 'hue'" in caplog.text
+        assert "hue.user is not set" in caplog.text
 
     def test_a_stopped_worker_left_out_of_the_list_is_not_restarted(self):
         pool = self._pool(self.SETTINGS)
