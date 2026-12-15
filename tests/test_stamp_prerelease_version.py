@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_repo_hygiene import committed_text
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "stamp-prerelease-version.py"
 
@@ -33,8 +35,10 @@ stamper = _load()
 
 @pytest.fixture
 def root(tmp_path):
+    # As committed: a pre-release's release run has already stamped the working copy, and
+    # stamping that again would test nothing.
     for name in ("pyproject.toml", "uv.lock"):
-        shutil.copy(REPO_ROOT / name, tmp_path / name)
+        (tmp_path / name).write_text(committed_text(name), encoding="utf-8")
     return tmp_path
 
 
@@ -123,3 +127,16 @@ def test_the_command_line_stamps_and_says_what_it_did(root):
     assert result.returncode == 0, result.stderr
     assert result.stdout == f"stamp-prerelease-version: {declared} -> {declared}b1 in pyproject.toml and uv.lock\n"
     assert _declared(root) == declared + "b1"
+
+
+def test_the_root_must_be_named(root):
+    # No default, so trying the script cannot rewrite the checkout it sits in.
+    result = subprocess.run(  # noqa: S603 - fixed arguments, this interpreter
+        [sys.executable, str(SCRIPT), _declared(root) + "rc1"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert result.stderr == "usage: stamp-prerelease-version.py VERSION ROOT\n"

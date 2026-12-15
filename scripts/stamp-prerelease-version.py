@@ -15,11 +15,12 @@ final release.
 Not for a developer checkout: it leaves both files changed, which is the point on a runner
 that is thrown away after the build.
 
-Usage: stamp-prerelease-version.py VERSION [ROOT]
+Usage: stamp-prerelease-version.py VERSION ROOT
 
 VERSION must be the declared version followed by a PEP 440 pre-release segment, a, b or rc and
 a number, so a mistake in the workflow cannot stamp an unrelated version.  ROOT is the
-repository root, by default the one this script is in.
+repository root.  It has no default, so that trying the script out cannot rewrite the files of
+the checkout it happens to sit in.
 """
 
 __author__ = "Gavin Lucas"
@@ -117,10 +118,10 @@ def main(argv):
     Returns:
         int: The exit status.
     """
-    if len(argv) not in (1, 2):
-        print("usage: stamp-prerelease-version.py VERSION [ROOT]", file=sys.stderr)
+    if len(argv) != 2:
+        print("usage: stamp-prerelease-version.py VERSION ROOT", file=sys.stderr)
         return 2
-    root = Path(argv[1]) if len(argv) == 2 else Path(__file__).resolve().parent.parent
+    root = Path(argv[1])
     declared = stamp(root, argv[0])
     print(f"stamp-prerelease-version: {declared} -> {argv[0]} in pyproject.toml and uv.lock")
     return 0

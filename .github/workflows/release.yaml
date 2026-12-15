@@ -58,7 +58,7 @@ jobs:
         if: steps.preflight.outputs.stage != ''
         env:
           PEP440_VERSION: ${{ steps.preflight.outputs.pep440-version }}
-        run: python3 scripts/stamp-prerelease-version.py "$PEP440_VERSION"
+        run: python3 scripts/stamp-prerelease-version.py "$PEP440_VERSION" .
 
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
