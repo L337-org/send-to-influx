@@ -47,6 +47,9 @@ wait_for() {
     fail "$what did not happen within 30 seconds"
 }
 version_of() { rpm -qp --nosignature --qf '%{VERSION}' "$1"; }
+# As Python, and so johomu --version, writes it: 8.0.1rc1 for rpm's 8.0.1~rc1, 8.0.1.dev1 for
+# 8.0.1~dev1.
+python_version_of() { version_of "$1" | sed 's/~dev/.dev/; s/~//'; }
 main_pid() { systemctl show -p MainPID --value johomu; }
 mcp_answers() { (exec 3<>/dev/tcp/127.0.0.1/8420); }
 fingerprints() { sha256sum "$SETTINGS" "$COLLECTORS" "$CREDSTORE"/*.cred; stat -c '%n %a %U:%G' "$SETTINGS" "$COLLECTORS" "$CREDSTORE"; }
@@ -57,21 +60,27 @@ echo "=== $(. /etc/os-release && echo "$PRETTY_NAME"), $(uname -m), $(rpm --vers
 [ "$(rpm --eval "%{lua: print(rpm.vercmp('$(version_of "$OLDER")', '$(version_of "$NEW")'))}")" = -1 ] \
     || fail "test setup: $(version_of "$OLDER") does not sort before $(version_of "$NEW")"
 
+# As the README has a user install a downloaded file.  By default dnf does not check one.
+install=(dnf install -y)
 if [ -n "$KEY" ]; then
+    install+=(--setopt=localpkg_gpgcheck=1)
     echo "=== scenario: the signature ==="
     # Enforced here, because whether rpm does so by default depends on the distribution.
     enforce=(--define '_pkgverify_level all')
     if quietly rpm -i --nodeps "${enforce[@]}" "$NEW"; then fail "the package installed without its key"; fi
     grep -q "does not verify" /tmp/last-output || fail "the package was refused for some other reason than its signature"
+    if quietly "${install[@]}" "$OLDER"; then fail "dnf installed the package without its key"; fi
+    grep -qiE "gpg check failed|signature verification failed" /tmp/last-output \
+        || fail "dnf refused the package for some other reason than its signature"
     rpm --import "$KEY"
     quietly rpmkeys --checksig "$NEW" "$OLDER" || fail "the packages do not verify against their key"
     [ "$(grep -c 'signatures OK' /tmp/last-output)" = 2 ] || fail "a package is not signed"
     quietly rpm -i --nodeps --test "${enforce[@]}" "$NEW" || fail "the package is refused with its key imported"
-    pass "refused without the key, accepted with it"
+    pass "refused by rpm and by dnf without the key, accepted with it"
 fi
 
 echo "=== scenario: fresh install ==="
-quietly dnf install -y "$OLDER" || fail "dnf could not install the package"
+quietly "${install[@]}" "$OLDER" || fail "dnf could not install the package"
 assert_intact "fresh install"
 [ "$(stat -c '%a %U:%G' "$SETTINGS")" = "640 root:johomu" ] || fail "wrong mode or owner on $SETTINGS: $(stat -c '%a %U:%G' "$SETTINGS")"
 [ "$(stat -c '%a %U:%G' "$COLLECTORS")" = "644 johomu:johomu" ] || fail "wrong mode or owner on $COLLECTORS: $(stat -c '%a %U:%G' "$COLLECTORS")"
@@ -82,7 +91,7 @@ writable="$(find /opt/johomu /usr/share/johomu ! -type l \( -perm /022 -o ! -use
 [ -z "$writable" ] || fail "someone other than root can change the package's files: $writable"
 systemctl is-enabled --quiet johomu && fail "installing enabled the service, which is not configured yet"
 systemctl is-active --quiet johomu && fail "installing started the service, which is not configured yet"
-johomu --version | grep -qF "$(version_of "$OLDER" | tr '~' '.')" || fail "johomu --version says $(johomu --version)"
+grep -qwF "$(python_version_of "$OLDER")" <<<"$(johomu --version)" || fail "johomu --version says $(johomu --version)"
 # The bundled extensions for this Python and architecture, which the MCP SDK needs all of.
 quietly /opt/johomu/venv/bin/python3 -c "import mcp.server.mcpserver, pydantic_core, rpds, cryptography.hazmat.bindings._rust" \
     || fail "the MCP server's libraries do not import"
@@ -109,7 +118,7 @@ pass "configured with systemd-creds, and the service runs"
 echo "=== scenario: upgrade a running service ==="
 before="$(fingerprints)"
 pid="$(main_pid)"
-quietly dnf upgrade -y "$NEW" || fail "dnf could not upgrade the package"
+quietly "${install[@]}" "$NEW" || fail "dnf could not upgrade the package"
 [ "$(rpm -q --qf '%{VERSION}\n' johomu)" = "$(version_of "$NEW")" ] || fail "after the upgrade, installed: $(rpm -q johomu)"
 assert_intact "upgrade"
 [ "$(fingerprints)" = "$before" ] || fail "the upgrade changed the configuration or credentials"
@@ -119,7 +128,7 @@ systemctl is-active --quiet johomu || fail "the service is not running after the
 [ "$(main_pid)" != "$pid" ] || fail "the service was not restarted, so it still runs the old version"
 systemctl is-enabled --quiet johomu || fail "the upgrade disabled the service"
 wait_for "the MCP server answering after the upgrade" mcp_answers
-johomu --version | grep -qwF "$(version_of "$NEW")" || fail "johomu --version says $(johomu --version)"
+grep -qwF "$(python_version_of "$NEW")" <<<"$(johomu --version)" || fail "johomu --version says $(johomu --version)"
 pass "upgraded: restarted, still enabled, configuration untouched, nothing left of the old version"
 
 echo "=== scenario: upgrade a service waiting to restart, and a stopped one ==="
@@ -158,7 +167,7 @@ done
 pass "removed, leaving only the configuration, credentials and state"
 
 echo "=== scenario: install again ==="
-quietly dnf install -y "$NEW" || fail "dnf could not install the package again"
+quietly "${install[@]}" "$NEW" || fail "dnf could not install the package again"
 assert_intact "installing again"
 [ "$(fingerprints)" = "$before" ] || fail "installing again changed the configuration or credentials left behind"
 systemctl start johomu || fail "the service does not start on the configuration left behind"

@@ -807,10 +807,12 @@ Download the `.rpm` from the
 and install it:
 
     sudo rpm --import https://dnf.l337.org/l337-rpm.asc
-    sudo dnf install ./johomu-*.noarch.rpm
+    sudo dnf install --setopt=localpkg_gpgcheck=1 ./johomu-*.noarch.rpm
 
 [L337-org/dnf](https://github.com/L337-org/dnf#readme) gives the key's fingerprint and says how to
-check it.  To upgrade, download the newer `.rpm` and run the second command again.
+check it.  The option matters: without it, dnf installs a downloaded file without checking its
+signature, whether or not you have imported the key.  To upgrade, download the newer `.rpm` and run
+the second command again.
 
 Then configure and start it as in [After installing](#after-installing) above, and optionally
 [store its secrets in systemd-creds](#storing-secrets-in-systemd-creds).  It differs from the `.deb`
@@ -829,8 +831,9 @@ in these ways:
       sudo userdel johomu
 
 To build it yourself, run `packaging/rpm/build-rpm.sh` on a Linux machine with `rpmbuild`,
-[uv](https://docs.astral.sh/uv/) and `/usr/bin/python3` at 3.11 or later.  The result is not signed, so
-a system set to require package signatures refuses it.
+[uv](https://docs.astral.sh/uv/) and `/usr/bin/python3` at 3.11 or later.  The result is
+not signed, so leave `--setopt=localpkg_gpgcheck=1` out when you install it.  A system set to
+require package signatures refuses it either way.
 
 Remote MCP server
 -----------------
