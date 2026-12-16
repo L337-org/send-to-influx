@@ -441,8 +441,9 @@ jobs:
             label: Debian 12 (systemd 252)
           - image: debian:13
             label: Debian 13
-          # No Debian or Ubuntu release has 3.15 as its python3 yet, so this is Debian 13 with
-          # the Python image's 3.15 put where the package looks for the system's.
+          # Stands in for a distribution whose python3 is the newest minor the package bundles
+          # compiled wheels for: the Python image's interpreter, put where the package looks for
+          # the system's. tests/test_repo_hygiene.py fails if a newer minor is bundled.
           - image: python:3.15-slim-trixie
             label: Debian 13 with Python 3.15
             python: "3.15"

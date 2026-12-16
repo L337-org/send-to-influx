@@ -347,6 +347,14 @@ def test_the_supported_python_floor_is_declared_consistently():
     )
 
 
+def _minors_with_bundled_wheels():
+    """The Python minors build-deb.sh bundles compiled wheels for, as a set of ints."""
+    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    bundled = re.search(r'^COMPILED_WHEEL_MINORS="([\d ]+)"', build, re.M)
+    assert bundled, "could not find COMPILED_WHEEL_MINORS in build-deb.sh"
+    return {int(minor) for minor in bundled.group(1).split()}
+
+
 def test_every_tested_python_has_its_compiled_wheels_in_the_deb():
     """The Pythons CI runs the suite on are the ones the .deb bundles compiled wheels for.
 
@@ -354,11 +362,7 @@ def test_every_tested_python_has_its_compiled_wheels_in_the_deb():
     MCP server works there, so a Python added to the matrix alone passes CI while the package
     installed on it has no MCP server. One added to the package alone is never tested.
     """
-    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
-    bundled = re.search(r'^COMPILED_WHEEL_MINORS="([\d ]+)"', build, re.M)
-    assert bundled, "could not find COMPILED_WHEEL_MINORS in build-deb.sh"
-    minors = {int(minor) for minor in bundled.group(1).split()}
-
+    minors = _minors_with_bundled_wheels()
     matrices = {}
     for path, name, job in _workflow_jobs():
         matrix = ((job.get("strategy") or {}).get("matrix") or {}).get("python-version")
@@ -369,6 +373,23 @@ def test_every_tested_python_has_its_compiled_wheels_in_the_deb():
     wrong = {source: tested for source, tested in matrices.items() if tested != minors}
     assert not wrong, f"build-deb.sh bundles wheels for 3.x minors {sorted(minors)}, but CI tests:\n  " + "\n  ".join(
         f"{source}: {sorted(tested)}" for source, tested in sorted(wrong.items())
+    )
+
+
+def test_the_deb_is_installed_under_the_newest_python_it_bundles_wheels_for():
+    """debian-verify installs the package on the newest minor in COMPILED_WHEEL_MINORS.
+
+    The build checks only that each wheel's files are there, and the unit suite runs from the
+    lock, not the package. A minor added to both without this has wheels nothing ever loads.
+    """
+    newest = f"3.{max(_minors_with_bundled_wheels())}"
+    jobs = [job for _, name, job in _workflow_jobs() if name == "debian-verify"]
+    assert len(jobs) == 1, f"expected one debian-verify job, found {len(jobs)}"
+    entries = jobs[0]["strategy"]["matrix"]["include"]
+    installed_under = sorted(str(entry["python"]) for entry in entries if "python" in entry)
+    assert newest in installed_under, (
+        f"build-deb.sh bundles wheels up to Python {newest}, but debian-verify sets `python:` only to "
+        f"{installed_under} - move that entry to {newest}"
     )
 
 
