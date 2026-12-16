@@ -145,8 +145,8 @@ jobs:
             send-to-influx_*.deb
           dispatch-repository: L337-org/apt
           dispatch-workflow: aggregate.yaml
-          dispatch-app-id: ${{ secrets.APT_PUBLISH_APP_ID }}
-          dispatch-private-key: ${{ secrets.APT_PUBLISH_PRIVATE_KEY }}
+          dispatch-app-id: ${{ secrets.PUBLISH_ARTEFACT_APP_ID }}
+          dispatch-private-key: ${{ secrets.PUBLISH_ARTEFACT_PRIVATE_KEY }}
 
   sign-and-attach-rpm:
     # A job of its own so that the organisation's RPM key is never in the one that runs the tests
@@ -180,10 +180,17 @@ jobs:
           files: dist/*.rpm
           key: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
 
+      # The dnf repository at https://dnf.l337.org/ is published by L337-org/dnf, which pulls the
+      # .rpm from this repository's releases.  It is started as the apt repository is above.  If
+      # only that fails, start publish.yaml there by hand.
       - name: Attach it to the release
         uses: L337-org/github-workflows/actions/release-attach@v2
         with:
           files: dist/*.rpm
+          dispatch-repository: L337-org/dnf
+          dispatch-workflow: publish.yaml
+          dispatch-app-id: ${{ secrets.PUBLISH_ARTEFACT_APP_ID }}
+          dispatch-private-key: ${{ secrets.PUBLISH_ARTEFACT_PRIVATE_KEY }}
 
   # A job killed by its timeout-minutes ends as cancelled, which raises no failure
   # notification, so a release that never attached its packages fails the run here instead.

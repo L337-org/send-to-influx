@@ -802,17 +802,23 @@ Each release has an `.rpm` beside the `.deb`, for the current Fedora and for Ent
 on x86_64 and arm64.  It installs the same files and the same systemd service.  Enterprise Linux 9
 is not supported, because its `python3` is older than johomu needs.
 
-Download the `.rpm` from the
-[Releases page](https://github.com/L337-org/johomu/releases), then trust the key it is signed with
-and install it:
+Add the L337-org dnf repository, then install it:
+
+    sudo curl -fsSLo /etc/yum.repos.d/l337.repo https://dnf.l337.org/l337.repo
+    sudo dnf install johomu
+
+The first time, dnf shows the key the packages are signed with and asks whether to trust it.
+[L337-org/dnf](https://github.com/L337-org/dnf#readme) gives its fingerprint to compare, and says how
+to take pre-releases as well.  `sudo dnf upgrade` brings new releases.
+
+To install an `.rpm` you downloaded from the
+[Releases page](https://github.com/L337-org/johomu/releases) instead:
 
     sudo rpm --import https://dnf.l337.org/l337-rpm.asc
     sudo dnf install --setopt=localpkg_gpgcheck=1 ./johomu-*.noarch.rpm
 
-[L337-org/dnf](https://github.com/L337-org/dnf#readme) gives the key's fingerprint and says how to
-check it.  The option matters: without it, dnf installs a downloaded file without checking its
-signature, whether or not you have imported the key.  To upgrade, download the newer `.rpm` and run
-the second command again.
+The option matters: without it, dnf installs a downloaded file without checking its signature,
+whether or not you have imported the key.
 
 Then configure and start it as in [After installing](#after-installing) above, and optionally
 [store its secrets in systemd-creds](#storing-secrets-in-systemd-creds).  It differs from the `.deb`
