@@ -20,7 +20,7 @@ jobs:
 
   build-and-release:
     runs-on: [ubuntu-latest]
-    name: Build .deb and attach it to the release
+    name: Build the packages and attach the .deb to the release
     # tests, build and upload in one job; the widest budget because a slow registry or release upload must not be cut off mid-publish.
     # Note what this timeout does and does not buy: a job it kills reports
     # `conclusion: cancelled`, never `failure` and never `timed_out`, so on its own it
@@ -29,6 +29,9 @@ jobs:
     # quietly fail to complete. The `report-cancelled-as-failure` job below converts the
     # cancellation into a real failure so it is actually reported.
     timeout-minutes: 30
+    outputs:
+      # Empty unless there is a package to sign.
+      unsigned-rpm: ${{ steps.unsigned-rpm.outputs.artifact-id }}
     steps:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,6 +98,25 @@ jobs:
           DEB_VERSION_OVERRIDE: ${{ steps.preflight.outputs.debian-version }}
         run: packaging/deb/build-deb.sh
 
+      - name: Ensure rpmbuild is present
+        uses: L337-org/github-workflows/actions/apt-install@v2
+        with:
+          packages: rpm
+
+      # rpm orders 8.0.0~rc1 before 8.0.0 as Debian does, so the same version serves both.
+      - name: Build .rpm package
+        env:
+          RPM_VERSION_OVERRIDE: ${{ steps.preflight.outputs.debian-version }}
+        run: packaging/rpm/build-rpm.sh dist-rpm
+
+      - name: Upload the unsigned .rpm for the job that signs it
+        id: unsigned-rpm
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: johomu-rpm-unsigned
+          path: dist-rpm/*.rpm
+          if-no-files-found: error
+
       - name: Upload .deb artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,13 +148,50 @@ jobs:
           dispatch-app-id: ${{ secrets.APT_PUBLISH_APP_ID }}
           dispatch-private-key: ${{ secrets.APT_PUBLISH_PRIVATE_KEY }}
 
+  sign-and-attach-rpm:
+    # A job of its own so that the organisation's RPM key is never in the one that runs the tests
+    # and every dependency: this one runs only the shared actions.  For that to hold, the
+    # rpm-signing environment must be limited to v* tags (Settings > Environments), and a tag
+    # ruleset must limit who creates those (Settings > Rules).  If this job fails, the .deb is
+    # already on the release, and re-running only this job signs the same build.
+    needs: [build-and-release]
+    # Not only when that job succeeds: its last step starts the apt repository's update, and a
+    # failure there says nothing about this package.
+    if: ${{ !cancelled() && needs.build-and-release.outputs.unsigned-rpm != '' }}
+    runs-on: [ubuntu-latest]
+    name: Sign the .rpm and attach it to the release
+    environment: rpm-signing
+    timeout-minutes: 15
+    steps:
+      - name: Download the unsigned .rpm
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: johomu-rpm-unsigned
+          path: dist
+
+      - name: Ensure rpmsign is present
+        uses: L337-org/github-workflows/actions/apt-install@v2
+        with:
+          packages: rpm
+
+      - name: Sign it with the organisation's key
+        uses: L337-org/github-workflows/actions/rpm-sign@v2
+        with:
+          files: dist/*.rpm
+          key: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
+
+      - name: Attach it to the release
+        uses: L337-org/github-workflows/actions/release-attach@v2
+        with:
+          files: dist/*.rpm
+
   # A job killed by its timeout-minutes ends as cancelled, which raises no failure
-  # notification, so a release that never attached its .deb fails the run here instead.
+  # notification, so a release that never attached its packages fails the run here instead.
   # Safe because this workflow declares no concurrency block, so nothing supersedes a run.
   report-cancelled-as-failure:
     name: Report a cancelled release run as a failure
-    needs: [build-and-release]
-    if: always() && needs.build-and-release.result == 'cancelled'
+    needs: [build-and-release, sign-and-attach-rpm]
+    if: always() && contains(needs.*.result, 'cancelled')
     uses: L337-org/github-workflows/.github/workflows/release-cancelled.yaml@v2
     with:
-      job: build-and-release
+      job: ${{ needs.build-and-release.result == 'cancelled' && 'build-and-release' || 'sign-and-attach-rpm' }}

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Fetch a locked package's manylinux wheels from the URLs and hashes in uv.lock.
 
-build-deb.sh ships one venv for every supported CPython minor and both architectures, so
+payload.sh ships one venv for every supported CPython minor and both architectures, so
 for the few compiled dependencies with no pure-Python fallback it needs wheels for targets
 other than the build host. uv has no download command, and pip's would resolve afresh and
 check no hash against the lock. The lock already lists every wheel of the locked version,
 with its URL, sha256 and size, so this picks the ones each target needs from there, fetches
 them, and refuses any file whose size or hash differs from what the lock records.
 
-Two kinds of wheel, matching the two shapes build-deb.sh handles:
+Two kinds of wheel, matching the two shapes payload.sh handles:
 
   per-minor  one wheel per CPython minor (cp3X-cp3X), for each ``--minor``
   abi3       one stable-ABI wheel serving every minor from ``--floor`` up: the newest
@@ -42,7 +42,7 @@ try:
 except ImportError:  # pragma: no cover - the floor is 3.11, which has it
     sys.exit("error: locked_wheels.py needs Python 3.11 or later, for tomllib")
 
-#: Newest glibc a chosen wheel may require: manylinux2014's, the target build-deb.sh has
+#: Newest glibc a chosen wheel may require: manylinux2014's, the target payload.sh has
 #: always asked for.
 GLIBC_CEILING = (2, 17)
 
@@ -156,7 +156,7 @@ def choose_wheel(package, arch, minor=None, abi3_floor=None):
             f"uv.lock lists no manylinux wheel of {package['name']!r} {package['version']!r} for {target} "
             f"on {arch} with glibc {GLIBC_CEILING[0]}.{GLIBC_CEILING[1]} or older "
             f"({len(package.get('wheels', ()))} wheels locked). Hold the package in pyproject.toml "
-            f"at a version that publishes one, or drop the target from build-deb.sh deliberately"
+            f"at a version that publishes one, or drop the target from payload.sh deliberately"
         )
     return max(candidates, key=lambda pair: pair[0])[1]
 

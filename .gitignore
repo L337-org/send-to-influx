@@ -58,3 +58,7 @@ Thumbs.db
 /collectors.yaml
 /mcp-oauth-state.json
 *.deb
+
+# Keep the RPM's spec tracked, whatever a global rule ignores: PyInstaller's generated files have
+# the same extension.
+!/packaging/rpm/johomu.spec

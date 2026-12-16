@@ -286,9 +286,16 @@ Full detail: [architecture/runtime.md](architecture/runtime.md).
 
 ### Packaging
 
-`packaging/deb/build-deb.sh` builds an `Architecture: all` `.deb` bundling a venv under
-`/opt/johomu`, with a systemd unit and debconf-driven configuration. Secrets can optionally
-move into `systemd-creds`.
+`packaging/payload.sh` assembles the files every format installs: a venv under `/opt/johomu`, a
+systemd unit and the examples. `packaging/deb/build-deb.sh` makes an `Architecture: all` `.deb` of
+them with debconf-driven configuration, and `packaging/rpm/build-rpm.sh` a `noarch` `.rpm` that asks
+nothing. Secrets can optionally move into `systemd-creds`. The points below are the `.deb`'s except
+where they name a path both share.
+
+- **A change to `payload.sh` reaches both packages; one to a maintainer script reaches one.** What an
+  install, upgrade or removal has to do is written twice, in `packaging/deb/postinst` and its
+  siblings and in `packaging/rpm/johomu.spec`, because the two package managers run scripts in
+  different orders. Change both, or say why not.
 
 - **`/etc/johomu/settings.yaml` is deliberately not a dpkg conffile** - maintainer scripts
   write to it, and Debian Policy 10.7.3 forbids the combination. The example ships to

@@ -24,8 +24,8 @@ Grid Carbon Intensity, Octopus Energy, Nuki smart locks, and Speedtest network p
 sources. Most are read-only; Hue lights/plugs and on-demand Speedtest runs can be controlled through
 the MCP server when you opt in.
 
-It can be installed as a .deb package on supported platforms, or run directly from the source code
-in a Python virtual environment.
+It can be installed as a .deb or .rpm package on supported platforms, or run directly from the
+source code in a Python virtual environment.
 
 For a full field-by-field reference of what each source collects and the units it's reported in, see
 [UNITS.md](UNITS.md).
@@ -45,6 +45,7 @@ Contents
 - [InfluxDB setup](#influxdb)
 - [Running the script](#running-the-script)
 - [Using the .deb package](#using-the-deb-package)
+- [Using the .rpm package](#using-the-rpm-package)
 - [Remote MCP server (query and control your devices via an MCP client like
   Claude)](#remote-mcp-server)
 - [Usage / CLI reference](#usage)
@@ -394,8 +395,9 @@ Running the script
     `brew install rust openssl@3`).
 - Leave the script running in a screen session and sit back and watch the data roll in.
 
-Alternatively, see [Using the .deb package](#using-the-deb-package) below for a
-`.deb` package that installs and runs it under systemd instead.
+Alternatively, see [Using the .deb package](#using-the-deb-package) or
+[Using the .rpm package](#using-the-rpm-package) below for a package that installs it and runs it
+under systemd instead.
 
 Log output goes to **stderr** with timestamps and log level, e.g.:
 
@@ -684,7 +686,7 @@ A venv's `site-packages` normally lives under `lib/pythonX.Y/`, named after the 
 of the interpreter that created it - which would otherwise tie an installable target to whatever
 Python version happened to be on the build host (e.g. GitHub's CI runner image) rather than
 whatever the *install target* actually has, and those two drift out of sync over time. Since
-everything in the venv is pure Python (see above), `build-deb.sh` symlinks every minor from 3.11
+everything in the venv is pure Python (see above), the package symlinks every minor from 3.11
 through 3.30's `lib/pythonX.Y` to the one that was actually populated, and declares a matching
 `python3 (>= 3.11), python3 (<< 3.31)` dependency, so the package installs correctly regardless of
 which minor in that range the target's `/usr/bin/python3` happens to be (the upper bound keeps the
@@ -793,6 +795,42 @@ into the file), so re-enter the value by hand afterwards if you still need it.
 This is entirely optional and per-field - you can mix systemd-creds and plaintext values freely, and
 the source-checkout/screen-session path is unaffected either way, since systemd-creds only applies
 under the packaged systemd service.
+
+Using the .rpm package
+----------------------
+Each release has an `.rpm` beside the `.deb`, for the current Fedora and for Enterprise Linux 10,
+on x86_64 and arm64.  It installs the same files and the same systemd service.  Enterprise Linux 9
+is not supported, because its `python3` is older than johomu needs.
+
+Download the `.rpm` from the
+[Releases page](https://github.com/L337-org/johomu/releases), then trust the key it is signed with
+and install it:
+
+    sudo rpm --import https://dnf.l337.org/l337-rpm.asc
+    sudo dnf install ./johomu-*.noarch.rpm
+
+[L337-org/dnf](https://github.com/L337-org/dnf#readme) gives the key's fingerprint and says how to
+check it.  To upgrade, download the newer `.rpm` and run the second command again.
+
+Then configure and start it as in [After installing](#after-installing) above, and optionally
+[store its secrets in systemd-creds](#storing-secrets-in-systemd-creds).  It differs from the `.deb`
+in these ways:
+
+- **It asks nothing when it is installed**, because RPM packages cannot.  Edit the two files, or
+  use `johomu-set-credential`.
+- **It logs to the journal only** (`journalctl -u johomu -f`).  There is no `/var/log/johomu.log`.
+- **An upgrade restarts a running service once the new version is in place**, rather than stopping
+  it first.  As with the `.deb`, a stopped service stays stopped.
+- **Removing it keeps your configuration, credentials and collected state**, so installing it again
+  carries on where it left off.  RPM has no equivalent of `apt purge`, so to delete them as well:
+
+      sudo dnf remove johomu
+      sudo rm -rf /etc/johomu /var/lib/johomu /etc/systemd/system/johomu.service.d
+      sudo userdel johomu
+
+To build it yourself, run `packaging/rpm/build-rpm.sh` on a Linux machine with `rpmbuild`,
+[uv](https://docs.astral.sh/uv/) and `/usr/bin/python3` at 3.11 or later.  The result is not signed, so
+a system set to require package signatures refuses it.
 
 Remote MCP server
 -----------------

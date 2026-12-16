@@ -88,8 +88,8 @@ line-length = 120
 # formatter's output parseable on every version the project supports, which requires-python and
 # the .deb's PYTHON_MIN_SUPPORTED_MINOR both put at 3.11.
 target-version = "py311"
-# build/ is a local artefact (setuptools creates it when the source tree is installed, as
-# build-deb.sh does), so linting it reports every finding twice.
+# build/ is a local artefact (setuptools creates it when the source tree is installed or
+# built), so linting it reports every finding twice.
 extend-exclude = ["build"]
 
 [tool.ruff.lint]
