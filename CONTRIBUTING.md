@@ -175,7 +175,8 @@ Needed for the read tools, the resources and `suggest_dashboard_panels`, which a
    are attributable to no single writer and overwrite each other.
 11. **`MCP_LIVE_STATE`** - leave at its `True` default unless `get_data()` is expensive or pointless to
     call live (a full Speedtest run, or Octopus's ~24 h delayed data). Set `False` and current-state
-    reads the latest InfluxDB point instead.
+    reads the latest InfluxDB point instead. Where such a source stamps its fields at times of their
+    own, raise `MCP_LATEST_POINTS` so that a field missing from the newest point is still found.
 12. **`settings_problems()`** - only if the section has a key only this source understands, such as
     a choice from a fixed list. `validate_settings()` calls it, so `--check-config` refuses a value
     the collector would otherwise misread at its first collection.

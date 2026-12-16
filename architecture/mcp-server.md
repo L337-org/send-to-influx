@@ -588,7 +588,10 @@ through the *same* `MCP_FIELD_METADATA` as history, so a coded value reads back 
 a full speed test and must never fire on a read, and on Octopus, which is around 24 h delayed and so
 no fresher than InfluxDB. For those, current state reads the latest recorded point from InfluxDB via
 `build_latest_query`/`_latest_recorded`, and the result's `state` field says which -
-`live` or `last_recorded`.
+`live` or `last_recorded`. `MCP_LATEST_POINTS` is how many of the newest points that read looks
+through for each field: 1 except on Octopus, whose meters' newest readings can be for different
+half-hours. A field found in an older point carries an `as_of` of its own, so it is never passed
+off as being as recent as the newest.
 
 `get_documentation()` synthesises a static, InfluxDB-free Markdown reference of every source's
 `MCP_DESCRIPTION` plus field units and codes. It is generated rather than shipped as a file, so it

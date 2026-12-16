@@ -1132,6 +1132,7 @@ class TestCurrentStateResult:
                 return_value=[QuerySeries({}, ["time", "download", "ping"], [[1700, None, 12.5]])],
             ),
         ):
+            handler.MCP_LATEST_POINTS = 1
             result = current_state_result("speedtest", {"sources": ["speedtest"]}, None)
         # Critical: a non-live source's get_data() (a full speed test) is never run.
         handler.get_data.assert_not_called()
@@ -1141,6 +1142,50 @@ class TestCurrentStateResult:
         # A field that came back NULL in the latest point is omitted, not reported None.
         assert "download" not in result["fields"]
         handler.session.close.assert_called_once()
+
+
+class TestCurrentStateOfFieldsStampedApart:
+    """Octopus's meters do not always reach the same half-hour, so its newest point can lack a field."""
+
+    SETTINGS = {
+        "influx": {"url": "http://influx.example.com:8086", "user": "u", "password": "p"},
+        "octopus": {"db": "odb", "interval": 1800, "api_key": "k", "mpan": "1", "meter_serial": "2"},
+        "sources": ["octopus"],
+    }
+
+    def _state(self, rows):
+        from johomu.octopus import Octopus
+
+        with patch("johomu.influx.load_settings", return_value=self.SETTINGS):
+            handler = Octopus("octopus")
+        handler.session = MagicMock()
+        fields = {"consumption_kwh", "gas_consumption"}
+        with (
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys(fields)),
+            patch(
+                "johomu.mcp_read.run_query",
+                return_value=[QuerySeries({}, ["time", "consumption_kwh", "gas_consumption"], rows)],
+            ) as query,
+        ):
+            return current_state_result("octopus", self.SETTINGS, None), query.call_args[0][3]
+
+    def test_a_field_the_newest_point_lacks_comes_from_the_newest_that_has_it(self):
+        result, query = self._state([[5400, 0.137, None], [3600, 0.205, 0.5], [1800, 0.3, 0.9]])
+        assert result["as_of"] == 5400
+        assert result["fields"] == {
+            "consumption_kwh": {"value": 0.137, "unit": "kWh"},
+            "gas_consumption": {"value": 0.5, "unit": "kWh or m³", "as_of": 3600},
+        }
+        assert query.endswith("ORDER BY time DESC LIMIT 48")
+
+    def test_a_field_in_the_newest_point_carries_no_time_of_its_own(self):
+        result, _ = self._state([[5400, 0.137, 0.0], [3600, 0.205, 0.5]])
+        assert result["fields"]["gas_consumption"] == {"value": 0.0, "unit": "kWh or m³"}
+
+    def test_a_field_in_none_of_them_is_omitted(self):
+        result, _ = self._state([[5400, 0.137, None], [3600, 0.205, None]])
+        assert set(result["fields"]) == {"consumption_kwh"}
 
 
 class TestInstancedReadsWithARealHandler:

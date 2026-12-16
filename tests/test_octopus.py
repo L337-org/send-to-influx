@@ -8,6 +8,7 @@ import pytest
 import requests
 from johomu.octopus import Octopus
 from johomu.exceptions import NotPublishedError, SourceConnectionError
+from johomu.influx import InfluxWriteError
 
 
 @pytest.fixture(autouse=True)
@@ -214,6 +215,128 @@ class TestOctopus:
                 handler.get_data()
                 auth_used = mock_get.call_args[1]["auth"]
                 assert auth_used == ("test_api_key", "")
+
+
+def _readings(*pairs):
+    """Build a consumption answer, newest first, in the shape the live API gave on 2026-12-16.
+
+    Recorded from ``.../consumption/?page_size=336&order_by=-period`` for an electricity and a gas
+    meter: these keys, a float ``consumption``, UTC times ending in Z, and every half-hour present.
+    """
+    return {
+        "count": len(pairs),
+        "next": None,
+        "previous": None,
+        "results": [
+            {"consumption": value, "interval_start": _z(start), "interval_end": _z(start + 1800)}
+            for start, value in sorted(pairs, reverse=True)
+        ],
+    }
+
+
+def _z(seconds):
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+#: 2026-12-15T00:00:00Z, the newest electricity reading in that answer. The newest gas reading was
+#: the half-hour before it.
+MIDNIGHT = 1797292800
+
+
+class _Collector:
+    """Collects and sends once per call, giving the points the writer was handed."""
+
+    def __init__(self, handler, settings):
+        self.handler = handler
+        self.settings = settings
+        self.urls = []
+
+    def __call__(self, *answers):
+        writer = MagicMock()
+        with (
+            patch.object(self.handler.session, "get", side_effect=_mock_get(list(answers))) as get,
+            patch("johomu.influx.writer_for", return_value=writer),
+        ):
+            self.handler.get_data()
+            self.handler.send_data()
+        self.urls = [call[0][0] for call in get.call_args_list]
+        return [call[0][2] for call in writer.submit.call_args_list]
+
+
+class TestEveryHalfHourIsWritten:
+    """Octopus publishes a day at once, so writing only the newest reading stored one in forty-eight."""
+
+    @pytest.fixture
+    def collect(self, sample_settings):
+        """Return a collector over one handler with both meters configured."""
+        settings = _octopus_settings(sample_settings)
+        settings["octopus"].update({"gas_mprn": "9876543210", "gas_meter_serial": "G4F1234567"})
+        with patch("johomu.influx.load_settings", return_value=settings):
+            return _Collector(Octopus(source="octopus"), settings)
+
+    def test_each_reading_is_written_at_its_own_start(self, collect):
+        lines = collect(
+            _readings((MIDNIGHT - 3600, 0.3), (MIDNIGHT - 1800, 0.205), (MIDNIGHT, 0.137)),
+            _readings((MIDNIGHT - 3600, 1.5), (MIDNIGHT - 1800, 0.5)),
+        )
+        assert lines == [
+            f"octopus,source=octopus_energy consumption_kwh=0.3,gas_consumption=1.5 {MIDNIGHT - 3600}",
+            f"octopus,source=octopus_energy consumption_kwh=0.205,gas_consumption=0.5 {MIDNIGHT - 1800}",
+            f"octopus,source=octopus_energy consumption_kwh=0.137 {MIDNIGHT}",
+        ]
+        assert collect.handler.data == {"consumption_kwh": 0.137, "gas_consumption": 0.5}
+        assert collect.handler.timestamp == MIDNIGHT
+
+    def test_a_week_of_each_meter_is_asked_for_newest_first(self, collect):
+        collect(_readings((MIDNIGHT, 0.1)), _readings((MIDNIGHT, 0.2)))
+        assert len(collect.urls) == 2
+        assert all(url.endswith("/consumption/?page_size=336&order_by=-period") for url in collect.urls)
+
+    def test_only_new_and_revised_readings_are_written_again(self, collect):
+        gas = _readings()
+        collect(_readings((MIDNIGHT - 1800, 0.2), (MIDNIGHT, 0.1)), gas)
+        assert collect(_readings((MIDNIGHT - 1800, 0.2), (MIDNIGHT, 0.1)), gas) == []
+        assert collect(_readings((MIDNIGHT - 1800, 0.25), (MIDNIGHT, 0.1), (MIDNIGHT + 1800, 0.4)), gas) == [
+            f"octopus,source=octopus_energy consumption_kwh=0.25 {MIDNIGHT - 1800}",
+            f"octopus,source=octopus_energy consumption_kwh=0.4 {MIDNIGHT + 1800}",
+        ]
+
+    def test_readings_whose_write_failed_are_written_next_time(self, collect):
+        answers = (_readings((MIDNIGHT, 0.1)), _readings())
+        with patch("johomu.influx.DataHandler.send_data", side_effect=InfluxWriteError("refused")):
+            with pytest.raises(InfluxWriteError, match="refused"):
+                collect(*answers)
+        assert collect(*answers) == [f"octopus,source=octopus_energy consumption_kwh=0.1 {MIDNIGHT}"]
+
+    def test_gas_is_written_where_there_is_no_electricity_reading(self, collect):
+        assert collect(_readings(), _readings((MIDNIGHT, 0.5))) == [
+            f"octopus,source=octopus_energy gas_consumption=0.5 {MIDNIGHT}"
+        ]
+
+    def test_the_rate_joins_the_newest_electricity_reading(self, collect):
+        collect.settings["octopus"].update({"product_code": "P", "tariff_code": "T"})
+        lines = collect(
+            _readings((MIDNIGHT - 1800, 0.2), (MIDNIGHT, 0.1)), _readings(), {"results": [{"value_inc_vat": 18.5}]}
+        )
+        assert lines == [
+            f"octopus,source=octopus_energy consumption_kwh=0.2 {MIDNIGHT - 1800}",
+            f"octopus,source=octopus_energy consumption_kwh=0.1,unit_rate_p_per_kwh=18.5 {MIDNIGHT}",
+        ]
+
+    def test_a_callers_own_point_is_written_as_it_is(self, collect):
+        """The heartbeat and the dispatches go through send_data() too, with data of their own."""
+        collect(_readings((MIDNIGHT, 0.1)), _readings())
+        writer = MagicMock()
+        with patch("johomu.influx.writer_for", return_value=writer):
+            collect.handler.send_side_points([("other,source=x ", 1700000000, {"n": 1})])
+        assert [call[0][2] for call in writer.submit.call_args_list] == ["other,source=x n=1 1700000000"]
+
+    def test_a_collection_that_finds_nothing_says_so(self, collect, caplog):
+        with patch("johomu.influx.writer_for") as writer_for:
+            writer_for.return_value.pending.return_value = False
+            collect.handler.data = {}
+            collect.handler.send_data()
+        assert "No data to send to InfluxDB" in caplog.text
 
 
 # Recorded from the live API, region C. Agile

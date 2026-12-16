@@ -143,6 +143,17 @@ Moving the server to a new address, such as a johomu hostname, is optional.  If 
 [Remote MCP server](README.md#remote-mcp-server)), and point the connector at the new URL.  The client
 signs in there with the same `mcp.user` and `mcp.password`.
 
+### Octopus records every half-hour, not one a day
+
+Octopus publishes a day's meter readings together, and only the newest of them was recorded, so
+`consumption_kwh` and `gas_consumption` held about one half-hour a day.  Every half-hour is now
+recorded, and the first collection fills in the last seven days as far as Octopus holds them.
+Earlier days stay as they were, so a total over them is still far too low.
+
+Gas was also recorded at the electricity reading's time, which could be the wrong half-hour.  Each
+meter's reading is now recorded at its own time, so the newest point may hold only one of the two:
+a panel or query that takes the last *row* should take the last value of each field instead.
+
 ## 7.1 to 7.2
 
 ### Python 3.10 is no longer supported

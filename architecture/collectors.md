@@ -93,9 +93,10 @@ timeout. The buffer kept the points that were collected; it could not stop fewer
   handler exists. A rebuilt or renamed database, or a move between InfluxDB versions, receives
   the backlog as well as new points. A point whose source has no database any more is dropped,
   said once per source.
-- **Dedup on append** against the same worker's last line: Octopus re-serves one reading,
-  timestamp and all, for around 30 minutes. After a restart the first repeat is spooled once
-  more, which InfluxDB absorbs.
+- **Dedup on append** against the same worker's last line, for a source that re-serves one
+  reading, timestamp and all. After a restart the first repeat is spooled once more, which
+  InfluxDB absorbs. It cannot help a source that writes several points a collection: Octopus
+  remembers what it has written itself (see below).
 - **Live signals are never spooled, and take the same path as everything else.**
   `use_buffer=False` - the `collector_status` heartbeat and Hue's device-class annotations -
   makes an entry marked live, in a short queue of its own. The send path takes that queue first,
@@ -247,6 +248,18 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
 - **The API is `api.oegb-kraken.energy`** (`OCTOPUS_BASE_URL`). Octopus moved it from
   `api.octopus.energy`, which answers some requests with "This API address has changed" naming
   this host, GraphQL with a 410 and REST with a 200 whose body is only errors.
+- **Every collection reads the newest `CONSUMPTION_READINGS` of each meter, not the newest one.**
+  Octopus publishes a day's readings together: read on 16 December 2026 at 09:00Z, the newest was
+  15 December 00:00Z with every half-hour before it present. Asking for one (`page_size=1`, as it
+  first did) therefore stored one half-hour a day, always midnight's, and logged nothing.
+- **Each reading is stamped at its own start, the two meters' separately.** In the same answers the
+  newest gas reading was a half-hour behind the newest electricity one, so writing gas at the
+  electricity reading's time put it in the wrong half-hour. `get_data()` returns the newest of each;
+  `send_data()`, called with neither data nor a timestamp, writes the points.
+- **Only new or revised readings are written.** The handler remembers what it has written, because the
+  writer's dedup compares one line and a week is 336. A new handler writes the week again.
+- **The newest point can lack a field**, so `MCP_LATEST_POINTS` has a current-state read look back
+  over a day of points for it, and report that field with an `as_of` of its own.
 - **The tariff is looked up from the account** (`tariff()`, `_discover_tariff()`): a token from
   the account key (`obtainKrakenToken`), the accounts it can see (`viewer`), then each account's
   active electricity agreements, taking the one import tariff in force now for the configured

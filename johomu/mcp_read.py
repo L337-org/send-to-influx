@@ -1359,23 +1359,34 @@ def _run_query_history(handler, schema, field, start, end, aggregation, group_by
 
 
 def _latest_recorded(handler):
-    """Read the most recent recorded point for a non-live source from InfluxDB.
+    """Read the most recent recorded value of each field of a non-live source from InfluxDB.
+
+    From the newest point, and where the source's ``MCP_LATEST_POINTS`` allows more, from the
+    newest of those points that has the field.
 
     Args:
         handler (DataHandler): a constructed DataHandler (caller owns its session)
 
     Returns:
-        tuple: ``({field: value}, as_of)`` with as_of in unix seconds or None; empty dict when nothing is recorded
+        tuple: ``({field: value}, as_of, {field: its own as_of})``, times in unix seconds or
+            None. The last holds only the fields taken from a point older than the newest. Both
+            dicts are empty when nothing is recorded
     """
     influx_settings = handler.settings["influx"]
     db = resolve_db(handler.source_settings, influx_settings)
     measurement = handler.MCP_MEASUREMENT or handler.source
     fields = discover_measurement_keys(handler.session, influx_settings, db, measurement).field_names
     if not fields:
-        return {}, None
-    query = build_latest_query(measurement, handler.mcp_tag_filters(), fields)
+        return {}, None, {}
+    query = build_latest_query(measurement, handler.mcp_tag_filters(), fields, limit=handler.MCP_LATEST_POINTS)
     columns, values = single_series(run_query(handler.session, influx_settings, db, query))
-    return _row_to_state(fields, columns, values)
+    data, as_of = _row_to_state(fields, columns, values)
+    older = {}
+    for row in values[1:]:
+        found, stamp = _row_to_state(fields - data.keys(), columns, [row])
+        data.update(found)
+        older.update(dict.fromkeys(found, stamp))
+    return data, as_of, older
 
 
 def _row_to_state(fields, columns, values):
@@ -1576,9 +1587,14 @@ def _instance_state(handler):  # noqa: DOC502
     if handler.MCP_LIVE_STATE:
         data = handler.get_data() or {}
         as_of = int(datetime.datetime.now(datetime.UTC).timestamp())
+        older = {}
     else:
-        data, as_of = _latest_recorded(handler)
-    return _annotate_state(handler, data), as_of
+        data, as_of, older = _latest_recorded(handler)
+    annotated = _annotate_state(handler, data)
+    for name, stamp in older.items():
+        # Said on the field, because the reading's own as_of is the newest point's.
+        annotated[name]["as_of"] = stamp
+    return annotated, as_of
 
 
 def _annotate_state(handler, data):
@@ -2148,9 +2164,9 @@ def register_read_tools(server, settings, settings_file=None):
         """Read a source's state *now* - is the light on, is the door locked, what is
         the power draw at this moment.
 
-        Use this rather than `query_history` (trends, and "when did X change") or
-        `get_data_range` (how far back the records go); it covers every configured
-        source, where `hue_list_devices` covers only Hue's controllable devices.
+        Use this rather than `query_history` (trends, "when did X change") or
+        `get_data_range` (how far back records go); it covers every source, where
+        `hue_list_devices` covers only Hue's controllable devices.
 
         Most sources are read live from the device or API (Hue bridge, Nuki,
         MyEnergi, weather, carbon intensity); Speedtest and Octopus instead return
@@ -2161,7 +2177,8 @@ def register_read_tools(server, settings, settings_file=None):
         `source` is a name from `list_sources`; an unknown one is an error. Returns
         `state` and `as_of` (unix seconds) with a `fields` map of each field's value
         plus any `unit` and decoded `label`, so a lock state reads back as 'locked'
-        rather than a bare number. Where a source has several producers (Hue bridges,
+        rather than a bare number. A field's own `as_of` marks an older value than
+        the rest. Where a source has several producers (Hue bridges,
         Nuki locks, Speedtest hosts) the fields are grouped per producer under
         `instances` instead, even when there is only one. An unreachable producer
         carries an `error` there while the rest still report fields; only when every
