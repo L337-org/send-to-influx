@@ -490,6 +490,61 @@ def test_every_tool_the_maintainer_scripts_need_is_a_dependency():
     assert not missing, "\n".join(missing)
 
 
+# What the RPM's install scripts run, and the package each comes from on Fedora and Enterprise
+# Linux.  None means nothing to require: systemctl, whose every call is guarded.
+RPM_SCRIPT_TOOLS = {
+    "getent": "glibc-common",
+    "groupadd": "shadow-utils",
+    "useradd": "shadow-utils",
+    "find": "findutils",
+    "runuser": "util-linux",
+    **dict.fromkeys(("basename", "cp", "install", "ln", "rm", "rmdir", "uname"), "coreutils"),
+    "systemctl": None,
+}
+SHELL_WORDS = {"command", "do", "done", "echo", "exit", "fi", "if", "read", "then", "while"}
+
+
+def _rpm_scripts(spec):
+    """Each install script in the spec, by its section's name, without comments or joined lines.
+
+    Args:
+        spec (str): johomu.spec's text.
+
+    Returns:
+        dict: ``{"pre": text, "post": text, ...}``
+    """
+    sections = re.split(r"^%(pre|post|preun|postun|posttrans|description|install|files)\b.*$", spec, flags=re.MULTILINE)
+    scripts = {}
+    for name, text in zip(sections[1::2], sections[2::2], strict=True):
+        if name not in ("description", "install", "files"):
+            scripts[name] = re.sub(r"^\s*#.*$", "", text, flags=re.MULTILINE).replace("\\\n", " ")
+    return scripts
+
+
+def test_every_tool_the_rpm_scripts_run_is_required():
+    """The spec names the package of every program an install script runs, for that script.
+
+    Automatic dependencies are off in this package, so nothing else would, and a minimal system
+    without the program fails halfway through an install.  A command this does not know fails it
+    too, so a script that starts running another has to say where that one comes from.
+    """
+    spec = (REPO_ROOT / "packaging/rpm/johomu.spec").read_text(encoding="utf-8")
+    scripts = _rpm_scripts(spec)
+    assert set(scripts) == {"pre", "post", "preun", "postun", "posttrans"}
+    problems = []
+    for section, text in scripts.items():
+        required = set(re.findall(rf"^Requires\({section}\):\s*(\S+)", spec, re.MULTILINE))
+        # What runuser runs is a command too, and the words of a message are not.
+        text = re.sub(r'"[^"$]*"', '""', text.replace("runuser -u johomu -- ", "runuser; "))
+        started = re.findall(r"(?:^|[;|&]|\$\(|\b(?:then|do|if)\s)\s*([a-z][\w-]*)(?![\w=-])", text, re.MULTILINE)
+        for tool in sorted(set(started) - SHELL_WORDS):
+            if tool not in RPM_SCRIPT_TOOLS:
+                problems.append(f"%{section} runs {tool}, which RPM_SCRIPT_TOOLS does not name")
+            elif RPM_SCRIPT_TOOLS[tool] and RPM_SCRIPT_TOOLS[tool] not in required:
+                problems.append(f"%{section} runs {tool}, but no Requires({section}) names {RPM_SCRIPT_TOOLS[tool]}")
+    assert not problems, "\n".join(problems)
+
+
 # The header block every non-test module carries. CS.9.5 makes this a test rather than a habit:
 # the MCP modules arrived later than the collectors and could as easily have landed without it,
 # and a convention only review enforces is one that drifts between reviewers.
@@ -813,6 +868,13 @@ def test_the_release_signs_the_rpm_away_from_everything_else():
     job = workflow["jobs"]["sign-and-attach-rpm"]
     assert job.get("environment") == "rpm-signing"
     assert job.get("needs") == ["build-and-release"]
+    # The build job's last step starts the apt repository's update.  If only that fails, the RPM
+    # must still be signed, so this goes by whether there is one to sign and not by the job.
+    assert job.get("if") == "${{ !cancelled() && needs.build-and-release.outputs.unsigned-rpm != '' }}"
+    build = workflow["jobs"]["build-and-release"]
+    assert build["outputs"] == {"unsigned-rpm": "${{ steps.unsigned-rpm.outputs.artifact-id }}"}
+    (upload,) = [step for step in build["steps"] if step.get("id") == "unsigned-rpm"]
+    assert upload["with"]["name"] == job["steps"][0]["with"]["name"]
 
     used = [str(step.get("uses", step.get("run"))).split("@")[0] for step in job["steps"]]
     shared = "L337-org/github-workflows/actions/"

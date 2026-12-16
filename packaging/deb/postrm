@@ -48,7 +48,7 @@ fi
 
 # postinst creates the venv symlinks itself - the python3.X -> python3 ones and the
 # abi3 <name>.so.<arch> -> <name>.so ones (see
-# build-deb.sh), so dpkg doesn't know about them and won't remove them - which
+# payload.sh), so dpkg doesn't know about them and won't remove them - which
 # would leave /opt/johomu behind as a directory of dangling symlinks after
 # the package's own files are gone. Runs on remove as well as purge: the venv is
 # package-owned either way, and nothing user-created lives under it.

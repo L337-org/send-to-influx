@@ -59,7 +59,7 @@ echo "=== $(. /etc/os-release && echo "$PRETTY_NAME"), $(uname -m), $(rpm --vers
 
 if [ -n "$KEY" ]; then
     echo "=== scenario: the signature ==="
-    # Enforced, as Fedora does by default and Enterprise Linux 10 does not.
+    # Enforced here, because whether rpm does so by default depends on the distribution.
     enforce=(--define '_pkgverify_level all')
     if quietly rpm -i --nodeps "${enforce[@]}" "$NEW"; then fail "the package installed without its key"; fi
     grep -q "does not verify" /tmp/last-output || fail "the package was refused for some other reason than its signature"
@@ -125,11 +125,17 @@ pass "upgraded: restarted, still enabled, configuration untouched, nothing left 
 echo "=== scenario: upgrade a service waiting to restart, and a stopped one ==="
 quietly dnf downgrade -y "$OLDER" || fail "dnf could not go back to the older package"
 wait_for "the service running the older version" mcp_answers
+# Far longer than this test waits, so only the package can bring the service back.
+mkdir -p /run/systemd/system/johomu.service.d
+printf '[Service]\nRestartSec=600\n' >/run/systemd/system/johomu.service.d/test-restart.conf
+systemctl daemon-reload
 systemctl kill -s KILL johomu
 is_activating() { [ "$(systemctl is-active johomu)" = activating ]; }
 wait_for "the service waiting to restart" is_activating
 quietly dnf upgrade -y "$NEW" || fail "dnf could not upgrade the package"
 wait_for "the crashed service running again after the upgrade" mcp_answers
+rm -r /run/systemd/system/johomu.service.d
+systemctl daemon-reload
 systemctl stop johomu
 quietly dnf downgrade -y "$OLDER" || fail "dnf could not go back to the older package"
 quietly dnf upgrade -y "$NEW" || fail "dnf could not upgrade the package"

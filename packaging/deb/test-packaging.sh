@@ -1037,10 +1037,14 @@ fi
 [ "$(stat -c '%U:%G %a' "$SETTINGS")" = "root:johomu 640" ] || fail "settings.yaml is $(stat -c '%U:%G %a' "$SETTINGS"), not root:johomu 640"
 [ "$(stat -c '%U:%G' "$COLLECTORS")" = "johomu:johomu" ] || fail "collectors.yaml is owned by $(stat -c '%U:%G' "$COLLECTORS"), not the service user"
 [ "$(stat -c '%U' /opt/johomu)" = root ] || fail "/opt/johomu not root-owned"
-writable="$(find /opt/johomu /usr/share/johomu ! -type l \( -perm /022 -o ! -user root \))"
+# Only what the package installed: the bytecode Python has cached by now takes the umask of
+# whoever ran johomu as root.
+writable="$(dpkg -L johomu | while IFS= read -r path; do
+    [ -L "$path" ] || find "$path" -maxdepth 0 \( -perm /022 -o ! -user root \)
+done)"
 [ -z "$writable" ] || fail "someone other than root can change the package's files: $writable"
 # abi3 extensions (cryptography, via the mcp SDK's pyjwt[crypto]) ship one wheel
-# per architecture whose .so name carries no architecture tag, so build-deb.sh
+# per architecture whose .so name carries no architecture tag, so payload.sh
 # stages both as <name>.so.<arch> and postinst links the host's own. Assert the
 # whole chain, because every link in it fails silently: both variants present in
 # the package, the link created, pointing at THIS host's architecture, and - the

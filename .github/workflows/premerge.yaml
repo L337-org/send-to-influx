@@ -492,8 +492,8 @@ jobs:
 
   rpm-build:
     # Built once, the way release.yaml builds it, and installed by rpm-verify on each supported
-    # distribution.  A required check itself, for deb-build's reason: a failed build skips the jobs
-    # after it, and a skipped job satisfies a required check.
+    # distribution.  It must be a required check itself, for deb-build's reason: a failed build
+    # skips the jobs after it, and a skipped job satisfies a required check.
     runs-on: [ubuntu-latest]
     name: Build .rpm
     timeout-minutes: 15
@@ -509,6 +509,17 @@ jobs:
         uses: L337-org/github-workflows/actions/apt-install@v2
         with:
           packages: rpm
+
+      # A release builds both formats in one checkout, so neither may leave behind anything that
+      # stops or changes the other.
+      - name: Build the .deb first, as a release does
+        run: |
+          packaging/deb/build-deb.sh "$RUNNER_TEMP/johomu.deb"
+          left="$(git status --porcelain --ignored)"
+          if [ -n "$left" ]; then
+            echo "::error::building the .deb left these in the source tree: $left"
+            exit 1
+          fi
 
       - name: Build .rpm package
         run: packaging/rpm/build-rpm.sh dist

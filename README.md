@@ -798,12 +798,11 @@ under the packaged systemd service.
 
 Using the .rpm package
 ----------------------
-Each release has an `.rpm` beside the `.deb`, for the current Fedora and for Enterprise Linux 10.
-It installs the same files and the same systemd service.  It is tested on Fedora and CentOS
-Stream 10, on x86_64 and arm64.  Enterprise Linux 9 is not supported, because its `python3` is
+Each release has an `.rpm` beside the `.deb`, for the current Fedora and for Enterprise Linux 10,
+on x86_64 and arm64.  It installs the same files and the same systemd service.  Enterprise Linux 9 is not supported, because its `python3` is
 older than johomu needs.
 
-There is no dnf repository yet, so download the `.rpm` from the
+Download the `.rpm` from the
 [Releases page](https://github.com/L337-org/johomu/releases), then trust the key it is signed with
 and install it:
 
@@ -830,8 +829,8 @@ in these ways:
       sudo userdel johomu
 
 To build it yourself, run `packaging/rpm/build-rpm.sh` on a Linux machine with `rpmbuild`,
-[uv](https://docs.astral.sh/uv/) and `/usr/bin/python3` at 3.11 or later.  The result is not signed,
-which `dnf install` accepts with a warning and `rpm -i` refuses on Fedora.
+[uv](https://docs.astral.sh/uv/) and `/usr/bin/python3` at 3.11 or later.  The result is not signed, so
+a system set to require package signatures refuses it.
 
 Remote MCP server
 -----------------

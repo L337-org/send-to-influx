@@ -92,7 +92,7 @@ fi
 mkdir -p "$REPO_ROOT/dist"
 
 # Always build from a copy with the version rewritten, never from the work tree
-# itself: build-deb.sh installs the source and then reads the version back out of
+# itself: payload.sh installs the source and then reads the version back out of
 # the installed metadata, so stamping the copy is what makes `johomu --version`
 # agree with the package version - and doing it in a copy means the work tree is
 # never modified, even transiently. The stamping is the release workflow's own
@@ -131,9 +131,7 @@ if [ "$MODE" = container ]; then
             /opt/uv/bin/pip install --quiet "uv$UV_FLOOR"
             export PATH="/opt/uv/bin:$PATH"
             cp -r /src /build && cd /build
-            # Stale setuptools output would be used in preference to the real
-            # sources (build-deb.sh aborts if it sees any) - and .venv/.git are
-            # just dead weight in the copy.
+            # None of these is wanted in the copy, and payload.sh uses none of them.
             rm -rf build *.egg-info dist .venv .git
             [ "$STAMP" = 0 ] || python3 scripts/stamp-prerelease-version.py "$PY_VERSION" .
             bash packaging/deb/build-deb.sh "/out/$OUT_NAME"

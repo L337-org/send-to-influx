@@ -15,29 +15,6 @@
 #   PYTHON_MAX_SUPPORTED_MINOR  give a lib/python3.X link to the venv's one lib/python3.  Each
 #                               format makes those links its own way, so none are made here.
 
-# Refuse to build from a tree containing a stale build/ directory. Installing
-# "$REPO_ROOT" runs setuptools' build_py, which copies package sources into
-# build/lib and SKIPS any file already there that looks newer - so a leftover
-# build/ silently ships the code it holds instead of the code in the tree. Not
-# hypothetical: a locally-built package shipped pre-Nuki library code under a 4.4
-# version banner, producing "Source nuki not found" and "send_data() got an
-# unexpected keyword argument use_buffer" at runtime while every file in the
-# working tree was correct. Aborting beats deleting it: the directory is the
-# developer's, and silently shipping the wrong code is far worse than one clear
-# message.
-#
-# Deliberately NOT checking *.egg-info: it holds only metadata (PKG-INFO,
-# entry_points.txt, ...) and no source copies, so it cannot shadow anything - and
-# it legitimately exists in CI, where the test job's editable install (`uv sync`) creates it
-# in the same workspace the .deb is then built from.
-if [ -e "$REPO_ROOT/build" ] && [ "${ALLOW_STALE_BUILD_DIR:-0}" != "1" ]; then
-    echo "error: stale Python build directory: $REPO_ROOT/build" >&2
-    echo "(set ALLOW_STALE_BUILD_DIR=1 to override, e.g. if a future toolchain" >&2
-    echo "legitimately creates it during the build itself.)" >&2
-    echo "setuptools would copy code from there in preference to the current sources," >&2
-    echo "shipping the wrong code. Remove it and re-run:  rm -rf '$REPO_ROOT/build'" >&2
-    exit 1
-fi
 # The Python distribution the venv installs, `[project].name` in pyproject.toml, which is not the
 # Debian package name above.
 DIST_NAME="johomu"
@@ -85,8 +62,17 @@ uv export --project "$REPO_ROOT" --locked --no-dev --no-emit-project \
 # should share an inode with a cache the steps below would then be editing through.
 uv pip install --python "$PKG_ROOT/opt/johomu/venv/bin/python" --link-mode=copy \
     --require-hashes --no-deps --quiet -r "$LOCKED_REQUIREMENTS"
+# The package itself is installed from a copy, because setuptools writes build/ into the tree it
+# installs and, in preference to a source file that looks older, ships whatever an earlier build/
+# holds: a package once shipped old library code that way under a new version.  The copy leaves
+# any build/ behind and takes the new one with it, so neither an old build nor the other format's
+# reaches this one.
+SOURCE_COPY="$BUILD_DIR/source"
+mkdir "$SOURCE_COPY"
+tar -C "$REPO_ROOT" --exclude=./build --exclude=./dist --exclude=./.git --exclude=./.venv -cf - . \
+    | tar -C "$SOURCE_COPY" -xf -
 uv pip install --python "$PKG_ROOT/opt/johomu/venv/bin/python" --link-mode=copy \
-    --no-deps --quiet "$REPO_ROOT"
+    --no-deps --quiet "$SOURCE_COPY"
 
 # uv's own lock on the venv, left behind empty and writable by everyone.
 rm -f "$PKG_ROOT/opt/johomu/venv/.lock"

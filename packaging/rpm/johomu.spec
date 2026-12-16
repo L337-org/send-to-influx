@@ -27,10 +27,13 @@ AutoReqProv:    no
 Requires:       python3 >= 3.%{johomu_python_min}
 Requires:       python3 < 3.%{johomu_python_end}
 # What the scripts below run.  systemd is not required, as in the .deb: each call is guarded.
+# tests/test_repo_hygiene.py checks these against the scripts.
+Requires(pre):  glibc-common
 Requires(pre):  shadow-utils
 Requires(post): coreutils
 Requires(post): findutils
 Requires(post): util-linux
+Requires(postun): coreutils
 Suggests:       mosquitto
 # %%pre creates these.  rpm 4.19 and later make a package that gives files to a user require that
 # user, by these names, when they build it.

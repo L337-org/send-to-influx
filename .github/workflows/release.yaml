@@ -29,6 +29,9 @@ jobs:
     # quietly fail to complete. The `report-cancelled-as-failure` job below converts the
     # cancellation into a real failure so it is actually reported.
     timeout-minutes: 30
+    outputs:
+      # Empty unless there is a package to sign.
+      unsigned-rpm: ${{ steps.unsigned-rpm.outputs.artifact-id }}
     steps:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,6 +110,7 @@ jobs:
         run: packaging/rpm/build-rpm.sh dist-rpm
 
       - name: Upload the unsigned .rpm for the job that signs it
+        id: unsigned-rpm
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: johomu-rpm-unsigned
@@ -146,10 +150,14 @@ jobs:
 
   sign-and-attach-rpm:
     # A job of its own so that the organisation's RPM key is never in the one that runs the tests
-    # and every dependency: this one runs only the shared actions.  The environment gives the key
-    # to v* tags alone, which only an admin can create.  If this job fails, the .deb is already on
-    # the release, and re-running only the failed job signs the same build.
+    # and every dependency: this one runs only the shared actions.  For that to hold, the
+    # rpm-signing environment must be limited to v* tags (Settings > Environments), and a tag
+    # ruleset must limit who creates those (Settings > Rules).  If this job fails, the .deb is
+    # already on the release, and re-running only this job signs the same build.
     needs: [build-and-release]
+    # Not only when that job succeeds: its last step starts the apt repository's update, and a
+    # failure there says nothing about this package.
+    if: ${{ !cancelled() && needs.build-and-release.outputs.unsigned-rpm != '' }}
     runs-on: [ubuntu-latest]
     name: Sign the .rpm and attach it to the release
     environment: rpm-signing
