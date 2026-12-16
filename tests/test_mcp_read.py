@@ -1132,7 +1132,6 @@ class TestCurrentStateResult:
                 return_value=[QuerySeries({}, ["time", "download", "ping"], [[1700, None, 12.5]])],
             ),
         ):
-            handler.MCP_LATEST_POINTS = 1
             result = current_state_result("speedtest", {"sources": ["speedtest"]}, None)
         # Critical: a non-live source's get_data() (a full speed test) is never run.
         handler.get_data.assert_not_called()
@@ -1153,39 +1152,52 @@ class TestCurrentStateOfFieldsStampedApart:
         "sources": ["octopus"],
     }
 
-    def _state(self, rows):
+    def _state(self, newest, **alone):
+        """Read current state, with the newest point and each field's own newest given."""
         from johomu.octopus import Octopus
 
         with patch("johomu.influx.load_settings", return_value=self.SETTINGS):
             handler = Octopus("octopus")
         handler.session = MagicMock()
-        fields = {"consumption_kwh", "gas_consumption"}
+        fields = ["consumption_kwh", "gas_consumption"]
+        queries = []
+
+        def answer(_session, _settings, _db, query):
+            queries.append(query)
+            asked = [name for name in fields if f'"{name}"' in query]
+            if len(asked) > 1:
+                return [QuerySeries({}, ["time", *fields], [newest])] if newest else []
+            return [QuerySeries({}, ["time", *asked], [alone[asked[0]]])] if asked[0] in alone else []
+
         with (
             patch("johomu.mcp_common.get_class", return_value=handler),
-            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys(fields)),
-            patch(
-                "johomu.mcp_read.run_query",
-                return_value=[QuerySeries({}, ["time", "consumption_kwh", "gas_consumption"], rows)],
-            ) as query,
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys(set(fields))),
+            patch("johomu.mcp_read.run_query", side_effect=answer),
         ):
-            return current_state_result("octopus", self.SETTINGS, None), query.call_args[0][3]
+            return current_state_result("octopus", self.SETTINGS, None), queries
 
-    def test_a_field_the_newest_point_lacks_comes_from_the_newest_that_has_it(self):
-        result, query = self._state([[5400, 0.137, None], [3600, 0.205, 0.5], [1800, 0.3, 0.9]])
+    def test_a_field_the_newest_point_lacks_comes_from_its_own_newest(self):
+        result, queries = self._state([5400, 0.137, None], gas_consumption=[3600, 0.5])
         assert result["as_of"] == 5400
         assert result["fields"] == {
             "consumption_kwh": {"value": 0.137, "unit": "kWh"},
             "gas_consumption": {"value": 0.5, "unit": "kWh or m³", "as_of": 3600},
         }
-        assert query.endswith("ORDER BY time DESC LIMIT 336"), "a week: the rate runs days ahead of the readings"
+        assert len(queries) == 2
 
     def test_a_field_in_the_newest_point_carries_no_time_of_its_own(self):
-        result, _ = self._state([[5400, 0.137, 0.0], [3600, 0.205, 0.5]])
+        result, queries = self._state([5400, 0.137, 0.0])
         assert result["fields"]["gas_consumption"] == {"value": 0.0, "unit": "kWh or m³"}
+        assert len(queries) == 1, "nothing is missing, so nothing more is asked"
 
-    def test_a_field_in_none_of_them_is_omitted(self):
-        result, _ = self._state([[5400, 0.137, None], [3600, 0.205, None]])
+    def test_a_field_recorded_nowhere_is_omitted(self):
+        result, _ = self._state([5400, 0.137, None])
         assert set(result["fields"]) == {"consumption_kwh"}
+
+    def test_nothing_recorded_asks_once(self):
+        result, queries = self._state(None)
+        assert result["fields"] == {} and result["as_of"] is None
+        assert len(queries) == 1
 
 
 class TestInstancedReadsWithARealHandler:

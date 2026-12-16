@@ -285,9 +285,6 @@ class DataHandler:
             MCP client.
         MCP_LIVE_STATE (bool): True - whether a current-state read may call ``get_data()``
             live. False where a live read is expensive or no fresher than InfluxDB.
-        MCP_LATEST_POINTS (int): 1 - how many of the newest recorded points a current-state read
-            looks through for each field, where MCP_LIVE_STATE is False. More than one only
-            where fields are stamped at times of their own, so the newest point can lack some.
         MINIMUM_INTERVAL (int or None): None on the base - the shortest interval, in
             seconds, at which anything may go live to this source. Every shipped source
             names one; None falls back to the operator's collection ``interval``.
@@ -386,11 +383,6 @@ class DataHandler:
     # - for those, current-state reads the latest recorded point from InfluxDB
     # instead of ever calling get_data().
     MCP_LIVE_STATE = True
-    # How many of the newest recorded points a current-state read looks through for each field,
-    # where MCP_LIVE_STATE is False. One, because a source normally writes every field in one
-    # point and a field missing from the newest is no longer reported; raised by a source whose
-    # fields arrive at times of their own.
-    MCP_LATEST_POINTS = 1
     # The shortest interval, in seconds, at which anything may go live to this source -
     # the bound a control loop honours when its input is stale. It belongs to the source
     # rather than to the operator's collection cadence, because it describes what the far

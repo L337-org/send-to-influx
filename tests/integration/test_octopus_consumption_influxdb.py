@@ -92,10 +92,11 @@ def test_every_half_hour_reads_back_and_gas_is_found_behind_electricity(metered)
     }
 
 
-def test_readings_two_days_behind_a_rate_for_every_half_hour_are_still_the_current_state(metered):
+def test_a_meter_silent_for_over_a_week_is_still_reported_with_the_time_it_last_spoke(metered):
+    """Found in review: a lookback of a week of points held only rates by then, and dropped it."""
     settings_file, _, _ = metered
     now = int(time.time()) // HALF * HALF
-    newest = now - 100 * HALF
+    newest = now - 400 * HALF
     for slot in range(newest + HALF, now + HALF, HALF):
         with patch("johomu.octopus.time.time", return_value=slot + 60):
             _collect(settings_file, [(newest, 0.25)], [(newest - HALF, 0.5)], rate=18.5)

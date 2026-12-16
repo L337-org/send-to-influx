@@ -249,22 +249,18 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
   `api.octopus.energy`, which answers some requests with "This API address has changed" naming
   this host, GraphQL with a 410 and REST with a 200 whose body is only errors.
 - **Every collection reads the newest `CONSUMPTION_READINGS` of each meter, not the newest one.**
-  Octopus publishes a day's readings together: read on 16 December 2026 at 09:00Z, the newest was
-  15 December 00:00Z with every half-hour before it present. Asking for one (`page_size=1`, as it
-  first did) therefore stored one half-hour a day, always midnight's, and logged nothing.
-- **Each reading is stamped at its own start, the two meters' separately.** In the same answers the
-  newest gas reading was a half-hour behind the newest electricity one, so writing gas at the
-  electricity reading's time put it in the wrong half-hour. `get_data()` returns the newest of each;
-  `send_data()`, called with neither data nor a timestamp, writes the points.
+  Octopus publishes a day's readings together, so the newest alone is one half-hour a day, and
+  nothing is logged about the rest.
+- **Each reading is stamped at its own start, the two meters' separately.** Their newest readings can
+  be for different half-hours. `get_data()` returns the newest of each; `send_data()`, called with
+  neither data nor a timestamp, writes the points.
 - **Only new or revised readings are written.** The handler remembers what it has written, because the
-  writer's dedup compares one line and a week is 336. A new handler writes the week again.
+  writer's dedup compares one line and a collection holds many. A new handler writes them all again.
 - **The current rate is asked for with both ends of the half-hour, and stamped at its start.** The
-  answer is newest first, so `period_from` alone with `page_size=1` gave the furthest price ahead:
-  at 09:18Z on 16 December 2026, Agile's for 22:30Z, and Intelligent Octopus Go's night rate. It was
-  also stamped at the newest reading's time, a day before it applied.
-- **The newest point usually lacks the readings**, which are a day or two behind the rate, so
-  `MCP_LATEST_POINTS` has a current-state read look back over a week of points for each field, and
-  report an older one with an `as_of` of its own.
+  answer is newest first, so without `period_to` the one rate asked for is the furthest ahead
+  published, not the current one.
+- **The newest point usually lacks the readings**, which are a day or two behind the rate. A query
+  that takes one row for every field does not find them; current state reads each from its own newest.
 - **The tariff is looked up from the account** (`tariff()`, `_discover_tariff()`): a token from
   the account key (`obtainKrakenToken`), the accounts it can see (`viewer`), then each account's
   active electricity agreements, taking the one import tariff in force now for the configured

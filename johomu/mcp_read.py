@@ -1361,8 +1361,9 @@ def _run_query_history(handler, schema, field, start, end, aggregation, group_by
 def _latest_recorded(handler):
     """Read the most recent recorded value of each field of a non-live source from InfluxDB.
 
-    From the newest point, and where the source's ``MCP_LATEST_POINTS`` allows more, from the
-    newest of those points that has the field.
+    From the newest point, then for a field that point lacks, from the newest that has it however
+    old that is: a source can stamp its fields at times of their own, and a field left out would
+    look the same as one never collected.
 
     Args:
         handler (DataHandler): a constructed DataHandler (caller owns its session)
@@ -1378,12 +1379,16 @@ def _latest_recorded(handler):
     fields = discover_measurement_keys(handler.session, influx_settings, db, measurement).field_names
     if not fields:
         return {}, None, {}
-    query = build_latest_query(measurement, handler.mcp_tag_filters(), fields, limit=handler.MCP_LATEST_POINTS)
+    query = build_latest_query(measurement, handler.mcp_tag_filters(), fields)
     columns, values = single_series(run_query(handler.session, influx_settings, db, query))
     data, as_of = _row_to_state(fields, columns, values)
     older = {}
-    for row in values[1:]:
-        found, stamp = _row_to_state(fields - data.keys(), columns, [row])
+    # A query each, because InfluxDB returns only the rows where a field it was asked for has a
+    # value: alone, a field's newest row is its newest value, with no limit on how far back.
+    for name in sorted(fields - data.keys()) if values else ():
+        query = build_latest_query(measurement, handler.mcp_tag_filters(), {name})
+        columns, values = single_series(run_query(handler.session, influx_settings, db, query))
+        found, stamp = _row_to_state({name}, columns, values)
         data.update(found)
         older.update(dict.fromkeys(found, stamp))
     return data, as_of, older

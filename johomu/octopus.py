@@ -218,8 +218,6 @@ class Octopus(DataHandler):
         MCP_DESCRIPTION (str): what this source advertises to an MCP client.
         MCP_LIVE_STATE (bool): False - readings arrive up to 24 h late, so a live API call is
             no fresher than InfluxDB and current-state reads the latest recorded point instead.
-        MCP_LATEST_POINTS (int): as ``CONSUMPTION_READINGS`` - the unit rate is for now and the
-            readings a day or two behind it, so each field is looked for over a week of points.
         MCP_FIELD_METADATA (dict): units and aggregation kinds for the three fields; both
             consumption fields are per-interval rather than meter totals.
     """
@@ -254,7 +252,6 @@ class Octopus(DataHandler):
     # ~24 h delayed, so a live API read is no fresher than InfluxDB - current-state
     # reads the latest recorded point instead of calling get_data() (see DataHandler).
     MCP_LIVE_STATE = False
-    MCP_LATEST_POINTS = CONSUMPTION_READINGS
     MCP_FIELD_METADATA = {
         # Per interval, not cumulative: summing over a range gives the total for it,
         # and a mean is the average half hour. Both are wrong to read as a meter
