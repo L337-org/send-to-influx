@@ -72,7 +72,7 @@ being deliberate about are credential storage and TLS verification:
   exposed: delete that whitelist user on the bridge, generate a new one, and store it with
   `johomu-set-credential hue-user`. Revoking on the bridge is what actually ends the exposure -
   rotating the stored copy alone does not.
-- **Packaged (`.deb`/systemd) deployments** run as a dedicated unprivileged system user with
+- **Packaged (`.deb` or `.rpm`, under systemd) deployments** run as a dedicated unprivileged system user with
   `NoNewPrivileges=true` and `ProtectSystem=strict` (mounts the filesystem read-only except for
   paths explicitly listed). The only path it can write is its own state directory,
   `/var/lib/johomu` (`StateDirectory=`); `/etc/johomu`, where the fixed settings and the

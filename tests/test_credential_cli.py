@@ -859,7 +859,7 @@ class TestCmdSetField:
 
 class TestExampleSettingsSupportsV2Install:
     """The packaged .deb ships example_settings.yaml verbatim as the fresh-install
-    settings.yaml (see build-deb.sh). postinst's debconf-driven v2 path calls
+    settings.yaml (see packaging/payload.sh). postinst's debconf-driven v2 path calls
     set_field influx.org then _rewrite_settings_field for influx.token - both need
     real (if empty) keys to exist, or a fresh v2 install silently can't be
     configured at all. This guards against that shape regressing."""

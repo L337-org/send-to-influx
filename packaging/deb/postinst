@@ -38,7 +38,7 @@ fi
 
 # Link the architecture-appropriate copy of each abi3 extension into place.
 # cryptography (via the mcp SDK's pyjwt[crypto]) ships one stable-ABI wheel per
-# architecture whose .so filename carries no architecture tag, so build-deb.sh
+# architecture whose .so filename carries no architecture tag, so payload.sh
 # cannot merge both into the shared site-packages the way it does for the
 # per-minor extensions - it stages them as <name>.so.<arch> instead and the
 # correct one is chosen here, at install time, from the host's own architecture.
@@ -228,7 +228,7 @@ fi
 # earlier version chown -R'ed the whole tree to johomu on every
 # configure, for no operational benefit.)
 
-# settings.yaml is deliberately NOT a dpkg conffile (see build-deb.sh for the
+# settings.yaml is deliberately NOT a dpkg conffile (see payload.sh for the
 # full reasoning: this script and johomu-set-credential write into it,
 # which dpkg's conffile machinery would flag as a local modification and prompt
 # about on every upgrade that ships a changed example). Instead the example
@@ -316,7 +316,7 @@ if { [ -z "$2" ] && [ "$MIGRATED" = 0 ]; } || [ "${DEBCONF_RECONFIGURE:-}" = "1"
     # $1 = section name. Back-fills a top-level section from the shipped example
     # when it's missing, into whichever file it belongs in. Needed because settings.yaml is written
     # once at install time and never rewritten by an upgrade (deliberate - see
-    # build-deb.sh), so any section added by a LATER release is absent for exactly
+    # payload.sh), so any section added by a LATER release is absent for exactly
     # the installs that have been running longest. Without this, --set-field fails
     # ("no 'mqtt:' section found") and, worse, enabling a source whose block is new
     # makes load_settings() raise a fatal ConfigError - which stops the whole

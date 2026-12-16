@@ -1,4 +1,4 @@
-"""Tests for packaging/deb/locked_wheels.py, which build-deb.sh fetches compiled wheels with."""
+"""Tests for packaging/locked_wheels.py, which payload.sh fetches compiled wheels with."""
 
 import hashlib
 import importlib.util
@@ -15,11 +15,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def _load():
     """Import the script by path: it ships with the packaging, not as a package module.
 
-    Without writing bytecode, which would leave a ``__pycache__`` in ``packaging/deb`` - a
+    Without writing bytecode, which would leave a ``__pycache__`` in ``packaging`` - a
     directory the shipped-file checks read, and one a test run should leave as it found it.
     """
-    spec = importlib.util.spec_from_file_location("locked_wheels", REPO_ROOT / "packaging" / "deb" / "locked_wheels.py")
-    assert spec is not None and spec.loader is not None, "packaging/deb/locked_wheels.py could not be loaded"
+    spec = importlib.util.spec_from_file_location("locked_wheels", REPO_ROOT / "packaging" / "locked_wheels.py")
+    assert spec is not None and spec.loader is not None, "packaging/locked_wheels.py could not be loaded"
     module = importlib.util.module_from_spec(spec)
     previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     try:
@@ -203,11 +203,11 @@ class TestFetching:
 
 
 class TestTheRealLock:
-    """The packages build-deb.sh fetches this way are in uv.lock with the wheels it needs."""
+    """The packages payload.sh fetches this way are in uv.lock with the wheels it needs."""
 
     @staticmethod
     def _build_setting(name):
-        text = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "packaging" / "payload.sh").read_text(encoding="utf-8")
         line = next(line for line in text.splitlines() if line.startswith(f"{name}="))
         return line.split("=", 1)[1].strip('"').split()
 

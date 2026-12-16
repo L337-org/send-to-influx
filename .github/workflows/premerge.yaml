@@ -489,3 +489,108 @@ jobs:
               fi
               bash /src/packaging/deb/test-packaging.sh /src/dist/johomu_*_all.deb
             '
+
+  rpm-build:
+    # Built once, the way release.yaml builds it, and installed by rpm-verify on each supported
+    # distribution.  A required check itself, for deb-build's reason: a failed build skips the jobs
+    # after it, and a skipped job satisfies a required check.
+    runs-on: [ubuntu-latest]
+    name: Build .rpm
+    timeout-minutes: 15
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # No Python from it: payload.sh builds the venv from /usr/bin/python3, as for the .deb.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Ensure rpmbuild and rpmsign are present
+        uses: L337-org/github-workflows/actions/apt-install@v2
+        with:
+          packages: rpm
+
+      - name: Build .rpm package
+        run: packaging/rpm/build-rpm.sh dist
+
+      # A lower version to upgrade from, stamped as a pre-release is, so its own metadata has the
+      # lower version too and the upgrade has files to remove, not only to replace.  Built from a
+      # copy, because the stamp changes tracked files.
+      - name: Build an older one to upgrade from
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)"
+          git worktree add --detach "$RUNNER_TEMP/older" HEAD
+          cd "$RUNNER_TEMP/older"
+          python3 scripts/stamp-prerelease-version.py "$version.dev1" .
+          RPM_VERSION_OVERRIDE="$version~dev1" packaging/rpm/build-rpm.sh "$GITHUB_WORKSPACE/dist/older"
+
+      # Pull requests cannot use the real key, so this one is made for the run and thrown away.  Of
+      # the same shape: the main key is left out of what signs, as the action requires.
+      - name: Make a throwaway signing key
+        id: key
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/key"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --passphrase '' --quick-gen-key 'johomu throwaway key' rsa4096 cert never
+          fingerprint="$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+          gpg --batch --passphrase '' --quick-add-key "$fingerprint" rsa4096 sign never
+          gpg --batch --armor --export "$fingerprint" >dist/key.asc
+          key="$(gpg --batch --pinentry-mode loopback --passphrase '' --export-secret-subkeys "$fingerprint" | base64 -w 0)"
+          echo "::add-mask::$key"
+          printf 'fingerprint=%s\nkey=%s\n' "$fingerprint" "$key" >>"$GITHUB_OUTPUT"
+
+      - name: Sign both packages, as a release does
+        uses: L337-org/github-workflows/actions/rpm-sign@v2
+        with:
+          files: dist/*.rpm dist/older/*.rpm
+          key: ${{ steps.key.outputs.key }}
+          fingerprint: ${{ steps.key.outputs.fingerprint }}
+
+      - name: Upload .rpm artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: johomu-rpm
+          path: dist
+          if-no-files-found: error
+          # Only the jobs of this run read it.
+          retention-days: 1
+
+  rpm-verify:
+    # Installs, configures, upgrades, removes and reinstalls the package with its service running
+    # under systemd, on each distribution the README says it supports and on both architectures:
+    # see packaging/rpm/test-packaging.sh.  Fedora is whichever release is current, since that is
+    # what is supported, so a new one can fail here before anything in this repository changes.
+    # A job's name: is the check name branch rulesets require, so renaming a label means updating
+    # the main ruleset in the same change.
+    needs: rpm-build
+    runs-on: ["${{ matrix.runner }}"]
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['quay.io/fedora/fedora:latest', 'quay.io/centos/centos:stream10']
+        arch: [x86_64, aarch64]
+        include:
+          - image: quay.io/fedora/fedora:latest
+            label: Fedora
+          - image: quay.io/centos/centos:stream10
+            label: CentOS Stream 10
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    name: Verify .rpm on ${{ matrix.label }} (${{ matrix.arch }})
+    timeout-minutes: 20
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the packages rpm-build made
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: johomu-rpm
+          path: dist
+
+      - name: Run the packaging scenario tests in a ${{ matrix.label }} container
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: packaging/rpm/test-in-container.sh "$IMAGE" dist/*.rpm dist/older/*.rpm dist/key.asc

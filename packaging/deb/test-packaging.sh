@@ -1037,6 +1037,8 @@ fi
 [ "$(stat -c '%U:%G %a' "$SETTINGS")" = "root:johomu 640" ] || fail "settings.yaml is $(stat -c '%U:%G %a' "$SETTINGS"), not root:johomu 640"
 [ "$(stat -c '%U:%G' "$COLLECTORS")" = "johomu:johomu" ] || fail "collectors.yaml is owned by $(stat -c '%U:%G' "$COLLECTORS"), not the service user"
 [ "$(stat -c '%U' /opt/johomu)" = root ] || fail "/opt/johomu not root-owned"
+writable="$(find /opt/johomu /usr/share/johomu ! -type l \( -perm /022 -o ! -user root \))"
+[ -z "$writable" ] || fail "someone other than root can change the package's files: $writable"
 # abi3 extensions (cryptography, via the mcp SDK's pyjwt[crypto]) ship one wheel
 # per architecture whose .so name carries no architecture tag, so build-deb.sh
 # stages both as <name>.so.<arch> and postinst links the host's own. Assert the

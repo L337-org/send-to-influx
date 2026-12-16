@@ -64,7 +64,7 @@ isn't covered here, look in `architecture/`.
 │   └── speedtest.py        # Speedtest
 ├── tests/                  # pytest suite, mirrors johomu/ one-to-one
 │   └── conftest.py         # shared fixtures (e.g. sample_settings)
-├── packaging/              # .deb + systemd packaging (see architecture/packaging.md)
+├── packaging/              # .deb, .rpm + systemd packaging (see architecture/packaging.md)
 ├── architecture/           # deep implementation reference, one file per area
 ├── example_settings.yaml   # template settings file - copy to settings.yaml to run
 └── UNITS.md                # field-by-field reference of what each source collects and its units

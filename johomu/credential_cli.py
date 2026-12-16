@@ -47,7 +47,7 @@ from johomu.credentials import (
 DEFAULT_SETTINGS_PATH = "/etc/johomu/settings.yaml"
 # The pristine example the package ships; postinst copies it into place on a fresh
 # install and --ensure-section below back-fills individual sections from it on an
-# upgrade (settings.yaml itself is never rewritten wholesale - see build-deb.sh).
+# upgrade (settings.yaml itself is never rewritten wholesale - see packaging/payload.sh).
 DEFAULT_EXAMPLE_PATH = "/usr/share/johomu/example_settings.yaml"
 # The collector settings, in the service's state directory, and the example they are back-filled
 # from, which ships beside the settings example.  See johomu/settings_split.py for which settings
@@ -1347,7 +1347,7 @@ def _ensure_section(settings_path, name, example_path):
 
     This exists because settings.yaml is created once at install time and then
     never rewritten by an upgrade (a deliberate Debian-policy choice - see
-    build-deb.sh). Any section introduced by a *later* release therefore doesn't
+    packaging/payload.sh). Any section introduced by a *later* release therefore doesn't
     exist for already-installed users, so anything that assumes it does -
     --set-field, and enabling a source whose block is new - fails on exactly the
     installs that have been running longest. Appending is safe in a way that

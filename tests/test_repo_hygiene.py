@@ -295,10 +295,10 @@ def _declared_minimum_pythons():
     assert minor, f"pythonVersion {checked_at!r} names no 3.X version"
     found["pyright pythonVersion"] = int(minor.group(1))
 
-    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    build = (REPO_ROOT / "packaging" / "payload.sh").read_text(encoding="utf-8")
     deb = re.search(r"^PYTHON_MIN_SUPPORTED_MINOR=(\d+)", build, re.M)
-    assert deb, "could not find PYTHON_MIN_SUPPORTED_MINOR in build-deb.sh"
-    found["deb PYTHON_MIN_SUPPORTED_MINOR"] = int(deb.group(1))
+    assert deb, "could not find PYTHON_MIN_SUPPORTED_MINOR in packaging/payload.sh"
+    found["packages' PYTHON_MIN_SUPPORTED_MINOR"] = int(deb.group(1))
 
     for path, name, job in _workflow_jobs():
         matrix = ((job.get("strategy") or {}).get("matrix") or {}).get("python-version")
@@ -348,10 +348,10 @@ def test_the_supported_python_floor_is_declared_consistently():
 
 
 def _minors_with_bundled_wheels():
-    """The Python minors build-deb.sh bundles compiled wheels for, as a set of ints."""
-    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    """The Python minors payload.sh bundles compiled wheels for, as a set of ints."""
+    build = (REPO_ROOT / "packaging" / "payload.sh").read_text(encoding="utf-8")
     bundled = re.search(r'^COMPILED_WHEEL_MINORS="([\d ]+)"', build, re.M)
-    assert bundled, "could not find COMPILED_WHEEL_MINORS in build-deb.sh"
+    assert bundled, "could not find COMPILED_WHEEL_MINORS in packaging/payload.sh"
     return {int(minor) for minor in bundled.group(1).split()}
 
 
@@ -371,7 +371,7 @@ def test_every_tested_python_has_its_compiled_wheels_in_the_deb():
     assert matrices, "no workflow job has a python-version matrix"
 
     wrong = {source: tested for source, tested in matrices.items() if tested != minors}
-    assert not wrong, f"build-deb.sh bundles wheels for 3.x minors {sorted(minors)}, but CI tests:\n  " + "\n  ".join(
+    assert not wrong, f"payload.sh bundles wheels for 3.x minors {sorted(minors)}, but CI tests:\n  " + "\n  ".join(
         f"{source}: {sorted(tested)}" for source, tested in sorted(wrong.items())
     )
 
@@ -388,7 +388,7 @@ def test_the_deb_is_installed_under_the_newest_python_it_bundles_wheels_for():
     entries = jobs[0]["strategy"]["matrix"]["include"]
     installed_under = sorted(str(entry["python"]) for entry in entries if "python" in entry)
     assert newest in installed_under, (
-        f"build-deb.sh bundles wheels up to Python {newest}, but debian-verify sets `python:` only to "
+        f"payload.sh bundles wheels up to Python {newest}, but debian-verify sets `python:` only to "
         f"{installed_under} - move that entry to {newest}"
     )
 
@@ -686,7 +686,7 @@ def test_every_command_the_installed_system_runs_is_declared():
     """The unit's ExecStart and the /usr/sbin symlinks name console scripts pyproject.toml declares.
 
     An installed system runs commands by name: the service through the unit's ExecStart, a
-    person through the symlinks build-deb.sh puts in /usr/sbin. Dropping or renaming an entry in
+    person through the symlinks payload.sh puts in /usr/sbin. Dropping or renaming an entry in
     ``[project.scripts]`` builds cleanly and passes every unit test, and the service then fails to
     start; the packaging suite would catch it only in the .deb jobs.
     """
@@ -699,11 +699,11 @@ def test_every_command_the_installed_system_runs_is_declared():
     assert starts, "found no ExecStart= in packaging/johomu.service"
     for command in starts:
         run[Path(command).name] = "the unit's ExecStart"
-    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    build = (REPO_ROOT / "packaging" / "payload.sh").read_text(encoding="utf-8")
     links = re.findall(r"^ln -s /opt/[^ ]*/venv/bin/(\S+) ", build, re.M)
-    assert links, "found no venv/bin symlink in packaging/deb/build-deb.sh; this test reads them"
+    assert links, "found no venv/bin symlink in packaging/payload.sh; this test reads them"
     for command in links:
-        run[command] = "a /usr/sbin symlink build-deb.sh makes"
+        run[command] = "a /usr/sbin symlink payload.sh makes"
 
     missing = {command: where for command, where in run.items() if command not in declared}
     assert not missing, "commands an installed system runs that pyproject.toml does not declare:\n  " + "\n  ".join(
@@ -712,18 +712,18 @@ def test_every_command_the_installed_system_runs_is_declared():
 
 
 def test_the_packaged_default_paths_are_the_unit_s():
-    """The paths build-deb.sh records for a hand run are the ones the service uses.
+    """The paths payload.sh records for a hand run are the ones the service uses.
 
     johomu run by hand on a packaged install reads its settings and state from the file
-    build-deb.sh writes into the venv (see johomu/locations.py).  If that drifted from the
+    payload.sh writes into the venv (see johomu/locations.py).  If that drifted from the
     unit's ExecStart= --settings and StateDirectory=, a hand --check-config would check files
     the service never reads and could report a clean pass.
     """
-    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    build = (REPO_ROOT / "packaging" / "payload.sh").read_text(encoding="utf-8")
     recorded = re.search(
         r"^printf '(\{.*\})\\n' \\\n\s*> \"\$PKG_ROOT/opt/johomu/venv/johomu-paths.json\"", build, re.M
     )
-    assert recorded, "found no johomu-paths.json written in packaging/deb/build-deb.sh; this test reads it"
+    assert recorded, "found no johomu-paths.json written in packaging/payload.sh; this test reads it"
     paths = json.loads(recorded.group(1))
     unit = (REPO_ROOT / "packaging" / "johomu.service").read_text(encoding="utf-8")
     settings = re.search(r"^ExecStart=\S+ .*--settings (\S+)", unit, re.M)
@@ -776,7 +776,7 @@ def test_the_release_builds_a_pre_release_with_its_own_versions():
     pre-release is published.
     """
     workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8"))
-    (steps,) = [job["steps"] for job in workflow["jobs"].values() if "steps" in job]
+    steps = workflow["jobs"]["build-and-release"]["steps"]
     names = [step.get("name", step.get("uses", "")) for step in steps]
 
     preflight_action = "L337-org/github-workflows/actions/release-preflight@"
@@ -794,6 +794,30 @@ def test_the_release_builds_a_pre_release_with_its_own_versions():
 
     (build,) = [s for s in steps if "build-deb.sh" in s.get("run", "")]
     assert build.get("env") == {"DEB_VERSION_OVERRIDE": "${{ steps.preflight.outputs.debian-version }}"}
+    # rpm orders the two spellings as Debian does.
+    (build_rpm,) = [s for s in steps if "build-rpm.sh" in s.get("run", "")]
+    assert build_rpm.get("env") == {"RPM_VERSION_OVERRIDE": "${{ steps.preflight.outputs.debian-version }}"}
+
+
+def test_the_release_signs_the_rpm_away_from_everything_else():
+    """The job holding the RPM key signs before it attaches, and runs only known actions.
+
+    The key signs for every project in the organisation.  A ``run:`` step or a checkout in its job
+    would put this repository's code, or a dependency's, beside it, and an environment named wrongly
+    is created by GitHub with no limit on who may use it.  None of this shows until a release.
+    """
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8"))
+    secret = "secrets.RPM_GPG_PRIVATE_KEY"
+    holders = [name for name, job in workflow["jobs"].items() if secret in json.dumps(job)]
+    assert holders == ["sign-and-attach-rpm"]
+    job = workflow["jobs"]["sign-and-attach-rpm"]
+    assert job.get("environment") == "rpm-signing"
+    assert job.get("needs") == ["build-and-release"]
+
+    used = [str(step.get("uses", step.get("run"))).split("@")[0] for step in job["steps"]]
+    shared = "L337-org/github-workflows/actions/"
+    assert used == ["actions/download-artifact", f"{shared}apt-install", f"{shared}rpm-sign", f"{shared}release-attach"]
+    assert "fingerprint" not in job["steps"][2]["with"], "the action's default is the organisation's key"
 
 
 def test_the_release_starts_the_apt_aggregator_once_attached():
@@ -804,7 +828,7 @@ def test_the_release_starts_the_apt_aggregator_once_attached():
     once a release is published.
     """
     workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8"))
-    (steps,) = [job["steps"] for job in workflow["jobs"].values() if "steps" in job]
+    steps = workflow["jobs"]["build-and-release"]["steps"]
     attach_action = "L337-org/github-workflows/actions/release-attach@"
     (attach,) = [s for s in steps if str(s.get("uses", "")).startswith(attach_action)]
     dispatch = {key: value for key, value in attach["with"].items() if key.startswith("dispatch-")}
