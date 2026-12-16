@@ -916,7 +916,7 @@ Nothing else needs configuring, and it starts working from the first collection.
 - **`get_current_state`** - a source's state *right now* ("is the door locked?", "which lights are
   on?"). Most sources are read live from the device; Speedtest and Octopus report their latest
   recorded reading instead. A field with an `as_of` of its own was last recorded then, before the
-  source's newest point: Octopus's gas and electricity readings do not always reach the same half-hour.
+  source's newest point: Octopus's unit rate is for now, and its meter readings are a day or two behind.
 - **`query_history`** - a field's history over a time range, either as individual points or
   aggregated (mean/max/min/sum/count/...) into buckets ("how much electricity this month vs last?",
   "when did the light go off?").

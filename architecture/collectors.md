@@ -258,8 +258,13 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
   `send_data()`, called with neither data nor a timestamp, writes the points.
 - **Only new or revised readings are written.** The handler remembers what it has written, because the
   writer's dedup compares one line and a week is 336. A new handler writes the week again.
-- **The newest point can lack a field**, so `MCP_LATEST_POINTS` has a current-state read look back
-  over a day of points for it, and report that field with an `as_of` of its own.
+- **The current rate is asked for with both ends of the half-hour, and stamped at its start.** The
+  answer is newest first, so `period_from` alone with `page_size=1` gave the furthest price ahead:
+  at 09:18Z on 16 December 2026, Agile's for 22:30Z, and Intelligent Octopus Go's night rate. It was
+  also stamped at the newest reading's time, a day before it applied.
+- **The newest point usually lacks the readings**, which are a day or two behind the rate, so
+  `MCP_LATEST_POINTS` has a current-state read look back over a week of points for each field, and
+  report an older one with an `as_of` of its own.
 - **The tariff is looked up from the account** (`tariff()`, `_discover_tariff()`): a token from
   the account key (`obtainKrakenToken`), the accounts it can see (`viewer`), then each account's
   active electricity agreements, taking the one import tariff in force now for the configured

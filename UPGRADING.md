@@ -151,8 +151,16 @@ recorded, and the first collection fills in the last seven days as far as Octopu
 Earlier days stay as they were, so a total over them is still far too low.
 
 Gas was also recorded at the electricity reading's time, which could be the wrong half-hour.  Each
-meter's reading is now recorded at its own time, so the newest point may hold only one of the two:
-a panel or query that takes the last *row* should take the last value of each field instead.
+meter's reading is now recorded at its own time.
+
+`unit_rate_p_per_kwh` was recorded at the electricity reading's time as well, a day or more before
+the price applied, and on a tariff whose price changes through the day it was the price furthest
+ahead that Octopus had published rather than the current one.  It is now the current half-hour's
+price, recorded at that half-hour.  Rates recorded before the upgrade are not corrected, so do not
+cost past usage with them.
+
+The newest point may now hold only some of the fields: a panel or query that takes the last *row*
+should take the last value of each field instead.
 
 ## 7.1 to 7.2
 

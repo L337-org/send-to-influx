@@ -1177,7 +1177,7 @@ class TestCurrentStateOfFieldsStampedApart:
             "consumption_kwh": {"value": 0.137, "unit": "kWh"},
             "gas_consumption": {"value": 0.5, "unit": "kWh or m³", "as_of": 3600},
         }
-        assert query.endswith("ORDER BY time DESC LIMIT 48")
+        assert query.endswith("ORDER BY time DESC LIMIT 336"), "a week: the rate runs days ahead of the readings"
 
     def test_a_field_in_the_newest_point_carries_no_time_of_its_own(self):
         result, _ = self._state([[5400, 0.137, 0.0], [3600, 0.205, 0.5]])

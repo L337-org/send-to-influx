@@ -218,8 +218,8 @@ class Octopus(DataHandler):
         MCP_DESCRIPTION (str): what this source advertises to an MCP client.
         MCP_LIVE_STATE (bool): False - readings arrive up to 24 h late, so a live API call is
             no fresher than InfluxDB and current-state reads the latest recorded point instead.
-        MCP_LATEST_POINTS (int): 48 - the meters' newest readings are not always for the same
-            half-hour, so a field missing from the newest point is looked for over a day of them.
+        MCP_LATEST_POINTS (int): as ``CONSUMPTION_READINGS`` - the unit rate is for now and the
+            readings a day or two behind it, so each field is looked for over a week of points.
         MCP_FIELD_METADATA (dict): units and aggregation kinds for the three fields; both
             consumption fields are per-interval rather than meter totals.
     """
@@ -254,7 +254,7 @@ class Octopus(DataHandler):
     # ~24 h delayed, so a live API read is no fresher than InfluxDB - current-state
     # reads the latest recorded point instead of calling get_data() (see DataHandler).
     MCP_LIVE_STATE = False
-    MCP_LATEST_POINTS = 48
+    MCP_LATEST_POINTS = CONSUMPTION_READINGS
     MCP_FIELD_METADATA = {
         # Per interval, not cumulative: summing over a range gives the total for it,
         # and a mean is the average half hour. Both are wrong to read as a meter
@@ -546,9 +546,10 @@ class Octopus(DataHandler):
         on the meter type (kWh for SMETS1 Secure meters, m3 for SMETS2 meters), so it is sent
         unconverted as ``gas_consumption``. The current electricity unit rate is also collected
         for the tariff ``tariff()`` finds: the account's, or the settings' where the lookup fails.
+        It is kept at the start of the current half-hour, the time it is the price for, and so in
+        a later point than any reading.
 
-        Also sets ``self.timestamp`` to the newest electricity reading's own interval start, which
-        the unit rate is written at.
+        Also sets ``self.timestamp`` to the newest electricity reading's own interval start.
 
         Returns:
             dict: ``consumption_kwh`` for the most recent half hour, plus ``gas_consumption``
@@ -589,13 +590,13 @@ class Octopus(DataHandler):
         tariff = self.tariff()
         if tariff is not None:
             product_code, tariff_code = tariff
-            slot_min = (now.minute // 30) * 30
-            slot_start = now.replace(minute=slot_min, second=0, microsecond=0)
-            period_from = slot_start.strftime("%Y-%m-%dT%H:%M:%SZ")
+            slot = int(time.time() // RATE_SLOT_SECONDS) * RATE_SLOT_SECONDS
             try:
+                # Bounded at both ends: the answer is newest first, so without an end the one
+                # rate asked for is the furthest ahead Octopus has published, not the current one.
                 result = self._get(
-                    f"products/{product_code}/electricity-tariffs/{tariff_code}/"
-                    f"standard-unit-rates/?period_from={period_from}&page_size=1"
+                    f"products/{product_code}/electricity-tariffs/{tariff_code}/standard-unit-rates/"
+                    f"?period_from={_utc(slot)}&period_to={_utc(slot + RATE_SLOT_SECONDS)}&page_size=1"
                 )
             except SourceConnectionError as e:
                 # Tolerated: the rate is optional and the consumption already read is not, so a
@@ -629,8 +630,7 @@ class Octopus(DataHandler):
             if result.get("results"):
                 rate = result["results"][0]["value_inc_vat"]
                 self.data[RATE_FIELD] = rate
-                stamp = self.timestamp if self.timestamp is not None else int(now.timestamp())
-                self._points.setdefault(stamp, {})[RATE_FIELD] = rate
+                self._points.setdefault(slot, {})[RATE_FIELD] = rate
                 self._tariff_problems.cleared(
                     "rate", "Octopus publishes the unit rate for '%s' again", self.worker_label
                 )

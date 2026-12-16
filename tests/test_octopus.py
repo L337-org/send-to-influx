@@ -313,15 +313,35 @@ class TestEveryHalfHourIsWritten:
             f"octopus,source=octopus_energy gas_consumption=0.5 {MIDNIGHT}"
         ]
 
-    def test_the_rate_joins_the_newest_electricity_reading(self, collect):
+    def test_the_rate_is_written_at_the_half_hour_it_is_the_price_for(self, collect):
+        """It was written at the newest reading's time, a day or more before it applied."""
         collect.settings["octopus"].update({"product_code": "P", "tariff_code": "T"})
-        lines = collect(
-            _readings((MIDNIGHT - 1800, 0.2), (MIDNIGHT, 0.1)), _readings(), {"results": [{"value_inc_vat": 18.5}]}
-        )
+        with patch("johomu.octopus.time.time", return_value=MIDNIGHT + 33 * 3600 + 1099):
+            lines = collect(_readings((MIDNIGHT, 0.1)), _readings(), {"results": [{"value_inc_vat": 25.85}]})
         assert lines == [
-            f"octopus,source=octopus_energy consumption_kwh=0.2 {MIDNIGHT - 1800}",
-            f"octopus,source=octopus_energy consumption_kwh=0.1,unit_rate_p_per_kwh=18.5 {MIDNIGHT}",
+            f"octopus,source=octopus_energy consumption_kwh=0.1 {MIDNIGHT}",
+            f"octopus,source=octopus_energy unit_rate_p_per_kwh=25.85 {MIDNIGHT + 33 * 3600}",
         ]
+
+    def test_only_the_current_half_hour_s_rate_is_asked_for(self, collect):
+        """Octopus answers newest first. Read live at 09:18Z on 2026-12-16 with no period_to, Agile
+        region C gave the 22:30Z price, 23.4, and with it the 09:00Z price, 25.85."""
+        collect.settings["octopus"].update({"product_code": "P", "tariff_code": "T"})
+        with patch("johomu.octopus.time.time", return_value=MIDNIGHT + 33 * 3600 + 1099):
+            collect(_readings(), _readings(), {"results": [{"value_inc_vat": 25.85}]})
+        assert collect.urls[2].endswith(
+            "/products/P/electricity-tariffs/T/standard-unit-rates/"
+            "?period_from=2026-12-16T09:00:00Z&period_to=2026-12-16T09:30:00Z&page_size=1"
+        )
+
+    def test_the_rate_is_written_once_a_half_hour(self, collect):
+        collect.settings["octopus"].update({"product_code": "P", "tariff_code": "T"})
+        answers = (_readings((MIDNIGHT, 0.1)), _readings(), {"results": [{"value_inc_vat": 18.5}]})
+        written = []
+        for later in (0, 300, 1800):
+            with patch("johomu.octopus.time.time", return_value=MIDNIGHT + 33 * 3600 + later):
+                written.append(collect(*answers))
+        assert [len(lines) for lines in written] == [2, 0, 1]
 
     def test_a_callers_own_point_is_written_as_it_is(self, collect):
         """The heartbeat and the dispatches go through send_data() too, with data of their own."""

@@ -4,7 +4,7 @@ The unit tests show which lines the collector hands over. Nothing else showed wh
 of them: that every half-hour is there to be summed; that the two meters' readings for one
 half-hour share a point; that a revised reading, and a gas reading an older version stamped at the
 electricity reading's time, are replaced rather than kept beside the right one; and that current
-state still finds gas when the newest point has none.
+state still finds each meter's newest reading behind the unit rate, which is for now.
 
 The answers have the recorded shape in ``tests/test_octopus.py``; only InfluxDB is real. Excluded
 from the default run with the other integration tests (``pytest -m integration``).
@@ -44,12 +44,18 @@ def metered(tmp_path, influx_server, influx_database):
     return installation.settings_file, influx_server, influx_database
 
 
-def _collect(settings_file, electricity, gas):
+def _collect(settings_file, electricity, gas, rate=None):
     handler = Octopus("octopus", settings_file=settings_file)
     try:
         with (
-            patch.object(handler.session, "get", side_effect=_mock_get([_readings(*electricity), _readings(*gas)])),
-            patch.object(handler, "tariff", return_value=None),
+            patch.object(
+                handler.session,
+                "get",
+                side_effect=_mock_get(
+                    [_readings(*electricity), _readings(*gas), {"results": [{"value_inc_vat": rate}]}],
+                ),
+            ),
+            patch.object(handler, "tariff", return_value=None if rate is None else ("P", "T")),
         ):
             handler.get_data()
             handler.send_data()
@@ -83,4 +89,21 @@ def test_every_half_hour_reads_back_and_gas_is_found_behind_electricity(metered)
     assert state["fields"] == {
         "consumption_kwh": {"value": 0.25, "unit": "kWh"},
         "gas_consumption": {"value": 0.5, "unit": "kWh or m³", "as_of": newest - HALF},
+    }
+
+
+def test_readings_two_days_behind_a_rate_for_every_half_hour_are_still_the_current_state(metered):
+    settings_file, _, _ = metered
+    now = int(time.time()) // HALF * HALF
+    newest = now - 100 * HALF
+    for slot in range(newest + HALF, now + HALF, HALF):
+        with patch("johomu.octopus.time.time", return_value=slot + 60):
+            _collect(settings_file, [(newest, 0.25)], [(newest - HALF, 0.5)], rate=18.5)
+
+    state = current_state_result("octopus", load_settings(settings_file), settings_file)
+    assert state["as_of"] == now
+    assert state["fields"] == {
+        "consumption_kwh": {"value": 0.25, "unit": "kWh", "as_of": newest},
+        "gas_consumption": {"value": 0.5, "unit": "kWh or m³", "as_of": newest - HALF},
+        "unit_rate_p_per_kwh": {"value": 18.5, "unit": "pence/kWh (inc. VAT)"},
     }
