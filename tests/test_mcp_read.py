@@ -1143,6 +1143,63 @@ class TestCurrentStateResult:
         handler.session.close.assert_called_once()
 
 
+class TestCurrentStateOfFieldsStampedApart:
+    """Octopus's meters do not always reach the same half-hour, so its newest point can lack a field."""
+
+    SETTINGS = {
+        "influx": {"url": "http://influx.example.com:8086", "user": "u", "password": "p"},
+        "octopus": {"db": "odb", "interval": 1800, "api_key": "k", "mpan": "1", "meter_serial": "2"},
+        "sources": ["octopus"],
+    }
+
+    def _state(self, newest, **alone):
+        """Read current state, with the newest point and each field's own newest given."""
+        from johomu.octopus import Octopus
+
+        with patch("johomu.influx.load_settings", return_value=self.SETTINGS):
+            handler = Octopus("octopus")
+        handler.session = MagicMock()
+        fields = ["consumption_kwh", "gas_consumption"]
+        queries = []
+
+        def answer(_session, _settings, _db, query):
+            queries.append(query)
+            asked = [name for name in fields if f'"{name}"' in query]
+            if len(asked) > 1:
+                return [QuerySeries({}, ["time", *fields], [newest])] if newest else []
+            return [QuerySeries({}, ["time", *asked], [alone[asked[0]]])] if asked[0] in alone else []
+
+        with (
+            patch("johomu.mcp_common.get_class", return_value=handler),
+            patch("johomu.mcp_read.discover_measurement_keys", return_value=_keys(set(fields))),
+            patch("johomu.mcp_read.run_query", side_effect=answer),
+        ):
+            return current_state_result("octopus", self.SETTINGS, None), queries
+
+    def test_a_field_the_newest_point_lacks_comes_from_its_own_newest(self):
+        result, queries = self._state([5400, 0.137, None], gas_consumption=[3600, 0.5])
+        assert result["as_of"] == 5400
+        assert result["fields"] == {
+            "consumption_kwh": {"value": 0.137, "unit": "kWh"},
+            "gas_consumption": {"value": 0.5, "unit": "kWh or m³", "as_of": 3600},
+        }
+        assert len(queries) == 2
+
+    def test_a_field_in_the_newest_point_carries_no_time_of_its_own(self):
+        result, queries = self._state([5400, 0.137, 0.0])
+        assert result["fields"]["gas_consumption"] == {"value": 0.0, "unit": "kWh or m³"}
+        assert len(queries) == 1, "nothing is missing, so nothing more is asked"
+
+    def test_a_field_recorded_nowhere_is_omitted(self):
+        result, _ = self._state([5400, 0.137, None])
+        assert set(result["fields"]) == {"consumption_kwh"}
+
+    def test_nothing_recorded_asks_once(self):
+        result, queries = self._state(None)
+        assert result["fields"] == {} and result["as_of"] is None
+        assert len(queries) == 1
+
+
 class TestInstancedReadsWithARealHandler:
     """The per-producer read paths, driven by the real Speedtest class.
 

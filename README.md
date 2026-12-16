@@ -219,7 +219,9 @@ See [UNITS.md](UNITS.md#forecasts) for how forecasts are stamped and compared wi
 Octopus Energy
 --------------
 
-Collects half-hourly electricity consumption from your smart meter via the Octopus Energy API.
+Collects half-hourly electricity consumption from your smart meter via the Octopus Energy API. Every
+collection reads the last seven days and writes each half-hour that is new or revised at the time it
+is for, so the first one fills in the past week as far as Octopus holds it.
 Your API key is available from https://octopus.energy/dashboard/developer/.
 
 If you also configure `gas_mprn` and `gas_meter_serial`, gas consumption is collected too, as
@@ -913,7 +915,8 @@ Nothing else needs configuring, and it starts working from the first collection.
 
 - **`get_current_state`** - a source's state *right now* ("is the door locked?", "which lights are
   on?"). Most sources are read live from the device; Speedtest and Octopus report their latest
-  recorded reading instead.
+  recorded reading instead. A field with an `as_of` of its own was last recorded then, before the
+  source's newest point: Octopus's unit rate is for now, and its meter readings are a day or two behind.
 - **`query_history`** - a field's history over a time range, either as individual points or
   aggregated (mean/max/min/sum/count/...) into buckets ("how much electricity this month vs last?",
   "when did the light go off?").

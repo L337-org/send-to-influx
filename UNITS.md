@@ -223,9 +223,14 @@ after the moment it is read at, not the eight-hour forecast of the moment itself
 
 | Field | Unit | Notes |
 |---|---|---|
-| `consumption_kwh` | kWh | Latest half-hourly electricity reading |
-| `gas_consumption` | kWh or m³ | Unit depends on meter type (kWh for SMETS1 Secure, m³ for SMETS2); sent unconverted |
-| `unit_rate_p_per_kwh` | pence/kWh (inc. VAT) | For the tariff looked up from the account, or named by `product_code`/`tariff_code` where the lookup fails; absent, with a warning, where the tariff publishes no rate |
+| `consumption_kwh` | kWh | Electricity used in the half-hour the point is stamped at |
+| `gas_consumption` | kWh or m³ | Gas used in the half-hour the point is stamped at. Unit depends on meter type (kWh for SMETS1 Secure, m³ for SMETS2); sent unconverted |
+| `unit_rate_p_per_kwh` | pence/kWh (inc. VAT) | The price for the half-hour the point is stamped at, recorded while it is the current one. For the tariff looked up from the account, or named by `product_code`/`tariff_code` where the lookup fails; absent, with a warning, where the tariff publishes no rate |
+
+Octopus publishes a day's readings together, typically up to a day late, so each collection reads the
+last seven days and writes every half-hour that is new or revised at its own start. The two meters'
+newest readings can be for different half-hours, and the unit rate is for the current one, so the
+newest point may hold only some of the fields.
 
 With `rates_ahead: true` as well, every unit rate the tariff has published ahead is also written,
 to its own `octopus_rates` measurement:

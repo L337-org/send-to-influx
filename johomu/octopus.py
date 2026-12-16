@@ -30,6 +30,11 @@ _AGREEMENTS_QUERY = """query($number: String!) { account(accountNumber: $number)
     ... on DayNightTariff { productCode tariffCode } ... on ThreeRateTariff { productCode tariffCode }
     ... on FourRateEvTariff { productCode tariffCode } ... on PrepayTariff { productCode tariffCode } } } } }"""
 
+#: How many of the newest half-hourly readings each collection asks for, per meter: seven days.
+#: Octopus publishes a day's readings together, hours after the day ends, so the newest alone is
+#: one half-hour in forty-eight. A week covers a late publication and a collector that was down.
+CONSUMPTION_READINGS = 7 * 48
+
 #: The rate field, live and ahead.
 RATE_FIELD = "unit_rate_p_per_kwh"
 
@@ -243,7 +248,7 @@ class Octopus(DataHandler):
     PUBLISHED_SETTING = RATES_AHEAD_KEY
     SIDE_MEASUREMENTS = DISPATCH_MEASUREMENTS
 
-    MCP_DESCRIPTION = "Octopus Energy smart meter: latest electricity/gas consumption and unit rate."
+    MCP_DESCRIPTION = "Octopus Energy smart meter: half-hourly electricity/gas consumption and unit rate."
     # ~24 h delayed, so a live API read is no fresher than InfluxDB - current-state
     # reads the latest recorded point instead of calling get_data() (see DataHandler).
     MCP_LIVE_STATE = False
@@ -289,6 +294,10 @@ class Octopus(DataHandler):
         # overwrites the half-hours the previous one planned past its end.
         self._plans = {}
         self._plan_written_to = None
+        # The last collection's points by timestamp, and the points already handed to the writer,
+        # so a collection writes the readings that are new or revised rather than the whole week.
+        self._points = {}
+        self._written = {}
 
     def tariff(self):
         """Return the electricity tariff to read rates for, looking it up from the account.
@@ -524,17 +533,20 @@ class Octopus(DataHandler):
         return int(datetime.fromisoformat(interval_start.replace("Z", "+00:00")).timestamp())
 
     def get_data(self):  # noqa: DOC502
-        """Get the latest electricity/gas consumption and optionally current unit rate from Octopus Energy.
+        """Get recent electricity/gas consumption and optionally the current unit rate from Octopus Energy.
 
-        Consumption is returned as the most recent half-hourly reading (smart meter data
-        typically arrives with a delay of up to 24 hours). Gas consumption is only collected
+        Reads the newest ``CONSUMPTION_READINGS`` half-hours of each meter, because Octopus
+        publishes a whole day's readings together, typically up to a day late. Every one is kept
+        for ``send_data()`` to write at its own interval start; what is returned, and held in
+        ``self.data``, is the newest reading of each. Gas consumption is only collected
         if ``gas_mprn`` and ``gas_meter_serial`` are configured in settings; its unit depends
         on the meter type (kWh for SMETS1 Secure meters, m3 for SMETS2 meters), so it is sent
         unconverted as ``gas_consumption``. The current electricity unit rate is also collected
         for the tariff ``tariff()`` finds: the account's, or the settings' where the lookup fails.
+        It is kept at the start of the current half-hour, the time it is the price for, and so in
+        a later point than any reading.
 
-        Also sets ``self.timestamp`` to the reading's own interval start, so that re-reading the
-        same latest reading overwrites its point rather than adding a duplicate.
+        Also sets ``self.timestamp`` to the newest electricity reading's own interval start.
 
         Returns:
             dict: ``consumption_kwh`` for the most recent half hour, plus ``gas_consumption``
@@ -550,43 +562,38 @@ class Octopus(DataHandler):
         self.influx_header = "octopus,source=octopus_energy "
         self.data = {}
         self.timestamp = None
+        self._points = {}
+        now = datetime.now(UTC)
 
-        # Get most recent electricity consumption reading
+        # Get the recent electricity consumption readings
         mpan = self.source_settings["mpan"]
         serial = self.source_settings["meter_serial"]
-        result = self._get(f"electricity-meter-points/{mpan}/meters/{serial}/consumption/?page_size=1&order_by=-period")
-        if result.get("results"):
-            reading = result["results"][0]
-            self.data["consumption_kwh"] = reading["consumption"]
-            # Write the point at the reading's own interval start rather than "now" - readings
-            # arrive up to 24h late, and Octopus keeps re-serving the same latest reading for
-            # ~30 min before the next one lands, so a fixed timestamp makes repeat writes of the
-            # same reading idempotent (overwrite) instead of creating duplicate points.
-            self.timestamp = self._parse_interval_start(reading.get("interval_start"))
+        newest = self._read_consumption(f"electricity-meter-points/{mpan}/meters/{serial}", "consumption_kwh", now)
+        if newest is not None:
+            self.data["consumption_kwh"], self.timestamp = newest
 
-        # Get most recent gas consumption reading, if a gas meter is configured
+        # Get the recent gas consumption readings, if a gas meter is configured
         gas_mprn = self.source_settings.get("gas_mprn")
         gas_meter_serial = self.source_settings.get("gas_meter_serial")
         if gas_mprn and gas_meter_serial:
-            result = self._get(
-                f"gas-meter-points/{gas_mprn}/meters/{gas_meter_serial}/consumption/?page_size=1&order_by=-period"
+            newest = self._read_consumption(
+                f"gas-meter-points/{gas_mprn}/meters/{gas_meter_serial}", "gas_consumption", now
             )
-            if result.get("results"):
-                self.data["gas_consumption"] = result["results"][0]["consumption"]
+            if newest is not None:
+                self.data["gas_consumption"], _ = newest
 
         # The current unit rate, for the tariff found from the account or named in the settings.
         # Looked up on every collection, so the tariff in use is logged when the collector starts.
         tariff = self.tariff()
         if tariff is not None:
             product_code, tariff_code = tariff
-            now = datetime.now(UTC)
-            slot_min = (now.minute // 30) * 30
-            slot_start = now.replace(minute=slot_min, second=0, microsecond=0)
-            period_from = slot_start.strftime("%Y-%m-%dT%H:%M:%SZ")
+            slot = int(time.time() // RATE_SLOT_SECONDS) * RATE_SLOT_SECONDS
             try:
+                # Bounded at both ends: the answer is newest first, so without an end the one
+                # rate asked for is the furthest ahead Octopus has published, not the current one.
                 result = self._get(
-                    f"products/{product_code}/electricity-tariffs/{tariff_code}/"
-                    f"standard-unit-rates/?period_from={period_from}&page_size=1"
+                    f"products/{product_code}/electricity-tariffs/{tariff_code}/standard-unit-rates/"
+                    f"?period_from={_utc(slot)}&period_to={_utc(slot + RATE_SLOT_SECONDS)}&page_size=1"
                 )
             except SourceConnectionError as e:
                 # Tolerated: the rate is optional and the consumption already read is not, so a
@@ -618,12 +625,73 @@ class Octopus(DataHandler):
                         repeat_after=STANDING_REPEAT_SECONDS,
                     )
             if result.get("results"):
-                self.data["unit_rate_p_per_kwh"] = result["results"][0]["value_inc_vat"]
+                rate = result["results"][0]["value_inc_vat"]
+                self.data[RATE_FIELD] = rate
+                self._points.setdefault(slot, {})[RATE_FIELD] = rate
                 self._tariff_problems.cleared(
                     "rate", "Octopus publishes the unit rate for '%s' again", self.worker_label
                 )
 
         return self.data
+
+    def _read_consumption(self, meter, field, now):  # noqa: DOC502
+        """Read one meter's recent readings into ``self._points``, and return its newest.
+
+        Each reading is kept at its own interval start, so the two meters share a point only
+        where both have that half-hour, and reading one again overwrites its point rather than
+        adding a duplicate.
+
+        Args:
+            meter (str): the meter's API path
+            field (str): the field its readings are written to
+            now (datetime): when this collection began, for a reading that carries no start
+
+        Returns:
+            tuple or None: the newest reading's ``(consumption, interval start)``, the start in
+                unix seconds or None where it carries none; None where there is no reading
+
+        Raises:
+            SourceConnectionError: propagated from ``_get``
+            ValueError: propagated from ``_parse_interval_start``
+        """
+        result = self._get(f"{meter}/consumption/?page_size={CONSUMPTION_READINGS}&order_by=-period")
+        readings = result.get("results")
+        if not readings:
+            return None
+        # Newest first as asked for, so taken in reverse: the last one read is the newest.
+        newest = None
+        for reading in reversed(readings):
+            start = self._parse_interval_start(reading.get("interval_start"))
+            newest = reading["consumption"], start
+            self._points.setdefault(start if start is not None else int(now.timestamp()), {})[field] = newest[0]
+        return newest
+
+    def send_data(self, data=None, timestamp=None, use_buffer=True) -> None:  # noqa: DOC502
+        """Write every reading of the last collection that is new or revised, oldest first.
+
+        Only a call naming neither ``data`` nor ``timestamp`` means the collection. Any other is a
+        caller's own point - the heartbeat, the rates ahead, the dispatches - and goes to the base
+        as it is, as does a collection that found nothing, so that is reported as for any source.
+
+        What has been written is remembered by this handler alone: a new one, after a restart or
+        a failed collection, writes the week again, which InfluxDB absorbs.
+
+        Args:
+            data (dict or None): a caller's own point, or None for the last collection
+            timestamp (int or None): unix epoch seconds for a caller's own point
+            use_buffer (bool): as the base implementation
+
+        Raises:
+            InfluxWriteError: a point cannot be written at all - see the base implementation
+        """
+        if data is not None or timestamp is not None or not self._points:
+            super().send_data(data=data, timestamp=timestamp, use_buffer=use_buffer)
+            return
+        for stamp, fields in sorted(self._points.items()):
+            if self._written.get(stamp) != fields:
+                super().send_data(data=fields, timestamp=stamp, use_buffer=use_buffer)
+        # Replaced rather than added to, so it holds one collection's readings and cannot grow.
+        self._written = self._points
 
     @classmethod
     def settings_problems(cls, source, source_settings):

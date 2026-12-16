@@ -93,9 +93,10 @@ timeout. The buffer kept the points that were collected; it could not stop fewer
   handler exists. A rebuilt or renamed database, or a move between InfluxDB versions, receives
   the backlog as well as new points. A point whose source has no database any more is dropped,
   said once per source.
-- **Dedup on append** against the same worker's last line: Octopus re-serves one reading,
-  timestamp and all, for around 30 minutes. After a restart the first repeat is spooled once
-  more, which InfluxDB absorbs.
+- **Dedup on append** against the same worker's last line, for a source that re-serves one
+  reading, timestamp and all. After a restart the first repeat is spooled once more, which
+  InfluxDB absorbs. It cannot help a source that writes several points a collection: Octopus
+  remembers what it has written itself (see below).
 - **Live signals are never spooled, and take the same path as everything else.**
   `use_buffer=False` - the `collector_status` heartbeat and Hue's device-class annotations -
   makes an entry marked live, in a short queue of its own. The send path takes that queue first,
@@ -247,6 +248,19 @@ sets none refuses the key. User-facing description in UNITS.md, "Forecasts".
 - **The API is `api.oegb-kraken.energy`** (`OCTOPUS_BASE_URL`). Octopus moved it from
   `api.octopus.energy`, which answers some requests with "This API address has changed" naming
   this host, GraphQL with a 410 and REST with a 200 whose body is only errors.
+- **Every collection reads the newest `CONSUMPTION_READINGS` of each meter, not the newest one.**
+  Octopus publishes a day's readings together, so the newest alone is one half-hour a day, and
+  nothing is logged about the rest.
+- **Each reading is stamped at its own start, the two meters' separately.** Their newest readings can
+  be for different half-hours. `get_data()` returns the newest of each; `send_data()`, called with
+  neither data nor a timestamp, writes the points.
+- **Only new or revised readings are written.** The handler remembers what it has written, because the
+  writer's dedup compares one line and a collection holds many. A new handler writes them all again.
+- **The current rate is asked for with both ends of the half-hour, and stamped at its start.** The
+  answer is newest first, so without `period_to` the one rate asked for is the furthest ahead
+  published, not the current one.
+- **The newest point usually lacks the readings**, which are a day or two behind the rate. A query
+  that takes one row for every field does not find them; current state reads each from its own newest.
 - **The tariff is looked up from the account** (`tariff()`, `_discover_tariff()`): a token from
   the account key (`obtainKrakenToken`), the accounts it can see (`viewer`), then each account's
   active electricity agreements, taking the one import tariff in force now for the configured
