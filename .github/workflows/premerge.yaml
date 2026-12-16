@@ -532,8 +532,8 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)"
           git worktree add --detach "$RUNNER_TEMP/older" HEAD
           cd "$RUNNER_TEMP/older"
-          python3 scripts/stamp-prerelease-version.py "$version.dev1" .
-          RPM_VERSION_OVERRIDE="$version~dev1" packaging/rpm/build-rpm.sh "$GITHUB_WORKSPACE/dist/older"
+          python3 scripts/stamp-prerelease-version.py "${version}rc1" .
+          RPM_VERSION_OVERRIDE="$version~rc1" packaging/rpm/build-rpm.sh "$GITHUB_WORKSPACE/dist/older"
 
       # Pull requests cannot use the real key, so this one is made for the run and thrown away.  Of
       # the same shape: the main key is left out of what signs, as the action requires.
