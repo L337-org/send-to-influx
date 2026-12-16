@@ -818,7 +818,8 @@ To install an `.rpm` you downloaded from the
     sudo dnf install --setopt=localpkg_gpgcheck=1 ./johomu-*.noarch.rpm
 
 The option matters: without it, dnf installs a downloaded file without checking its signature,
-whether or not you have imported the key.
+whether or not you have imported the key.  To upgrade, download the newer `.rpm` and run the second
+command again.
 
 Then configure and start it as in [After installing](#after-installing) above, and optionally
 [store its secrets in systemd-creds](#storing-secrets-in-systemd-creds).  It differs from the `.deb`
