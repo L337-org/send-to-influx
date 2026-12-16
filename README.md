@@ -831,8 +831,9 @@ in these ways:
       sudo userdel johomu
 
 To build it yourself, run `packaging/rpm/build-rpm.sh` on a Linux machine with `rpmbuild`,
-[uv](https://docs.astral.sh/uv/) and `/usr/bin/python3` at 3.11 or later.  The result is not signed, so
-a system set to require package signatures refuses it.
+[uv](https://docs.astral.sh/uv/) and `/usr/bin/python3` at 3.11 or later.  The result is
+not signed, so leave `--setopt=localpkg_gpgcheck=1` out when you install it.  A system set to
+require package signatures refuses it either way.
 
 Remote MCP server
 -----------------
