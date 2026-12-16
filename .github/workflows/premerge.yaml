@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - name: Check out source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -441,6 +441,12 @@ jobs:
             label: Debian 12 (systemd 252)
           - image: debian:13
             label: Debian 13
+          # Stands in for a distribution whose python3 is the newest minor the package bundles
+          # compiled wheels for: the Python image's interpreter, put where the package looks for
+          # the system's. tests/test_repo_hygiene.py fails if a newer minor is bundled.
+          - image: python:3.15-slim-trixie
+            label: Debian 13 with Python 3.15
+            python: "3.15"
     name: Verify .deb on ${{ matrix.label }}
     timeout-minutes: 15
     steps:
@@ -464,15 +470,22 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           IMAGE: ${{ matrix.image }}
+          TARGET_PYTHON: ${{ matrix.python }}
         run: |
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/src:ro" \
             -e HUE_TEST_SECRET \
             -e GITHUB_TOKEN \
+            -e TARGET_PYTHON \
             "$IMAGE" bash -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -q >/dev/null
               apt-get install -yq python3 systemd adduser curl rsyslog logrotate >/dev/null
               systemd-creds --version | head -1
+              # After every apt install, since Debian packages expect the python3 they came with.
+              if [ -n "$TARGET_PYTHON" ]; then
+                ln -sf "/usr/local/bin/python$TARGET_PYTHON" /usr/bin/python3
+                /usr/bin/python3 --version | grep -F "Python $TARGET_PYTHON."
+              fi
               bash /src/packaging/deb/test-packaging.sh /src/dist/johomu_*_all.deb
             '

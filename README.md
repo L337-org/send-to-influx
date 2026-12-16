@@ -677,7 +677,8 @@ well as catching a future dependency change that would make a compiled extension
 rather than optional before it can merge. The same suite also runs in Debian 12 and Debian 13
 containers.  Debian 12 (systemd 252, matching Raspberry Pi OS bookworm) covers older systemd-creds
 tooling - the runners' own newer systemd once masked exactly such a difference.  Debian 13 covers
-debconf 1.5.91, whose teletype frontend refuses a stdin that is not a terminal.
+debconf 1.5.91, whose teletype frontend refuses a stdin that is not a terminal.  It runs once more
+with the newest Python the package bundles compiled wheels for as the system's `python3`.
 
 A venv's `site-packages` normally lives under `lib/pythonX.Y/`, named after the exact major.minor
 of the interpreter that created it - which would otherwise tie an installable target to whatever
