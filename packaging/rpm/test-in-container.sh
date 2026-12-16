@@ -31,21 +31,38 @@ done
 docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
     -v "$share:/share:ro" "$image" \
     bash -c 'dnf install -y systemd util-linux >/var/log/prepare.log 2>&1 && mount --make-rshared / \
-        && exec /usr/lib/systemd/systemd' >/dev/null
-for _ in $(seq 1 180); do
-    # "degraded" is a running system in which some unit failed, as some do in a container.
-    state="$(docker exec "$name" systemctl is-system-running 2>/dev/null || true)"
-    case "$state" in running | degraded) break ;; esac
-    if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then break; fi
-    sleep 1
-done
-case "${state:-}" in
-    running | degraded) ;;
-    *)
-        echo "error: systemd did not start in $image (state '${state:-none}')" >&2
+        && touch /run/prepared && exec /usr/lib/systemd/systemd' >/dev/null
+
+# $1 = what is being waited for, $2 = a limit in seconds, then a command that succeeds once it is so.
+wait_for() {
+    local what="$1" limit="$2" started="$SECONDS"
+    shift 2
+    until "$@"; do
+        if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then
+            echo "error: in $image, the container stopped before $what" >&2
+        elif [ $((SECONDS - started)) -ge "$limit" ]; then
+            echo "error: in $image, $what had not happened after $limit seconds" >&2
+        else
+            sleep 1
+            continue
+        fi
+        echo "--- the container's output" >&2
         docker logs "$name" 2>&1 | tail -20 >&2
-        docker cp "$name:/var/log/prepare.log" - 2>/dev/null | tail -20 >&2 || true
+        echo "--- installing systemd" >&2
+        docker cp "$name:/var/log/prepare.log" "$share/" >/dev/null 2>&1 && tail -20 "$share/prepare.log" >&2
         exit 1
-        ;;
-esac
+    done
+}
+prepared() { docker exec "$name" test -e /run/prepared 2>/dev/null; }
+# "degraded" is a running system in which some unit failed, as some do in a container.
+booted() {
+    case "$(docker exec "$name" systemctl is-system-running 2>/dev/null || true)" in
+        running | degraded) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+# Apart, because the first waits on a download from a mirror that can be slow, and the second is
+# quick or broken.
+wait_for "systemd being installed" 600 prepared
+wait_for "systemd starting" 60 booted
 docker exec "$name" bash /share/test-packaging.sh "${inside[@]}"

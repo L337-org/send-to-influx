@@ -1038,8 +1038,9 @@ fi
 [ "$(stat -c '%U:%G' "$COLLECTORS")" = "johomu:johomu" ] || fail "collectors.yaml is owned by $(stat -c '%U:%G' "$COLLECTORS"), not the service user"
 [ "$(stat -c '%U' /opt/johomu)" = root ] || fail "/opt/johomu not root-owned"
 # Only what the package installed: the bytecode Python has cached by now takes the umask of
-# whoever ran johomu as root.
-writable="$(dpkg -L johomu | while IFS= read -r path; do
+# whoever ran johomu as root.  And only its own paths: dpkg -L also lists the directories it
+# shares, such as /opt, whose modes are the system's.
+writable="$(dpkg -L johomu | grep johomu | while IFS= read -r path; do
     [ -L "$path" ] || find "$path" -maxdepth 0 \( -perm /022 -o ! -user root \)
 done)"
 [ -z "$writable" ] || fail "someone other than root can change the package's files: $writable"
