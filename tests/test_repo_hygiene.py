@@ -882,23 +882,29 @@ def test_the_release_signs_the_rpm_away_from_everything_else():
     assert "fingerprint" not in job["steps"][2]["with"], "the action's default is the organisation's key"
 
 
-def test_the_release_starts_the_apt_aggregator_once_attached():
-    """The attach step starts L337-org/apt's aggregator, with the App secrets made for it.
+@pytest.mark.parametrize(
+    ("job", "repository", "publisher"),
+    [
+        ("build-and-release", "L337-org/apt", "aggregate.yaml"),
+        ("sign-and-attach-rpm", "L337-org/dnf", "publish.yaml"),
+    ],
+)
+def test_the_release_starts_each_package_repository_once_attached(job, repository, publisher):
+    """Each attach step starts the repository that serves its package, with the App's secrets.
 
-    Without the dispatch a release waits for the aggregator's schedule.  The inputs are all
+    Without the dispatch a release waits for that repository's schedule.  The inputs are all
     needed together, and a typo in a secret's name reads as empty, which the action fails on only
     once a release is published.
     """
     workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["build-and-release"]["steps"]
     attach_action = "L337-org/github-workflows/actions/release-attach@"
-    (attach,) = [s for s in steps if str(s.get("uses", "")).startswith(attach_action)]
+    (attach,) = [s for s in workflow["jobs"][job]["steps"] if str(s.get("uses", "")).startswith(attach_action)]
     dispatch = {key: value for key, value in attach["with"].items() if key.startswith("dispatch-")}
     assert dispatch == {
-        "dispatch-repository": "L337-org/apt",
-        "dispatch-workflow": "aggregate.yaml",
-        "dispatch-app-id": "${{ secrets.APT_PUBLISH_APP_ID }}",
-        "dispatch-private-key": "${{ secrets.APT_PUBLISH_PRIVATE_KEY }}",
+        "dispatch-repository": repository,
+        "dispatch-workflow": publisher,
+        "dispatch-app-id": "${{ secrets.PUBLISH_ARTEFACT_APP_ID }}",
+        "dispatch-private-key": "${{ secrets.PUBLISH_ARTEFACT_PRIVATE_KEY }}",
     }
 
 
