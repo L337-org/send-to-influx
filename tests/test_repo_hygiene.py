@@ -347,6 +347,31 @@ def test_the_supported_python_floor_is_declared_consistently():
     )
 
 
+def test_every_tested_python_has_its_compiled_wheels_in_the_deb():
+    """The Pythons CI runs the suite on are the ones the .deb bundles compiled wheels for.
+
+    The .deb installs on later minors than COMPILED_WHEEL_MINORS lists, and everything but the
+    MCP server works there, so a Python added to the matrix alone passes CI while the package
+    installed on it has no MCP server. One added to the package alone is never tested.
+    """
+    build = (REPO_ROOT / "packaging" / "deb" / "build-deb.sh").read_text(encoding="utf-8")
+    bundled = re.search(r'^COMPILED_WHEEL_MINORS="([\d ]+)"', build, re.M)
+    assert bundled, "could not find COMPILED_WHEEL_MINORS in build-deb.sh"
+    minors = {int(minor) for minor in bundled.group(1).split()}
+
+    matrices = {}
+    for path, name, job in _workflow_jobs():
+        matrix = ((job.get("strategy") or {}).get("matrix") or {}).get("python-version")
+        if matrix:
+            matrices[f"{path}:{name}"] = {int(str(version).split(".")[1]) for version in matrix}
+    assert matrices, "no workflow job has a python-version matrix"
+
+    wrong = {source: tested for source, tested in matrices.items() if tested != minors}
+    assert not wrong, f"build-deb.sh bundles wheels for 3.x minors {sorted(minors)}, but CI tests:\n  " + "\n  ".join(
+        f"{source}: {sorted(tested)}" for source, tested in sorted(wrong.items())
+    )
+
+
 def test_the_dev_build_stamps_its_version_with_the_release_workflows_script():
     """scripts/dev-build-deb.sh stamps through stamp-prerelease-version.py, not a copy of it.
 

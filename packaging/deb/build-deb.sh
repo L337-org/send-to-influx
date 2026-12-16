@@ -243,7 +243,7 @@ mv "$VENV_LIB_DIR/python${PYTHON_MAJOR_MINOR}" "$VENV_LIB_DIR/python3"
 #     the host - see the block below and the matching one in postinst.
 COMPILED_WHEEL_PACKAGES="pydantic-core rpds-py cffi"
 COMPILED_WHEEL_ABI3_PACKAGES="cryptography"
-COMPILED_WHEEL_MINORS="11 12 13 14"
+COMPILED_WHEEL_MINORS="11 12 13 14 15"
 COMPILED_WHEEL_ARCHES="x86_64 aarch64"
 WHEEL_DIR="$BUILD_DIR/compiled-wheels"
 SITE_PACKAGES="$VENV_LIB_DIR/python3/site-packages"

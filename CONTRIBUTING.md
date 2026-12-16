@@ -309,7 +309,7 @@ uv lock
 CI (`.github/workflows/premerge.yaml`) runs on every push and pull request, and must pass before
 merging:
 
-- `pytest` (with coverage), matrixed across Python 3.11-3.14.
+- `pytest` (with coverage), matrixed across Python 3.11-3.15.
 - `ruff check` and `ruff format --check` - the rules and limits in `pyproject.toml`'s
   `[tool.ruff]`, and formatting.
 - `pydoclint` - docstrings agree with their signatures.
