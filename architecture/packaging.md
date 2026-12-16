@@ -136,6 +136,8 @@ organisation's key is never in the job that runs the tests and every dependency.
 creates those: both are in the repository's settings. `premerge.yaml` signs with a key made for the
 run instead, and the suite checks that the package is refused without it.
 **If only that job fails**, re-run that job: it signs the build the first job made.
+It runs whenever there is a package to sign, so if attaching the `.deb` fails, the release has an
+`.rpm` and no `.deb` until the first job is re-run.
 
 **Rejected:** repackaging the finished `.deb`, which would make one package depend on the other's
 build; and converting it with `alien` or `fpm`, which would still need these scripts writing.

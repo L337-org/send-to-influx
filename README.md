@@ -799,8 +799,8 @@ under the packaged systemd service.
 Using the .rpm package
 ----------------------
 Each release has an `.rpm` beside the `.deb`, for the current Fedora and for Enterprise Linux 10,
-on x86_64 and arm64.  It installs the same files and the same systemd service.  Enterprise Linux 9 is not supported, because its `python3` is
-older than johomu needs.
+on x86_64 and arm64.  It installs the same files and the same systemd service.  Enterprise Linux 9
+is not supported, because its `python3` is older than johomu needs.
 
 Download the `.rpm` from the
 [Releases page](https://github.com/L337-org/johomu/releases), then trust the key it is signed with
